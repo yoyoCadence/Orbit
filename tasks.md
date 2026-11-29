@@ -295,6 +295,8 @@
 
 > 2026-11-21 要求（使用者回覆，看過 iPhone 圖示 skill 在 Orbit 的實測前後對照後）：「都有開PR 並merge吧」→ 建立 `UI-204`（Done，v1.41.32），以實測的新設計取代 UI-203 的圖示。
 
+> 2026-11-29 要求（使用者在 10 個 app 的 icon 選圖單上，Orbit 選了「改版前的舊版」）→ 建立 `UI-205`（Done，v1.42.26），換回 UI-203 的圖示。
+
 ---
 
 ## In Progress
@@ -664,6 +666,10 @@
     - PS-243 延後載入 JS 預算：擁有者 2026-11-26 同意放寬 4 KB（304 → 308 KB，315,392 B）。提案 §4 建議把套組資料放 JSON，實作時套組資料與介面共 +2,799 B gzip，放在 JS 模組裡不需要另外下載、離線也能用，所以沒有拆成 JSON；目前 313,662 B，剩 1,730 B，下一個加大個人空間 JS 的任務仍要先看預算。
   - 實機上看 10 套的效果（iPhone、Android、主畫面 PWA）屬於 PS-243 的人工驗收。
   - [x] **PS-260F** 離線時的套組房間（#275 獨立 review 的兩個 P3，使用者 2026-11-26：「好啊 繼續做」）（v1.42.1）：首頁與個人空間的圖片在套組房間載入失敗、退回預設房間時，早晨／傍晚會顯示預設房間的城市窗景（先放隱藏、不下載的窗景圖），並拿掉套組的專屬裝飾（`data-room-only`），與 Pixi 場景相同；Edit Mode 裡沒有預設圖的專屬裝飾在離線時顯示空的虛線框（`data-unavailable`，以 CSS `content` 換掉瀏覽器的破圖示），外觀說明補上一句。PS-243 延後載入 JS 313,946 / 315,392 B，剩 1,446 B。
+
+- [x] **UI-205** 主畫面圖示換回 UI-203 的版本（擁有者 2026-11-29 在選圖單上選了舊版；v1.42.26）
+  - `art-pipeline/app-icon/icon.svg` 與 `pwa/assets/` 的四個 PNG 直接從 UI-204 前一個 commit（7de6c48^）還原，逐位元組與 UI-203 上線時相同，沒有重新產生（`npm run icons` 換一個 Chromium 版本可能有些微差異，見 make-icons.mjs）。移除只為 UI-204 產生螺旋用的 `art-pipeline/app-icon/generate-icon.mjs`；它沒有被其他檔案引用。
+  - `npm run bump`（patch）：service worker 的快取名稱跟著改，已安裝的使用者才會拿到舊版 PNG（cache-first）。iPhone 仍要刪掉主畫面圖示、重新加入。
 
 - [x] **UI-204** 主畫面圖示改為「上升的軌道」（擁有者 2026-11-21：「都有開PR 並merge吧」；v1.41.32）
   - 起因：以 iPhone 圖示 skill（yoyoCadence/Iphone_Icon_AI-skill）實測 Orbit。UI-203 的圖示在 29pt 辨識度沒問題，但「紫色行星加環」是任何叫 Orbit 的 app 都能用的圖（VPN、瀏覽器、天文），看不出 Orbit 的核心「成長」；三顆星在 40pt 以下只是雜點，環伸到圖示的 88%。

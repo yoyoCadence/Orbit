@@ -3,6 +3,13 @@
 所有版本記錄於此。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.0.0/)。
 版本號遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.42.26] - 2026-11-29
+
+### Changed
+- 主畫面圖示（UI-205）：換回 UI-203 的圖示（紫色行星、金色環與三顆星）。擁有者比較過 UI-204「上升的軌道」與舊版後選擇舊版。iPhone 會保留加入主畫面當時的圖示，已加入的使用者要刪掉圖示、從 Safari 重新加入才會換回。
+
+---
+
 ## [1.42.25] - 2026-11-28
 
 ### Fixed
