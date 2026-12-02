@@ -100,7 +100,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   vi.setSystemTime(new Date('2026-07-17T10:00:00Z'));
   // Reset, not just clear: a *Once value a failing test did not use must not
-  // reach the next test (#322 review). The defaults are set again below.
+  // reach the next test (#322 review). vitest 5's reset restores each
+  // vi.fn(impl) default itself; they are set again below to keep them in view.
   vi.resetAllMocks();
   mocks.deleteSession.mockImplementation(() => Promise.resolve(false));
   mocks.hasStoredSession.mockReturnValue(true);
@@ -214,7 +215,7 @@ describe('completeInstant', () => {
     expect(last().energyGain).toBe(calcEnergyGain(fun, 15, 70));
   });
 
-  it('the streak bonus applies (up to ×1.12)', () => {
+  it('the streak bonus applies (10 days: ×1.04)', () => {
     const a = task({ difficulty: 1, resistance: 1.4 });
     state.tasks = [a];
     state.user.streakDays = 10;
