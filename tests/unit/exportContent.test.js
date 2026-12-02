@@ -21,12 +21,16 @@ const fixture = vi.hoisted(() => ({ sessions: [] }));
 vi.mock('../../pwa/js/storage.js', () => ({ storage: { getSessions: () => fixture.sessions } }));
 
 const { exportSessionsCSV, showReportPicker } = await import('../../pwa/js/export.js');
+const { getLevelInfo } = await import('../../pwa/js/leveling.js');
 
 const flush = () => new Promise(resolve => { setTimeout(resolve, 0); });
 const session = (date, overrides = {}) => ({
   id: `s-${date}-${Math.random().toString(36).slice(2)}`, date, taskName: '讀書', finalXP: 10,
   result: 'complete', value: 'A', ...overrides,
 });
+
+const realCreateObjectURL = window.URL.createObjectURL;
+const realRevokeObjectURL = window.URL.revokeObjectURL;
 
 let savedUser;
 beforeEach(() => {
@@ -38,6 +42,10 @@ beforeEach(() => {
 afterEach(() => {
   mockState.user = savedUser;
   vi.restoreAllMocks();
+  window.URL.createObjectURL = realCreateObjectURL;
+  window.URL.revokeObjectURL = realRevokeObjectURL;
+  delete window.html2canvas;
+  delete window.jspdf;
 });
 
 // ─── CSV ────────────────────────────────────────────────────────────────────
@@ -81,6 +89,19 @@ describe('exportSessionsCSV', () => {
     expect(document.querySelector('a[download]')).toBeNull();          // taken out again
   });
 
+  it('every result and nature label', async () => {
+    const results = { complete: '完成', partial: '部分完成', skip: '略過', instant: '即時完成' };
+    const natures = { growth: '成長', maintenance: '維持', obligation: '必要', recovery: '恢復', entertainment: '娛樂' };
+    fixture.sessions = [
+      ...Object.keys(results).map((result, i) => session(`2026-07-1${i}`, { result, taskNature: 'growth' })),
+      ...Object.keys(natures).map((taskNature, i) => session(`2026-07-2${i}`, { result: 'complete', taskNature })),
+    ];
+    const { text } = await exportText();
+    const rows = text.split('\n').slice(1).map(row => row.split(','));
+    expect(rows.slice(0, 4).map(row => row[3])).toEqual(Object.values(results));
+    expect(rows.slice(4).map(row => row[7])).toEqual(Object.values(natures));
+  });
+
   it('unknown results and natures are written as they are; missing fields are empty (and sort first)', async () => {
     fixture.sessions = [
       session('2026-07-18', { result: 'invalid', taskNature: 'custom' }),
@@ -112,14 +133,16 @@ describe('the growth report', () => {
   let captured;
   let pdf;
   let canvasHeight;
+  let canvasWidth;
 
   beforeEach(() => {
     captured = null;
     canvasHeight = 100;
+    canvasWidth = 100;
     pdf = { addImage: vi.fn(), addPage: vi.fn(), save: vi.fn() };
     window.html2canvas = vi.fn(element => {
       captured = element.cloneNode(true);
-      return Promise.resolve({ width: 100, height: canvasHeight, toDataURL: () => 'data:image/jpeg;base64,' });
+      return Promise.resolve({ width: canvasWidth, height: canvasHeight, toDataURL: () => 'data:image/jpeg;base64,' });
     });
     window.jspdf = {
       jsPDF: function jsPDF() {
@@ -178,6 +201,14 @@ describe('the growth report', () => {
     expect(captured.querySelector('b')).toBeNull();
     expect(captured.textContent).toContain('<img src=x onerror=alert(1)>');
     expect(captured.textContent).toContain('"大師" & <b>');
+    expect(captured.textContent).toContain(`Lv.${getLevelInfo(savedUser.totalXP).level}`);
+    expect(captured.textContent).toContain('全部時間');
+
+    // An & is escaped too: written as is, "&lt;" would show as "<".
+    document.body.innerHTML = '';
+    mockState.user = { ...savedUser, name: 'A &lt; B' };
+    await generate('all');
+    expect(captured.textContent).toContain('A &lt; B');
 
     document.body.innerHTML = '';
     mockState.user = { ...savedUser, name: '', streakDays: undefined };
@@ -198,6 +229,31 @@ describe('the growth report', () => {
       .map(span => span.textContent.trim())
       .filter(text => /^\d\. /.test(text));
     expect(rows).toEqual(['1. <A>', '2. B', '3. C', '4. D', '5. E']);
+    const counts = [...captured.querySelectorAll('span')]
+      .map(span => span.textContent.trim())
+      .filter(text => / 次$/.test(text));
+    expect(counts).toEqual(['5 次', '4 次', '3 次', '2 次', '1 次']);
+  });
+
+  it('Top 5 with no named Sessions says there is nothing yet', async () => {
+    fixture.sessions = [session('2026-07-17', { taskName: '' })];
+    await generate('all');
+    expect(captured.textContent).toContain('暫無資料');
+  });
+
+  it('the detail table: by date, the result in words, +XP (0 without), and task names escaped', async () => {
+    fixture.sessions = [
+      session('2026-07-18', { taskName: '<img src=x onerror=alert(1)>', result: 'partial', finalXP: 12 }),
+      session('2026-07-17', { taskName: 'B', result: 'skip', finalXP: undefined }),
+    ];
+    await generate('all');
+    const table = captured.querySelector('table');
+    expect(table.querySelector('tbody img')).toBeNull();
+    const rows = [...table.querySelectorAll('tbody tr')].map(row => [...row.cells].map(cell => cell.textContent.trim()));
+    expect(rows).toEqual([
+      ['2026-07-17', 'B', '略過', '+0'],
+      ['2026-07-18', '<img src=x onerror=alert(1)>', '部分完成', '+12'],
+    ]);
   });
 
   it('the detail table up to 150 Sessions; above that, a note pointing to the CSV', async () => {
@@ -219,7 +275,7 @@ describe('the growth report', () => {
     fixture.sessions = [
       ...mondays.map(date => session(date)),
       ...Array.from({ length: 70 }, () => session(mondays[19])),
-    ];
+    ].reverse();                                              // the chart sorts the weeks itself
     await generate('all');
     const labels = [...captured.querySelectorAll('div')]
       .filter(div => div.getAttribute('style')?.includes('font-size:9px'))
@@ -228,6 +284,17 @@ describe('the growth report', () => {
     expect(labels[0]).toBe('4/27');                          // the 9th of the 20 Mondays
     expect(labels[11]).toBe('7/13');                         // the last
     expect(captured.textContent).toContain('每週 XP 趨勢（近 12 週）');
+  });
+
+  it('the 「近 12 週」 note: from 85 Sessions, not at 84', async () => {
+    fixture.sessions = Array.from({ length: 84 }, () => session('2026-07-17'));
+    await generate('all');
+    expect(captured.textContent).not.toContain('近 12 週');
+
+    document.body.innerHTML = '';
+    fixture.sessions.push(session('2026-07-17'));
+    await generate('all');
+    expect(captured.textContent).toContain('近 12 週');
   });
 
   it('Sessions without a date are left out of the chart', async () => {
@@ -246,6 +313,15 @@ describe('the growth report', () => {
     expect(pdf.save).toHaveBeenCalledWith('orbit-report-2026-07.pdf');
     expect(document.getElementById('report-picker-modal')).toBeNull();
     expect(document.body.children).toHaveLength(0);          // the off-screen copy is gone
+  });
+
+  it('a report exactly two pages long gets two pages, not a blank third', async () => {
+    fixture.sessions = [session('2026-07-17')];
+    canvasWidth = 210;
+    canvasHeight = 594;                                      // 210 mm wide: exactly 2 × 297 mm
+    await generate('all');
+    expect(pdf.addImage).toHaveBeenCalledTimes(2);
+    expect(pdf.addPage).toHaveBeenCalledTimes(1);
   });
 
   it('a month without Sessions: says so, makes no PDF, and closes', async () => {
@@ -273,6 +349,21 @@ describe('the growth report', () => {
 });
 
 describe('the report picker', () => {
+  it('offers 上個月 only when last month has Sessions', () => {
+    showReportPicker();
+    const thisMonth = document.querySelector('input[name="rp-range"]').value;
+    const [y, m] = thisMonth.split('-').map(Number);
+    const last = new Date(y, m - 2, 1);
+    const lastMonth = `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, '0')}`;
+    expect(document.querySelector(`input[name="rp-range"][value="${lastMonth}"]`)).toBeNull();
+
+    document.body.innerHTML = '';
+    fixture.sessions = [session(`${lastMonth}-15`)];
+    showReportPicker();
+    expect(document.querySelector(`input[name="rp-range"][value="${lastMonth}"]`)).not.toBeNull();
+    expect(document.body.textContent).toContain('上個月');
+  });
+
   it('opens once; closes with ✕ or a tap outside', () => {
     showReportPicker();
     showReportPicker();
