@@ -937,6 +937,10 @@ describe('header 與鍵盤', () => {
     input.blur();
     window.dispatchEvent(new Event('resize'));
     expect(root.style.getPropertyValue('--app-height')).not.toBe('123px');
+    // Let the 260 ms timer finish, so `keyboard-editing` is not left on <html>
+    // for the tests after this one (#321 review).
+    vi.advanceTimersByTime(260);
+    expect(root.classList.contains('keyboard-editing')).toBe(false);
   });
 });
 
