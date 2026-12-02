@@ -204,13 +204,27 @@ describe('renderSettings: theme grid', () => {
   });
 
   it('locked theme cards do not call applyTheme when clicked', () => {
-    mockStorage.isProUser.mockReturnValue(false);
-    mockStorage.isTrialUser.mockReturnValue(false);
-    const c = makeContainer();
-    renderSettings(c);
-    const locked = c.querySelector('[data-theme-id="github"][data-locked]');
-    locked.click();
-    expect(mockApplyTheme).not.toHaveBeenCalled();
+    // TEST-029: fake timers, so the 50 ms scroll to the Pro card runs here
+    // rather than after the file, when jsdom's `window` is gone.
+    vi.useFakeTimers();
+    try {
+      mockStorage.isProUser.mockReturnValue(false);
+      mockStorage.isTrialUser.mockReturnValue(false);
+      const c = makeContainer();
+      renderSettings(c);
+      const scrollToProCard = vi.fn();
+      window._scrollToProCard = scrollToProCard;   // renderSettings() set the real one
+      const locked = c.querySelector('[data-theme-id="github"][data-locked]');
+      locked.click();
+      expect(mockApplyTheme).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(49);
+      expect(scrollToProCard).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(scrollToProCard).toHaveBeenCalledTimes(1);
+    } finally {
+      delete window._scrollToProCard;
+      vi.useRealTimers();
+    }
   });
 
   it('Pro user sees all themes unlocked', () => {

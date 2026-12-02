@@ -922,6 +922,9 @@ describe('header 與鍵盤', () => {
 
   it('鍵盤編輯中不因視窗大小改變而重新計算高度', async () => {
     await bootCached('owner-a');
+    // TEST-029: the blur below starts app.js's 260 ms timer, which reads
+    // `document`; on fake timers it cannot fire after jsdom is torn down.
+    vi.useFakeTimers();
     const input = document.createElement('input');
     document.getElementById('content').append(input);
     input.focus();
