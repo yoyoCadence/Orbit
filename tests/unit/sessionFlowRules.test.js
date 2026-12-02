@@ -99,10 +99,13 @@ const last = () => state.sessions[state.sessions.length - 1];
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   vi.setSystemTime(new Date('2026-07-17T10:00:00Z'));
-  vi.clearAllMocks();
+  // Reset, not just clear: a *Once value a failing test did not use must not
+  // reach the next test (#322 review). The defaults are set again below.
+  vi.resetAllMocks();
   mocks.deleteSession.mockImplementation(() => Promise.resolve(false));
   mocks.hasStoredSession.mockReturnValue(true);
   mocks.v2Enabled.mockReturnValue(false);
+  mocks.reconcile.mockReturnValue({ persisted: true });
   state.user = { id: 'owner-1', totalXP: 0, streakDays: 0 };
   mocks.storedUser = state.user;
   state.tasks = [];
@@ -203,10 +206,34 @@ describe('completeInstant', () => {
 
     window.completeInstant('fun');
     expect(last().energyGain).toBe(calcEnergyGain(fun, 15, 30));
+
+    // Today's do count: past 60 minutes the gain is lower (#322 review).
+    state.sessions.push(saved({ taskId: 'x', impactType: 'entertainment', durationMinutes: 40 }));
+    expect(calcEnergyGain(fun, 15, 70)).not.toBe(calcEnergyGain(fun, 15, 0));
+    window.completeInstant('fun');
+    expect(last().energyGain).toBe(calcEnergyGain(fun, 15, 70));
+  });
+
+  it('the streak bonus applies (up to ×1.12)', () => {
+    const a = task({ difficulty: 1, resistance: 1.4 });
+    state.tasks = [a];
+    state.user.streakDays = 10;
+    const base = calcBaseXP(a);
+    expect(calcFinalXP(base, 'instant', 10)).not.toBe(calcFinalXP(base, 'instant', 0));
+    window.completeInstant('task-a');
+    expect(last().finalXP).toBe(calcFinalXP(base, 'instant', 10));
+  });
+
+  it('records the task\'s emoji and icon (or the defaults) on the Session', () => {
+    state.tasks = [task({ emoji: '📚', iconImg: 'data:image/png;base64,AA' }), task({ id: 'plain' })];
+    window.completeInstant('task-a');
+    expect(last()).toMatchObject({ taskEmoji: '📚', taskIconImg: 'data:image/png;base64,AA' });
+    window.completeInstant('plain');
+    expect(last()).toMatchObject({ taskEmoji: '🎯', taskIconImg: null });
   });
 
   it('energy never goes above the maximum, nor below 0', () => {
-    state.tasks = [task({ id: 'rest', impactType: 'recovery', value: 'B' }), task({ value: 'S', difficulty: 1, resistance: 3 })];
+    state.tasks = [task({ id: 'rest', impactType: 'recovery', value: 'B' }), task({ value: 'S', difficulty: 1, resistance: 1.4 })];
     state.energy.currentEnergy = 99;
     window.completeInstant('rest');
     expect(state.energy.currentEnergy).toBe(100);
@@ -297,6 +324,47 @@ describe('submitFocusResult', () => {
     submitFocusResult('task-a', 600, 'complete', 10);
     expect(last()).not.toHaveProperty('note');
   });
+
+  it('the streak bonus applies before the time multiplier', () => {
+    const a = task({ difficulty: 1, resistance: 1.4 });
+    state.tasks = [a];
+    state.user.streakDays = 30;
+    const base = calcBaseXP(a);
+    expect(calcFinalXP(base, 'complete', 30)).not.toBe(calcFinalXP(base, 'complete', 0));
+    submitFocusResult('task-a', 3000, 'complete', 50);          // 25 effective minutes: × 2
+    expect(last().finalXP).toBe(Math.round(calcFinalXP(base, 'complete', 30) * 2));
+  });
+
+  it('the whole Session record: the daily report, rewards, export and the database read these fields', () => {
+    const s = task({ id: 't-full', name: '寫作', value: 'S', difficulty: 0.7, resistance: 1.2, taskNature: 'growth' });
+    state.tasks = [s];
+    submitFocusResult('t-full', 1800, 'complete', 30);
+    const cost = calcEnergyCost(s);
+    expect(last()).toEqual({
+      id: expect.any(String),
+      taskId: 't-full',
+      taskName: '寫作',
+      taskEmoji: '🎯',
+      taskIconImg: null,
+      date: TODAY,
+      startedAt: '2026-07-17T09:30:00.000Z',
+      completedAt: '2026-07-17T10:00:00.000Z',
+      durationMinutes: 30,
+      result: 'complete',
+      baseXP: calcBaseXP(s),
+      // difficulty 0.7: 15 effective minutes, so 30 minutes are × 2
+      finalXP: Math.round(calcFinalXP(calcBaseXP(s), 'complete', 0) * 2),
+      energyCost: cost,
+      energyGain: 0,
+      streakMultiplier: 1,
+      impactType: 'task',
+      taskNature: 'growth',
+      value: 'S',
+      resistance: 1.2,
+      isProductiveXP: true,
+      _energyDeltaApplied: -cost,
+    });
+  });
 });
 
 // ─── After a commit ─────────────────────────────────────────────────────────
@@ -331,7 +399,11 @@ describe('after a commit', () => {
 
   it('missing energy numbers count as 0 now and 100 at most', () => {
     state.energy = { currentEnergy: undefined, maxEnergy: undefined };
-    commitSession(saved({ id: 'gain', impactType: 'recovery', finalXP: 0, energyGain: 150 }));
+    commitSession(saved({ id: 'small', impactType: 'recovery', finalXP: 0, energyGain: 30 }));
+    expect(state.energy.currentEnergy).toBe(30);             // from 0 (#322 review)
+
+    state.energy.maxEnergy = undefined;
+    commitSession(saved({ id: 'large', impactType: 'recovery', finalXP: 0, energyGain: 150 }));
     expect(state.energy.currentEnergy).toBe(100);
   });
 });
