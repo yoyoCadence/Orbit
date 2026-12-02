@@ -51,6 +51,9 @@ describe('createSessionRewardEntry', () => {
   const spec = { rewardType: REWARD_TYPES.GOLD, rewardKey: 'daily', amount: 5 };
 
   it('its time: the Session\'s, then the original\'s, then its date\'s midnight, then the epoch', () => {
+    expect(createSessionRewardEntry({
+      id: 'o', date: '2026-07-18', occurredAt: '2026-07-18T02:00:00.000Z', completedAt: '2026-07-18T03:00:00.000Z',
+    }, spec).createdAt).toBe('2026-07-18T02:00:00.000Z');                 // occurredAt first
     expect(createSessionRewardEntry({ id: 'a', date: '2026-07-18', completedAt: '2026-07-18T03:00:00.000Z' }, spec).createdAt)
       .toBe('2026-07-18T03:00:00.000Z');
     expect(createSessionRewardEntry({ id: 'b', original: { date: '2026-07-18', completedAt: '2026-07-18T04:00:00.000Z' } }, spec))
@@ -90,7 +93,14 @@ describe('createSessionRewardFingerprint', () => {
         duration_minutes: 25, impact_type: 'task', task_nature: 'growth', value: 'A', resistance: 1,
       },
     };
+    const camel = {
+      original: {
+        id: 's1', date: '2026-07-18', completedAt: '2026-07-18T03:00:00.000Z', result: 'complete',
+        durationMinutes: 25, impactType: 'task', taskNature: 'growth', value: 'A', resistance: 1,
+      },
+    };
     expect(createSessionRewardFingerprint(stored)).toBe(createSessionRewardFingerprint(view));
+    expect(createSessionRewardFingerprint(camel)).toBe(createSessionRewardFingerprint(view));
     expect(createSessionRewardFingerprint({ ...view, durationMinutes: 26 })).not.toBe(createSessionRewardFingerprint(view));
     expect(createSessionRewardFingerprint()).toMatch(/^session-fnv1a:[0-9a-z]+$/);
   });
@@ -99,7 +109,8 @@ describe('createSessionRewardFingerprint', () => {
 describe('duplicates', () => {
   it('skips entries without an id, and anything that is not a list', () => {
     expect(dedupeRewardEntries([null, {}, { id: '' }, entry()])).toHaveLength(1);
-    expect(dedupeRewardEntries('nope')).toEqual([]);
+    expect(dedupeRewardEntries({ id: 'x' })).toEqual([]);
+    expect(dedupeRewardEntries(5)).toEqual([]);
   });
 
   it('of two copies of an entry, the reversed one wins, whichever comes first', () => {
@@ -123,7 +134,7 @@ describe('duplicates', () => {
     expect(dedupeRewardTombstones([tomb, earlier])).toEqual([earlier]);
     expect(dedupeRewardTombstones([earlier, tomb])).toEqual([earlier]);
     expect(dedupeRewardTombstones([{ id: 'x' }, { sourceId: 's1' }, null])).toEqual([]);
-    expect(dedupeRewardTombstones('nope')).toEqual([]);
+    expect(dedupeRewardTombstones({ id: 'x', sourceId: 's1' })).toEqual([]);
   });
 });
 
@@ -139,6 +150,8 @@ describe('tombstones', () => {
     expect(createRewardTombstone({ ...made, createdAt: null }).reversedAt).toBe(REWARD_EPOCH);
     expect(createRewardTombstone(made, { reason: 'ruleset_changed', rulesetId: 'r2' }))
       .toMatchObject({ reason: 'ruleset_changed', rulesetId: 'r2' });
+    // Without an option: the entry's own ruleset.
+    expect(createRewardTombstone({ ...made, metadata: { rulesetId: 'r-old' } }).rulesetId).toBe('r-old');
   });
 
   it('a source tombstone blocks every reward of that source, and escapes the ids it builds on', () => {
@@ -162,6 +175,7 @@ describe('summarizeRewardLedger', () => {
       entry({ id: 'w1', rewardType: REWARD_TYPES.WORLD_UNLOCK, rewardKey: 'plant', amount: 1 }),
       entry({ id: 'u', rewardType: 'mystery', amount: 99 }),
       entry({ id: 'n', amount: 'x' }),
+      entry({ id: 'r', amount: 50, reversedAt: '2026-07-19T00:00:00.000Z' }),   // reversed: left out
     ]);
     expect(summary.gold).toBe(5);
     expect(summary.hiddenStats).toEqual({ ...Object.fromEntries(HIDDEN_STAT_KEYS.map(k => [k, 0])), depth: 2 });

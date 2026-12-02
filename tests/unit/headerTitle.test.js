@@ -17,6 +17,7 @@ const breathing = vi.hoisted(() => ({
   calculateBreathingProfile: vi.fn(),
   getBreathingTitle: vi.fn(),
   loadBreathingFlowState: vi.fn(),
+  saveBreathingFlowState: vi.fn(),
   showBreathingInfoModal: vi.fn(),
 }));
 vi.mock('../../pwa/js/titleBreathing.js', () => breathing);
@@ -40,6 +41,7 @@ function header({ withOptional = true } = {}) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
   breathing.calculateBreathingProfile.mockReturnValue(PROFILE);
   breathing.getBreathingTitle.mockReturnValue({ displayTitle: '水之呼吸・壹之型' });
   breathing.loadBreathingFlowState.mockReturnValue({ currentFlow: 'water' });
@@ -53,6 +55,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -106,10 +109,15 @@ describe('the dynamic breathing title (kny_dynamic)', () => {
   });
 
   it('only reads the flow state (renderProfile saves it)', () => {
+    // A save on every render would leave storage looking the same after the
+    // first one, so watch the writes themselves (#324 review).
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
     state.user = { ...state.user, titleTemplate: 'kny_dynamic' };
-    const before = JSON.stringify(localStorage);
     updateHeader();
-    expect(JSON.stringify(localStorage)).toBe(before);
+    updateHeader();
+    expect(breathing.loadBreathingFlowState).toHaveBeenCalled();
+    expect(breathing.saveBreathingFlowState).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
   });
 });
 
@@ -158,6 +166,13 @@ describe('level, XP, name and Energy', () => {
       expect($('hdr-energy-fill').style.width).toBe(`${current}%`);
       expect($('hdr-energy-text').textContent).toBe(String(current));
     }
+  });
+
+  it('shows the Energy itself, not its percentage', () => {
+    state.energy = { currentEnergy: 90, maxEnergy: 150 };
+    updateHeader();
+    expect($('hdr-energy-text').textContent).toBe('90');
+    expect($('hdr-energy-fill').style.width).toBe('60%');
   });
 
   it('counts the Energy against 100 when there is no maximum', () => {
