@@ -144,7 +144,7 @@
 
 > 2026-11-28 擁有者：「好 可以」（回覆 #302 之後的兩個問題）→ (1) 兩個同時跑這份清單的工作階段分開範圍：`claude/gallant-wozniak-*` 做同步、導覽與 e2e，`claude/zen-edison-*` 做單元測試覆蓋率；(2) 核准 BUG-141 的建議 (A)（auth 流程）。編號（agent 的安排，不是擁有者的指示）：`gallant-wozniak` 之後的新項目從 BUG-200、TEST-200 起取（#313 起；之前的照舊），`zen-edison` 照原本往上取，兩邊不再撞號。
 
-> 2026-11-26 擁有者：「好啊 繼續做」「不用停 能做就一直做吧」→ 先做 PS-260F（#275 留下的兩個 P3，#276），之後 Next 只剩需要擁有者的項目，agent 依 2026-11-18 的做法列出新的完善項目：TEST-004～TEST-012（補單元測試，完成，見 Done）；BUG-121～127（review 找到的問題，完成）；BUG-129～132（#287 review 找到的設定頁問題，完成）；BUG-133（同時跑兩次同步，完成）；BUG-134（首頁重畫時累積監聽，完成）；BUG-135（拖曳後吃掉下一次點擊，完成）；BUG-136～137（拖曳的邊界情況，完成）；BUG-138～139（個人頁，完成）；TEST-013＋BUG-140（`app.js`；登出時收起同步橫幅，完成）；BUG-142～143（#296 記下的兩個同步狀態問題，完成）；TEST-014＋BUG-144～145（導覽、DOM 動作、auth 包裝與 utils 的測試；導覽跳過、完成紀錄的有效日，完成）；BUG-146（週回顧、個人頁與首頁的日期改用有效日，完成）；TEST-015（到期就會失敗的測試，完成）；TEST-016（依執行順序才會通過的測試，完成）；TEST-017（#301 的後續，完成）；TEST-020＋BUG-153（專注計時的桌面模式：測試與 4 個修正，完成）；TEST-021（#304 的後續測試，完成）；TEST-022（佐證照片雲端同步的出錯路徑，完成）；TEST-023（#306 的測試整理，完成）；TEST-024（#307 的兩個 P3，完成）；TEST-025（雲端佐證照片的快取打不開時，完成）；BUG-154（快取打不開一次後，登出沒有刪掉雲端照片，完成）；TEST-026（#310 留下的連線競態測試，完成）；TEST-018＋BUG-150～152（導覽在手機上看不到目標、教學任務的紀錄上傳不了、刪掉的任務的紀錄，完成）；TEST-019（e2e 的時序競速，完成）；TEST-027（#312 的 CI：測試留下的計時器在檔案結束後才觸發，完成）；TEST-028（其餘留下的計時器，完成）；TEST-029（打亂順序時才留下的兩個計時器，Next）；BUG-120（註冊後自動登入失敗時沒有說明，需核准）；BUG-141（帳號載入失敗後改用訪客，仍以帳號同步，2026-11-28 核准，完成）；BUG-200（快取開機時 token 更新，帳號的同步狀態出現在訪客畫面，需核准）；BUG-201～202（#313 review 的 P3：失敗時收起的日報、被打斷的登入表單，完成）；BUG-203（換日計時器把日報掛在登入畫面上，完成）；BUG-204（#316 re-review 的 P3：前一天留下的晨間視窗被收起時記錯日期，完成）；TEST-200＋BUG-205（新手導覽的 e2e；它找到的佐證視窗擋住導覽、跳過後留下的卡片、計畫留著練習任務、同一天重新開始時自己跳過，完成）；TEST-201（帳號離線再連線的同步 e2e，完成）。
+> 2026-11-26 擁有者：「好啊 繼續做」「不用停 能做就一直做吧」→ 先做 PS-260F（#275 留下的兩個 P3，#276），之後 Next 只剩需要擁有者的項目，agent 依 2026-11-18 的做法列出新的完善項目：TEST-004～TEST-012（補單元測試，完成，見 Done）；BUG-121～127（review 找到的問題，完成）；BUG-129～132（#287 review 找到的設定頁問題，完成）；BUG-133（同時跑兩次同步，完成）；BUG-134（首頁重畫時累積監聽，完成）；BUG-135（拖曳後吃掉下一次點擊，完成）；BUG-136～137（拖曳的邊界情況，完成）；BUG-138～139（個人頁，完成）；TEST-013＋BUG-140（`app.js`；登出時收起同步橫幅，完成）；BUG-142～143（#296 記下的兩個同步狀態問題，完成）；TEST-014＋BUG-144～145（導覽、DOM 動作、auth 包裝與 utils 的測試；導覽跳過、完成紀錄的有效日，完成）；BUG-146（週回顧、個人頁與首頁的日期改用有效日，完成）；TEST-015（到期就會失敗的測試，完成）；TEST-016（依執行順序才會通過的測試，完成）；TEST-017（#301 的後續，完成）；TEST-020＋BUG-153（專注計時的桌面模式：測試與 4 個修正，完成）；TEST-021（#304 的後續測試，完成）；TEST-022（佐證照片雲端同步的出錯路徑，完成）；TEST-023（#306 的測試整理，完成）；TEST-024（#307 的兩個 P3，完成）；TEST-025（雲端佐證照片的快取打不開時，完成）；BUG-154（快取打不開一次後，登出沒有刪掉雲端照片，完成）；TEST-026（#310 留下的連線競態測試，完成）；TEST-018＋BUG-150～152（導覽在手機上看不到目標、教學任務的紀錄上傳不了、刪掉的任務的紀錄，完成）；TEST-019（e2e 的時序競速，完成）；TEST-027（#312 的 CI：測試留下的計時器在檔案結束後才觸發，完成）；TEST-028（其餘留下的計時器，完成）；TEST-029（打亂順序時才留下的兩個計時器，完成）；BUG-120（註冊後自動登入失敗時沒有說明，需核准）；BUG-141（帳號載入失敗後改用訪客，仍以帳號同步，2026-11-28 核准，完成）；BUG-200（快取開機時 token 更新，帳號的同步狀態出現在訪客畫面，需核准）；BUG-201～202（#313 review 的 P3：失敗時收起的日報、被打斷的登入表單，完成）；BUG-203（換日計時器把日報掛在登入畫面上，完成）；BUG-204（#316 re-review 的 P3：前一天留下的晨間視窗被收起時記錯日期，完成）；TEST-200＋BUG-205（新手導覽的 e2e；它找到的佐證視窗擋住導覽、跳過後留下的卡片、計畫留著練習任務、同一天重新開始時自己跳過，完成）；TEST-201（帳號離線再連線的同步 e2e，完成）。
 
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
@@ -162,13 +162,6 @@
   - PRO-017RA-Auth 開啟「確認 email」之後：**每一個新註冊**都會走到這裡（Supabase 對還沒確認的帳號回 `Email not confirmed`），使用者沒有任何提示，再登入只會看到英文錯誤，不知道要先到信箱點確認連結。另外，依 Supabase 文件，開啟後用已註冊的 email 再註冊不會回 `User already registered`（回傳看起來成功的結果，以免洩漏帳號是否存在），「此 Email 已註冊，請直接登入」不會再出現，也會落到同一段。
   - 建議：`signUp` 成功但 `data.session` 為 null（需要確認 email）時不自動登入，切到登入分頁**之後**再顯示「確認信已寄到 …，點信中的連結後再登入；若這個 Email 已註冊過，請直接登入或重設密碼」；登入遇到 `Email not confirmed` 時顯示同樣的說明。`tests/unit/authFlowForms.test.js` 目前固定了現況（訊息被隱藏），改的時候一起改。
   - 順序：在 PRO-017RA-Auth 開啟「確認 email」之前完成。
-- [ ] **TEST-029** 打亂順序時才留下、會讀全域的兩個計時器（#314 獨立 review 找到，2026-12-02，main 上原本就有）
-  - 和 TEST-027／028 同一類（照預設順序時它們在之後的測試裡觸發，所以預設順序的掃描看不到）：
-    - `settings.test.js` 的「locked theme cards…」（約第 206 行）：`settings.js` 以 `goToProCard({ delayMs: 50 })` 留下 `proNav.js` 的 50 ms `window._scrollToProCard?.()`；seed 3、8、13 時檔案結束仍在等。
-    - `appShell.test.js` 的「鍵盤編輯中…」（約第 923 行）：`app.js` 約第 761 行的 260 ms 計時器讀 `document.documentElement`；seed 8 時檔案結束仍在等。
-  - 一併考慮（#314 review 的 P3，選擇性）：`homeInteractions.test.js` 的 `afterEach` 以 `vi.runOnlyPendingTimers()` 跑完等著的，現在多了 Orbit Window 的 `startRuntime`（真的載入 Pixi，`Application.init` 失敗後被丟棄）與 `remindWindow` 的邊界計時器（把假時鐘往後跳約 1.5 小時並重畫 Orbit Window）；沒有出錯也不影響斷言，但可改為只前進 50 ms 再 `vi.clearAllTimers()`；檔案裡各測試自己的 `vi.useFakeTimers()` 也已多餘。
-  - 建議：只改測試，用 `tests/support/pendingTimers.config.js` 以幾個 seed 打亂順序確認。
-
 - [ ] **BUG-200** 快取開機時以 `TOKEN_REFRESHED` 接上 session，訪客的畫面仍以那個帳號同步（#313 獨立 review 發現，2026-11-28，main 上原本就有；屬 auth 流程，**需擁有者核准**）
   - 現況：`init()` 的快取分支以 `getSession()` 拿到的 session 設定 `_currentSession`，不檢查它是不是快取的那個使用者。這台裝置存著訪客的資料、又存著某個帳號的 session（例如 1.42.21 之前在「載入失敗」的登入畫面改用訪客，或載入失敗後依提示重新整理），而 token 已過期時，啟動時 SDK 送出 `TOKEN_REFRESHED` 而不是 `SIGNED_IN`，不經過 `loadAndStart()` 的 fail-closed：訪客的畫面出現那個帳號的「同步暫停」（review 以真的 supabase-js 重現），也會以那個帳號 `loadFromRemote()`，與 BUG-141 的 (a)(e) 相同。
   - 建議：快取分支在 `getSession()` 的帳號與快取的使用者不同時，比照 `loadAndStart()`（同步過的帳號：照舊載入；訪客的資料：不以它為目前的帳號，並提示或改走 BUG-141 的訪客流程）。屬 auth 流程，核准後再做。
@@ -375,6 +368,17 @@
       - P3：查 Pro 狀態時改用訪客的測試改為檢查傳給 `signOutProofCleanup` 的是那個帳號存著的紀錄；2026-11-28 那段說明裡的編號分法改註明是 agent 的安排；`_guestEndingSession` 旗標在真的 SDK 下多半已由上面的條件涵蓋，仍在訪客開到另一個同步過的帳號的快取時有用，保留。
       - 新的測試：重新載入中的分頁收到 `SIGNED_OUT` 不清、那次載入作廢；顯示著帳號的分頁照常登出；只收起日報類的視窗，重設密碼與忘記密碼的表單留著；`PASSWORD_RECOVERY` 後載入失敗表單留著。改動驗證：這一輪的 9 個改動都會讓測試失敗。
   - 一併做 #302 第三輪獨立 review 的兩個 P3：`tour.test.js` 的 `appendChild` spy 在 `finally` 還原；「剛好貼著上緣或下緣」的測試名稱改為只寫下緣（上緣另有測試）。
+
+- [x] **TEST-029** 打亂順序時才留下、會讀全域的兩個計時器（#314 獨立 review 找到，2026-12-02，main 上原本就有）
+  - 和 TEST-027／028 同一類（照預設順序時它們在之後的測試裡觸發，所以預設順序的掃描看不到）：
+    - `settings.test.js` 的「locked theme cards…」（約第 206 行）：`settings.js` 以 `goToProCard({ navigate: false, delayMs: 50 })` 留下 `proNav.js` 的 50 ms `window._scrollToProCard?.()`；seed 3、8、13 時檔案結束仍在等。
+    - `appShell.test.js` 的「鍵盤編輯中…」（約第 923 行）：`app.js` 約第 761 行的 260 ms 計時器讀 `document.documentElement`；seed 8 時檔案結束仍在等。
+  - 一併考慮（#314 review 的 P3，選擇性）：`homeInteractions.test.js` 的 `afterEach` 以 `vi.runOnlyPendingTimers()` 跑完等著的，現在多了 Orbit Window 的 `startRuntime`（真的載入 Pixi，`Application.init` 失敗後被丟棄）與 `remindWindow` 的邊界計時器（把假時鐘往後跳約 1.5 小時並重畫 Orbit Window）；沒有出錯也不影響斷言，但可改為只前進 50 ms 再 `vi.clearAllTimers()`；檔案裡各測試自己的 `vi.useFakeTimers()` 也已多餘。
+  - 完成（只改測試）：
+    - `settings.test.js`：那個測試改用 fake timers，並確認 50 ms 後才捲到 Pro 卡片（`window._scrollToProCard` 換成 spy；之前沒有檢查）。把 `settings.js` 的 50 ms 改成 0 時這個測試會失敗。
+    - `appShell.test.js`：那個測試在開機後改用 fake timers（和上一個「離開 260 ms 後取消」的測試一樣；`afterEach` 本來就 `vi.useRealTimers()`）。
+    - `homeInteractions.test.js` 的 `afterEach` 不改：跑完等著的計時器是為了把拖曳留下的模組狀態（`wasDragging` 等）在測試之間歸位，只前進 50 ms 再清掉反而可能讓狀態留到下一個測試；現在沒有出錯也不影響斷言。各測試自己的 `vi.useFakeTimers()` 雖然多餘，但無害，也標明那個測試要用 fake timers，留著。
+  - 驗證：兩個檔案通過（190 個）；這兩個檔案以 5 個 seed 打亂順序，掃描不再列出這兩個計時器；全套以 3 個 seed（3、8、13）打亂順序都通過（2506 個），掃描只列出已知無害的（`feedback.js`、`proofSheet.js`、`settings.js` 的 `focus()` 與卡片強調、`proofCloud.js`、`remindWindow.js`、`pixiSceneRuntime.js`）。
 
 - [x] **TEST-028** 其他單元測試留下的計時器，在 jsdom 拆掉後觸發會讀不到 `window`（TEST-027 掃描時發現，2026-11-28，main 上原本就有）
   - 和 TEST-027 同一類：測試結束時仍在等的真計時器。不讓出 event loop 的測試（同步或只用 microtask）留下的計時器要等整個檔案跑完才有機會觸發；不論長短（0 ms 也一樣）都可能在 jsdom 拆掉之後才觸發，callback 讀到已被移除的全域變數時 vitest 回報 unhandled error，整個 `test` job 失敗（測試本身都通過）。
