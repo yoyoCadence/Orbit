@@ -2,14 +2,16 @@
 // (pwa/js) started and that are still pending when a test file ends.
 //
 // Tests that never yield to the event loop leave real timers waiting until the
-// file is done. A 0 ms one usually fires in the pause before jsdom is torn
-// down; a longer one can fire after it, and if its callback reads a global
-// jsdom provided (`document`, `window`), vitest reports an unhandled error and
-// the whole run fails although every test passed (TEST-027, #312).
+// file is done. Any of them, even a 0 ms one, can fire after jsdom is torn
+// down, and if its callback reads a global jsdom provided (`document`,
+// `window`), vitest reports an unhandled error and the whole run fails although
+// every test passed (TEST-027, #312).
 //
-// Only timers started directly by app code count (not jsdom's or a mock's).
-// A listed timer is a problem only if its callback reads such a global and it
-// is short enough to fire while the worker is still up; most are harmless.
+// Only `setTimeout` calls made directly by app code count (not jsdom's or a
+// mock's); `setInterval` is not tracked (no app code leaves one running).
+// A listed timer is a problem if its callback reads such a global, directly or
+// through what it calls, and it is short enough to fire while the worker is
+// still up; most are harmless.
 import { afterAll, beforeEach } from 'vitest';
 
 const realSetTimeout = globalThis.setTimeout;

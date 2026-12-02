@@ -266,6 +266,8 @@ afterEach(() => {
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe('app boot sequencing', () => {
+  fakeTimersForSetup();   // 「初始設定只更新表單欄位…」 finishes setup (#314 review)
+
   it('快取分支已 boot 後，早到的 SIGNED_IN 不會再跑一次 boot 序列', async () => {
     await bootWithPendingSession('owner-a');
 
