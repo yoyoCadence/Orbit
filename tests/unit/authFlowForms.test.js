@@ -184,6 +184,48 @@ describe('login screen', () => {
     expect($('auth-error').textContent).toBe('登入失敗，請稍後再試');
     expect($('auth-error').classList.contains('hidden')).toBe(false);
   });
+
+  it('a sign-up error without a message still says something', async () => {
+    window.switchAuthTab('signup');
+    authMock.signUp.mockResolvedValue({ error: { status: 500 } });
+    await submit();
+    expect($('auth-error').textContent).toBe('註冊失敗，請稍後再試');
+    expect($('auth-error').classList.contains('hidden')).toBe(false);
+    expect($('auth-submit').disabled).toBe(false);
+    expect($('auth-submit').textContent).toBe('註冊');
+  });
+
+  it('a sign-in that throws gives the button back and says why', async () => {
+    authMock.signIn.mockRejectedValue(new Error('Unexpected failure'));
+    await submit();
+    expect($('auth-submit').disabled).toBe(false);
+    expect($('auth-submit').textContent).toBe('登入');
+    expect($('auth-error').textContent).toBe('Unexpected failure');
+    expect($('auth-error').classList.contains('hidden')).toBe(false);
+
+    $('auth-error').textContent = '';
+    authMock.signIn.mockRejectedValue(undefined);                    // thrown without an error
+    await submit();
+    expect($('auth-error').textContent).toBe('登入失敗，請稍後再試');
+    expect($('auth-submit').disabled).toBe(false);
+  });
+
+  it('a sign-up that throws gives the button back and says why', async () => {
+    window.switchAuthTab('signup');
+    authMock.signUp.mockRejectedValue(new TypeError('Failed to fetch'));
+    await submit();
+    expect($('auth-submit').disabled).toBe(false);
+    expect($('auth-submit').textContent).toBe('註冊');
+    expect($('auth-error').textContent).toBe('Failed to fetch');
+    expect($('auth-error').classList.contains('hidden')).toBe(false);
+
+    $('auth-error').textContent = '';
+    authMock.signUp.mockRejectedValue(null);
+    await submit();
+    expect($('auth-error').textContent).toBe('註冊失敗，請稍後再試');
+    expect($('auth-submit').disabled).toBe(false);
+    expect(authMock.signIn).not.toHaveBeenCalled();
+  });
 });
 
 describe('Google sign-in', () => {

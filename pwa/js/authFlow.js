@@ -164,6 +164,16 @@ function _isEmailNotConfirmed(error) {
   return error?.code === 'email_not_confirmed' || /email not confirmed/i.test(error?.message ?? '');
 }
 
+// supabase-js returns its errors, but an exception it throws would otherwise
+// leave the button disabled with nothing on screen. Treat it as an error.
+async function _authCall(fn, email, password) {
+  try {
+    return await fn(email, password);
+  } catch (err) {
+    return { data: null, error: err || {} };
+  }
+}
+
 export function showLoginScreen() {
   hideLoading();
   document.getElementById('setup-screen').classList.add('hidden');
@@ -191,7 +201,7 @@ export function showLoginScreen() {
     let error;
     if (_authTab === 'signin') {
       btn.textContent = '登入中…';
-      ({ error } = await signIn(email, password));
+      ({ error } = await _authCall(signIn, email, password));
       if (error) {
         btn.disabled    = false;
         btn.textContent = '登入';
@@ -207,12 +217,13 @@ export function showLoginScreen() {
     } else {
       btn.textContent = '註冊中…';
       let data;
-      ({ data, error } = await signUp(email, password));
+      ({ data, error } = await _authCall(signUp, email, password));
       if (error) {
         btn.disabled    = false;
         btn.textContent = '註冊';
+        const raw = error.message ?? '';
         _showAuthError(
-          error.message.includes('already registered') ? '此 Email 已註冊，請直接登入' : error.message
+          raw.includes('already registered') ? '此 Email 已註冊，請直接登入' : (raw || '註冊失敗，請稍後再試')
         );
       } else if (!data?.session) {
         // BUG-120: confirm the email first. Switch tabs before showing the

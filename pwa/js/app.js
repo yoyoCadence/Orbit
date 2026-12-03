@@ -1024,8 +1024,15 @@ async function init() {
   applyTimeBand();
   renderBg(storage.getBgImage());
 
+  // BUG-200: whose stored session was refreshed while the client started.
+  // supabase-js sends that TOKEN_REFRESHED before getSession() resolves; a
+  // session that comes back through a link (Google, a confirmation or reset
+  // link) is announced only after it (SIGNED_IN / PASSWORD_RECOVERY).
+  let refreshedAtStart = null;
+
   // Listen for future auth changes (sign-ins, sign-outs)
   onAuthStateChange(async (event, session) => {
+    if (event === 'TOKEN_REFRESHED' && session) refreshedAtStart = session.user.id;
     if (event === 'PASSWORD_RECOVERY') {
       window._showResetPasswordModal();
     } else if (
@@ -1075,6 +1082,26 @@ async function init() {
     getSession().then(session => {
       if (session) {
         if (_currentSession?.user?.id === session.user.id) return;
+        // BUG-200: a session for someone other than the user shown here. One
+        // that was only refreshed at start (an old session left stored) is
+        // not taken up over a guest's data (no copy in the cloud): as when a
+        // guest is chosen (BUG-141), it ends on this device and the guest
+        // goes on. Any other is a sign-in — stored and still valid (its
+        // SIGNED_IN came first: loadAndStart() has it by now), or back from a
+        // link (its SIGNED_IN comes later and finds it loading) — and goes
+        // through loadAndStart(), which fails closed if it cannot load.
+        const storedId = storage.getUser()?.id ?? null;
+        if (storedId !== session.user.id) {
+          // A sign-in or sign-out since boot (still loading, or failed back to
+          // the login screen) has the last word: no second load, nothing ended.
+          if (!authOperationGuard.isCurrent(cachedResolution)) return;
+          if (storedId && !_isSyncedAccount(storedId) && refreshedAtStart === session.user.id) {
+            _endAccountSessionForGuest();
+            loadStateFromStorage({ finalizeMigration: true });
+            return;
+          }
+          return loadAndStart(session);
+        }
         const operation = authOperationGuard.begin(session);
         _currentSession = session;
         showSyncBanner('syncing');
