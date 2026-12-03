@@ -1983,7 +1983,7 @@ describe('BUG-141：帳號沒有快取、雲端資料載入失敗之後', () => 
   });
 });
 
-describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號的 session（沒有 SIGNED_IN，只有 TOKEN_REFRESHED）', () => {
+describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號的 session', () => {
   const SYNCED_B = 'yoyo_sessionSyncCutover:v1.21:owner-b';
   afterEach(() => { localStorage.removeItem(SYNCED_B); });
 
@@ -1998,6 +1998,9 @@ describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號�
     });
     network.online = false;
     await bootCached('guest-1');
+    // The stored session's token had expired: supabase-js refreshes it while
+    // it starts, and says so before getSession() resolves.
+    await auth.callback('TOKEN_REFRESHED', sessionFor('owner-a'));
     auth.sessionResolve(sessionFor('owner-a'));
     await flush();
 
@@ -2026,6 +2029,7 @@ describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號�
   it('另一個同步過的帳號的快取：照 loadAndStart() 載入那個帳號', async () => {
     localStorage.setItem(SYNCED_B, JSON.stringify({ ownerId: 'owner-b', completed: true }));
     await bootCached('owner-b');
+    await auth.callback('TOKEN_REFRESHED', sessionFor('owner-a'));   // an old session, refreshed: still loaded
     db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
     auth.sessionResolve(sessionFor('owner-a'));
     await flush();
@@ -2064,7 +2068,7 @@ describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號�
     expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
   });
 
-  it('SIGNED_IN 先到（新的登入，例如 Google 登入導回）：照舊載入那個帳號，不結束它的 session', async () => {
+  it('SIGNED_IN 先到（存著、token 還有效的 session）：照舊載入那個帳號，不結束它的 session', async () => {
     await bootCached('guest-1');
     db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
     await auth.callback('SIGNED_IN', sessionFor('owner-a'));
@@ -2103,6 +2107,66 @@ describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號�
     await flush();
     expect(db.loadFromRemote).toHaveBeenCalledTimes(1);
     expect(db.loadFromRemote).toHaveBeenCalledWith('owner-c');
+  });
+
+  it('Google 登入導回（session 由網址帶回）：getSession() 先回、SIGNED_IN 之後才到，照 loadAndStart() 載入一次，不結束它', async () => {
+    await bootCached('guest-1');
+    db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+    auth.sessionResolve(sessionFor('owner-a'));
+    await flush();
+    // supabase-js announces a session from the URL in a setTimeout(0), after getSession().
+    await auth.callback('SIGNED_IN', sessionFor('owner-a'));
+    await flush();
+
+    expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+    expect(db.loadFromRemote).toHaveBeenCalledTimes(1);
+    expect(db.loadFromRemote).toHaveBeenCalledWith('owner-a');
+    expect(cache.user.id).toBe('owner-a');
+    expect(authFlow.showLoginScreen).not.toHaveBeenCalled();
+  });
+
+  it('重設密碼的連結：getSession() 先回、PASSWORD_RECOVERY 之後才到，session 留著，可以設定新密碼', async () => {
+    window._showResetPasswordModal = vi.fn();
+    try {
+      await bootCached('guest-1');
+      db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+      auth.sessionResolve(sessionFor('owner-a'));
+      await flush();
+      await auth.callback('PASSWORD_RECOVERY', sessionFor('owner-a'));
+      await flush();
+
+      expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+      expect(window._showResetPasswordModal).toHaveBeenCalledTimes(1);
+      expect(db.loadFromRemote).toHaveBeenCalledTimes(1);
+    } finally {
+      delete window._showResetPasswordModal;
+    }
+  });
+
+  it('更新過 token 的是另一個帳號：getSession() 的帳號照 loadAndStart() 載入', async () => {
+    await bootCached('guest-1');
+    await auth.callback('TOKEN_REFRESHED', sessionFor('owner-b'));
+    db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+    auth.sessionResolve(sessionFor('owner-a'));
+    await flush();
+    expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+    expect(db.loadFromRemote).toHaveBeenCalledWith('owner-a');
+  });
+
+  it('getSession() 之前另一次登入已經開始又失敗：不再結束更新過 token 的 session（以那次登入的結果為準）', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await bootCached('guest-1');
+    await auth.callback('TOKEN_REFRESHED', sessionFor('owner-a'));
+    db.loadFromRemote.mockRejectedValueOnce(new Error('500'));
+    await auth.callback('SIGNED_IN', sessionFor('owner-b'));
+    await flush();
+    const forgets = localSession.forgetLocalSession.mock.calls.length;
+    const loads = db.loadFromRemote.mock.calls.length;
+
+    auth.sessionResolve(sessionFor('owner-a'));
+    await flush();
+    expect(localSession.forgetLocalSession.mock.calls.length).toBe(forgets);
+    expect(db.loadFromRemote.mock.calls.length).toBe(loads);
   });
 
   it('同一個帳號：照舊在背景同步', async () => {
