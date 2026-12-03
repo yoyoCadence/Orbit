@@ -2060,6 +2060,7 @@ describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號�
 
   it('存著的使用者在 getSession() 之前不見了（另一個分頁清掉）：照 loadAndStart() 載入', async () => {
     await bootCached('guest-1');
+    await auth.callback('TOKEN_REFRESHED', sessionFor('owner-a'));   // refreshed, but no guest left to keep
     cache.user = null;
     db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
     auth.sessionResolve(sessionFor('owner-a'));
@@ -2112,6 +2113,8 @@ describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號�
   it('Google 登入導回（session 由網址帶回）：getSession() 先回、SIGNED_IN 之後才到，照 loadAndStart() 載入一次，不結束它', async () => {
     await bootCached('guest-1');
     db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+    // The real SDK sends INITIAL_SESSION for the URL's session before getSession() resolves.
+    await auth.callback('INITIAL_SESSION', sessionFor('owner-a'));
     auth.sessionResolve(sessionFor('owner-a'));
     await flush();
     // supabase-js announces a session from the URL in a setTimeout(0), after getSession().
@@ -2130,6 +2133,7 @@ describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號�
     try {
       await bootCached('guest-1');
       db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+      await auth.callback('INITIAL_SESSION', sessionFor('owner-a'));
       auth.sessionResolve(sessionFor('owner-a'));
       await flush();
       await auth.callback('PASSWORD_RECOVERY', sessionFor('owner-a'));
