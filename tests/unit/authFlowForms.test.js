@@ -125,20 +125,64 @@ describe('login screen', () => {
     expect(authMock.signIn).not.toHaveBeenCalled();
   });
 
-  it('signs in right after signing up; when that fails, switches to the sign-in tab with its message hidden (BUG-120)', async () => {
+  it('a sign-up that signs in (confirmation off) leaves the rest to SIGNED_IN: no second sign-in, no message', async () => {
     window.switchAuthTab('signup');
-    authMock.signIn.mockResolvedValue({ error: new Error('Email not confirmed') });
+    authMock.signUp.mockResolvedValue({ data: { user: { id: 'u1' }, session: { access_token: 't' } }, error: null });
     await submit();
     expect(authMock.signUp).toHaveBeenCalledWith('user@example.com', 'secret123');
-    expect(authMock.signIn).toHaveBeenCalledWith('user@example.com', 'secret123');
-    // Today the message is written, then hidden again by the switch to the
-    // sign-in tab: the person sees no message at all (BUG-120). With "Confirm
-    // email" on (PRO-017RA-Auth) this is every sign-up.
-    expect($('auth-error').textContent).toBe('註冊成功！請用剛設定的密碼登入。');
+    expect(authMock.signIn).not.toHaveBeenCalled();
     expect($('auth-error').classList.contains('hidden')).toBe(true);
+    expect($('auth-submit').disabled).toBe(true);
+    expect($('auth-submit').textContent).toBe('註冊中…');
+  });
+
+  it('BUG-120: a sign-up without a session (confirm the email first) says so on the sign-in tab', async () => {
+    window.switchAuthTab('signup');
+    authMock.signUp.mockResolvedValue({ data: { user: { id: 'u1' }, session: null }, error: null });
+    await submit();
+    expect(authMock.signIn).not.toHaveBeenCalled();
     expect($('tab-signin').classList.contains('active')).toBe(true);
     expect($('auth-submit').textContent).toBe('登入');
     expect($('auth-submit').disabled).toBe(false);
+    // Shown after the tab switch, which hides #auth-error: it stays visible.
+    expect($('auth-error').classList.contains('hidden')).toBe(false);
+    expect($('auth-error').textContent).toContain('確認信已寄到 user@example.com');
+    expect($('auth-error').textContent).toContain('點信中的連結後再登入');
+    // With confirmation on, an email already registered gets the same answer.
+    expect($('auth-error').textContent).toContain('若這個 Email 已註冊過，請直接登入或重設密碼');
+  });
+
+  it('BUG-120: a sign-up answered without any data is treated as needing confirmation', async () => {
+    window.switchAuthTab('signup');
+    authMock.signUp.mockResolvedValue({ error: null });
+    await submit();
+    expect($('auth-error').classList.contains('hidden')).toBe(false);
+    expect($('auth-error').textContent).toContain('確認信已寄到');
+  });
+
+  it('BUG-120: signing in before confirming explains what to do (by the code or the message)', async () => {
+    authMock.signIn.mockResolvedValue({ error: Object.assign(new Error('Email not confirmed'), { code: 'email_not_confirmed' }) });
+    await submit();
+    expect($('auth-error').textContent).toBe('這個 Email 還沒確認：請點確認信中的連結後再登入（沒收到的話，看看垃圾郵件匣）。');
+    expect($('auth-error').classList.contains('hidden')).toBe(false);
+    expect($('auth-submit').disabled).toBe(false);
+
+    $('auth-error').textContent = '';
+    authMock.signIn.mockResolvedValue({ error: new Error('Email not confirmed') });          // no code
+    await submit();
+    expect($('auth-error').textContent).toContain('這個 Email 還沒確認');
+
+    $('auth-error').textContent = '';
+    authMock.signIn.mockResolvedValue({ error: { code: 'email_not_confirmed' } });           // no message
+    await submit();
+    expect($('auth-error').textContent).toContain('這個 Email 還沒確認');
+  });
+
+  it('a sign-in error without a message still says something', async () => {
+    authMock.signIn.mockResolvedValue({ error: { status: 500 } });
+    await submit();
+    expect($('auth-error').textContent).toBe('登入失敗，請稍後再試');
+    expect($('auth-error').classList.contains('hidden')).toBe(false);
   });
 });
 

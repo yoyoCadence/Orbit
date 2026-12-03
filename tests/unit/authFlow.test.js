@@ -74,6 +74,8 @@ describe('BUG-110：登出後回到登入畫面', () => {
   it('註冊成功（自動登入）後登出，切回登入 tab 可以立即再次登入', async () => {
     showLoginScreen();
     window.switchAuthTab('signup');
+    // Confirmation off: the sign-up itself signs in (BUG-120).
+    authMock.signUp.mockResolvedValue({ data: { session: { access_token: 't' } }, error: null });
     await submit();
     expect(authMock.signUp).toHaveBeenCalledTimes(1);
     expect(submitBtn().disabled).toBe(true);
