@@ -1075,6 +1075,24 @@ async function init() {
     getSession().then(session => {
       if (session) {
         if (_currentSession?.user?.id === session.user.id) return;
+        // BUG-200: a session for someone other than the user shown here. A new
+        // sign-in arrives as SIGNED_IN (loadAndStart() above has it by now);
+        // this one was only refreshed (TOKEN_REFRESHED): an old session left
+        // stored. Over a guest's data (no copy in the cloud) it is not taken
+        // up: as when a guest is chosen (BUG-141), it ends on this device and
+        // the guest goes on. Over another account's cache, or none, it goes
+        // through loadAndStart(), which fails closed if it cannot load.
+        const storedId = storage.getUser()?.id ?? null;
+        if (storedId !== session.user.id) {
+          if (_currentSession) return;              // another account is loading
+          if (storedId && !_isSyncedAccount(storedId)) {
+            if (!authOperationGuard.isCurrent(cachedResolution)) return;
+            _endAccountSessionForGuest();
+            loadStateFromStorage({ finalizeMigration: true });
+            return;
+          }
+          return loadAndStart(session);
+        }
         const operation = authOperationGuard.begin(session);
         _currentSession = session;
         showSyncBanner('syncing');
