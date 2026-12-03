@@ -303,6 +303,26 @@ describe('the growth report', () => {
     expect(captured.textContent).toContain('此期間無打卡紀錄');
   });
 
+  it('each week\'s bar is its XP against the best week\'s (80 px), rounded, at least 3 px', async () => {
+    const bars = () => [...captured.querySelectorAll('div')]
+      .filter(div => div.getAttribute('style')?.includes('opacity:0.85'))
+      .map(div => div.style.height);
+    fixture.sessions = [
+      session('2026-03-02', { finalXP: 25 }), session('2026-03-04', { finalXP: 5 }),  // one week: 30, the best
+      session('2026-03-09', { finalXP: 13 }),                  // 13 / 30 × 80 = 34.7 → 35
+      session('2026-03-16', { finalXP: 1 }),                   // 2.7 → 3
+      session('2026-03-23', { finalXP: undefined }),           // no XP: still 3 px
+    ];
+    await generate('all');
+    expect(bars()).toEqual(['80px', '35px', '3px', '3px']);
+
+    // Only weeks without XP: none divides by zero.
+    document.body.innerHTML = '';
+    fixture.sessions = [session('2026-03-02', { finalXP: 0 })];
+    await generate('all');
+    expect(bars()).toEqual(['3px']);
+  });
+
   it('a long report goes on as many A4 pages as it needs; a month\'s file is named by the month', async () => {
     fixture.sessions = [session('2026-07-17')];
     canvasHeight = 300;                                      // 210 mm wide: 630 mm tall, three pages

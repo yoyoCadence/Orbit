@@ -601,4 +601,204 @@ describe('Personal Space V2 full page', () => {
     expect(container.querySelector('[data-personal-space-v2]')).not.toBeNull();
     cleanup();
   });
+
+  // TEST-035: paths the tests above did not reach.
+  describe('edges', () => {
+    const render = (extra = {}) => renderPersonalSpaceV2(container, {
+      user: coreState().user,
+      coreState: coreState(),
+      reconcile: () => controllerResult(),
+      mountWindow: () => () => {},
+      effectiveDate: '2026-07-17',
+      ...extra,
+    });
+    const panel = () => container.querySelector('[data-v2-detail-panel]');
+    const shownDetail = () => panel().querySelector('[data-v2-detail]:not([hidden])')?.dataset.v2Detail;
+
+    afterEach(() => {
+      delete window.navigate;
+      vi.restoreAllMocks();
+    });
+
+    it('Main Quest without an A/S Focus task: goes to settings to create one', () => {
+      window.navigate = vi.fn();
+      window.startFocus = vi.fn();
+      render({ coreState: { ...coreState(), tasks: [], dailyPlan: [] } });
+      expect(container.textContent).toContain('建立 A／S 級專注任務');
+
+      container.querySelector('[data-v2-main-quest]').click();
+      expect(window.navigate).toHaveBeenCalledWith('settings');
+      expect(window.startFocus).not.toHaveBeenCalled();
+    });
+
+    it('Main Quest with a task but no way to start Focus here: goes home', () => {
+      window.navigate = vi.fn();
+      render();
+      expect(container.textContent).toContain('開始「Deep Work」');
+      container.querySelector('[data-v2-main-quest]').click();
+      expect(window.navigate).toHaveBeenCalledWith('home');
+    });
+
+    it('Main Quest already done today: the button does nothing', () => {
+      window.navigate = vi.fn();
+      window.startFocus = vi.fn();
+      const result = controllerResult();
+      result.ledgerSnapshot.dailyQuestWinners = [
+        { id: 's-done', date: '2026-07-17', taskId: 'focus-a', taskName: 'Deep Work' },
+      ];
+      render({ reconcile: () => result });
+      expect(container.querySelector('[data-v2-main-quest] small').textContent).toBe('已完成');
+      expect(container.textContent).toContain('今日主線已完成');
+
+      container.querySelector('[data-v2-main-quest]').click();
+      expect(window.navigate).not.toHaveBeenCalled();
+      expect(window.startFocus).not.toHaveBeenCalled();
+    });
+
+    it('the Orbit Window opens the project and Companion details and starts the Main Quest, but not in Edit Mode', () => {
+      window.startFocus = vi.fn();
+      const mountWindow = vi.fn(() => () => {});
+      render({ mountWindow });
+      const world = mountWindow.mock.calls[0][1];
+
+      world.onOpenWorld();
+      expect(panel().hidden).toBe(false);
+      expect(shownDetail()).toBe('project');
+      // Opened from the scene, not a button: closing returns focus to the dock's.
+      container.querySelector('[data-v2-close-detail]').click();
+      expect(panel().hidden).toBe(true);
+      expect(document.activeElement).toBe(container.querySelector('[data-v2-open-detail="project"]'));
+
+      world.onCompanion();
+      expect(shownDetail()).toBe('companion');
+      world.onProject();
+      expect(shownDetail()).toBe('project');
+      world.onMainQuest();
+      expect(window.startFocus).toHaveBeenCalledWith('focus-a');
+
+      container.querySelector('[data-v2-mode="edit"]').click();
+      const edit = mountWindow.mock.calls.at(-1)[1];
+      expect(edit.renderMode).toBe('edit');
+      expect(edit.onOpenWorld).toBeUndefined();
+      expect(edit.onProject).toBeUndefined();
+      expect(edit.onCompanion).toBeUndefined();
+      expect(edit.onMainQuest).toBeUndefined();
+      expect(edit.onRevealConsumed).toEqual(expect.any(Function));
+
+      // A late call from the scene with no panel on the page is ignored.
+      container.innerHTML = '';
+      expect(() => world.onProject()).not.toThrow();
+    });
+
+    it('without a player id it says so and mounts nothing; without a container it does nothing', () => {
+      const mountWindow = vi.fn();
+      const reconcile = vi.fn();
+      const cleanup = render({ user: { name: 'Tester' }, mountWindow, reconcile });
+      expect(container.textContent).toContain('個人空間需要有效的本機玩家資料。');
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(mountWindow).not.toHaveBeenCalled();
+      expect(() => cleanup()).not.toThrow();
+
+      expect(() => renderPersonalSpaceV2(null, { user: coreState().user, reconcile, mountWindow })()).not.toThrow();
+      expect(reconcile).not.toHaveBeenCalled();
+    });
+
+    it('when neither the reconciliation nor the saved snapshot can be read, says so and changes nothing', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const mountWindow = vi.fn();
+      // An id that is not a string: the stored snapshot cannot be looked up either.
+      const user = { ...coreState().user, id: 42 };
+      const cleanup = render({ user, reconcile: () => { throw new Error('quota'); }, mountWindow });
+
+      expect(container.textContent).toBe('個人空間暫時無法載入；你的任務與舊版空間資料都沒有被變更。');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith('Personal Space V2 failed to load:', expect.any(TypeError));
+      expect(mountWindow).not.toHaveBeenCalled();
+      expect(localStorage.length).toBe(0);
+      expect(() => cleanup()).not.toThrow();
+    });
+
+    it('a reveal that was not stored does not redraw; none is consumed without an id or after cleanup', () => {
+      const consumeReveal = vi.fn(() => ({ state: v2State(), persisted: false }));
+      const mountWindow = vi.fn(() => () => {});
+      const cleanup = render({ consumeReveal, mountWindow });
+      const { onRevealConsumed } = mountWindow.mock.calls[0][1];
+
+      onRevealConsumed('reveal-1');
+      expect(consumeReveal).toHaveBeenCalledTimes(1);
+      consumeReveal.mockReturnValueOnce(null);
+      onRevealConsumed('reveal-2');
+      expect(consumeReveal).toHaveBeenCalledTimes(2);
+      expect(mountWindow).toHaveBeenCalledTimes(1);           // not drawn again
+
+      onRevealConsumed('');
+      onRevealConsumed(null);
+      expect(consumeReveal).toHaveBeenCalledTimes(2);
+
+      cleanup();
+      onRevealConsumed('reveal-1');
+      expect(consumeReveal).toHaveBeenCalledTimes(2);
+      expect(mountWindow).toHaveBeenCalledTimes(1);
+    });
+
+    it('a look that cannot be stored leaves the page as it is', () => {
+      const mountWindow = vi.fn(() => () => {});
+      const pressed = () => container.querySelector('[data-v2-appearance="style"][aria-pressed="true"]').dataset.value;
+
+      // Nothing stored for this player yet: nothing to add the look to.
+      render({ mountWindow, initialMode: 'edit' });
+      expect(mountWindow).toHaveBeenCalledTimes(1);
+      container.querySelector('[data-v2-appearance="style"][data-value="pixel"]').click();
+      expect(mountWindow).toHaveBeenCalledTimes(1);
+      expect(pressed()).toBe('toon');
+      expect(localStorage.length).toBe(0);
+
+      // Stored, but the write fails (storage full).
+      document.body.innerHTML = '';
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      savePersonalSpaceV2State('user-1', v2State());
+      mountWindow.mockClear();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      render({ mountWindow, initialMode: 'edit', reconcile: () => controllerResult(loadPersonalSpaceV2State('user-1')) });
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+      container.querySelector('[data-v2-appearance="style"][data-value="pixel"]').click();
+      expect(warn).toHaveBeenCalledWith('Personal Space V2 appearance could not be saved.', expect.any(Error));
+      expect(mountWindow).toHaveBeenCalledTimes(1);
+      expect(pressed()).toBe('toon');
+      expect(loadPersonalSpaceV2State('user-1').world.appearance?.style).toBeUndefined();
+    });
+
+    it('keys other than Escape leave the detail open; Escape or close with nothing open does nothing', () => {
+      render();
+      const keydown = key => {
+        const event = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        container.dispatchEvent(event);
+        return event;
+      };
+      expect(keydown('Escape').defaultPrevented).toBe(false);
+
+      container.querySelector('[data-v2-open-detail="project"]').click();
+      expect(keydown('Enter').defaultPrevented).toBe(false);
+      expect(panel().hidden).toBe(false);
+      expect(keydown('Escape').defaultPrevented).toBe(true);
+      expect(panel().hidden).toBe(true);
+
+      // The close button of a closed panel moves no focus.
+      const companion = container.querySelector('[data-v2-open-detail="companion"]');
+      companion.focus();
+      container.querySelector('[data-v2-close-detail]').click();
+      expect(document.activeElement).toBe(companion);
+      expect(panel().hidden).toBe(true);
+    });
+
+    it('a page without a window slot mounts no window', () => {
+      const mountWindow = vi.fn();
+      const cleanup = render({ renderWindow: () => '', mountWindow });
+      expect(container.querySelector('[data-personal-space-v2]')).not.toBeNull();
+      expect(mountWindow).not.toHaveBeenCalled();
+      expect(() => cleanup()).not.toThrow();
+    });
+  });
 });
