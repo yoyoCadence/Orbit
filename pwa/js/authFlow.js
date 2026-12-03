@@ -153,6 +153,17 @@ function _showAuthError(msg) {
   el.classList.remove('hidden');
 }
 
+// BUG-120: with "Confirm email" on, a sign-up returns no session — and, so as
+// not to tell whether an account exists, the same for an email that is already
+// registered. There is nothing to sign in to until the link is clicked.
+function _confirmEmailMessage(email) {
+  return `確認信已寄到 ${email}，請點信中的連結後再登入（沒收到的話，看看垃圾郵件匣）。若這個 Email 已註冊過，請直接登入或重設密碼。`;
+}
+
+function _isEmailNotConfirmed(error) {
+  return error?.code === 'email_not_confirmed' || /email not confirmed/i.test(error?.message ?? '');
+}
+
 export function showLoginScreen() {
   hideLoading();
   document.getElementById('setup-screen').classList.add('hidden');
@@ -184,33 +195,34 @@ export function showLoginScreen() {
       if (error) {
         btn.disabled    = false;
         btn.textContent = '登入';
-        _showAuthError(
-          error.message.includes('Invalid login')
-            ? '帳號或密碼錯誤。若你是用 Google 帳號登入，請點上方「用 Google 帳號登入」。'
-            : error.message
-        );
+        let message = error.message || '登入失敗，請稍後再試';
+        if (_isEmailNotConfirmed(error)) {
+          message = '這個 Email 還沒確認：請點確認信中的連結後再登入（沒收到的話，看看垃圾郵件匣）。';
+        } else if ((error.message ?? '').includes('Invalid login')) {
+          message = '帳號或密碼錯誤。若你是用 Google 帳號登入，請點上方「用 Google 帳號登入」。';
+        }
+        _showAuthError(message);
       }
       // on success → onAuthStateChange fires → loadAndStart
     } else {
       btn.textContent = '註冊中…';
-      ({ error } = await signUp(email, password));
+      let data;
+      ({ data, error } = await signUp(email, password));
       if (error) {
         btn.disabled    = false;
         btn.textContent = '註冊';
         _showAuthError(
           error.message.includes('already registered') ? '此 Email 已註冊，請直接登入' : error.message
         );
-      } else {
-        // Auto sign-in after sign-up (works when email confirmation is disabled)
-        const { error: signInErr } = await signIn(email, password);
-        if (signInErr) {
-          btn.disabled    = false;
-          btn.textContent = '註冊';
-          _showAuthError('註冊成功！請用剛設定的密碼登入。');
-          window.switchAuthTab('signin');
-        }
-        // on success → onAuthStateChange fires → loadAndStart
+      } else if (!data?.session) {
+        // BUG-120: confirm the email first. Switch tabs before showing the
+        // message: switchAuthTab() hides #auth-error.
+        window.switchAuthTab('signin');
+        btn.disabled = false;
+        _showAuthError(_confirmEmailMessage(email));
       }
+      // With a session (confirmation off) supabase-js has saved it and fired
+      // SIGNED_IN → onAuthStateChange → loadAndStart; nothing more to do here.
     }
   });
 }
