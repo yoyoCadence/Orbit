@@ -2169,6 +2169,20 @@ describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號�
     expect(db.loadFromRemote.mock.calls.length).toBe(loads);
   });
 
+  it('存著的 session 的 SIGNED_IN 先到、載入失敗回到登入畫面：getSession() 不再載入一次', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await bootCached('guest-1');
+    db.loadFromRemote.mockRejectedValueOnce(new Error('500'));
+    await auth.callback('SIGNED_IN', sessionFor('owner-a'));
+    await flush();
+    expect(authFlow.showLoginScreen).toHaveBeenCalled();
+    auth.sessionResolve(sessionFor('owner-a'));
+    await flush();
+    expect(db.loadFromRemote).toHaveBeenCalledTimes(1);
+    expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+    expect(feedback.showToast.mock.calls.filter(([text]) => text === '無法載入雲端資料，請檢查連線後重新整理。')).toHaveLength(1);
+  });
+
   it('同一個帳號：照舊在背景同步', async () => {
     await bootSignedIn('owner-a');
     expect(db.loadFromRemote).toHaveBeenCalledWith('owner-a');

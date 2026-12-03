@@ -298,15 +298,15 @@
     - 記下啟動時 token 被更新的帳號：supabase-js 在 `getSession()` 回來之前送出 `TOKEN_REFRESHED`。由連結帶回的 session（Google 登入導回、確認信或重設密碼的連結）則是在 `getSession()` 之後才送出 `SIGNED_IN`／`PASSWORD_RECOVERY`（`setTimeout(0)`，內建的 2.112.4 確認過）。
     - 是啟動時更新過 token 的舊 session、快取是訪客的資料（沒有雲端副本）：不接上這個 session，比照 BUG-141 改用訪客的流程，在這台裝置結束它（`forgetLocalSession`，不清掉訪客的資料），訪客照常使用並完成遷移；不顯示同步橫幅，也不以那個帳號同步。
     - 其他（快取是另一個同步過的帳號、快取的使用者已被清掉，或由連結帶回的新登入）：交給 `loadAndStart()`，載入失敗時照它的 fail-closed 回到登入畫面；之後才到的 `SIGNED_IN` 看到它正在載入就不再處理，`PASSWORD_RECOVERY` 照常打開設定新密碼的視窗（沒有快取時本來就是這樣）。
-    - 已有另一個帳號正在載入（它的 `SIGNED_IN` 先到），或啟動後另一次登入已經開始過：不再處理。同一個帳號照舊；啟動時的 `SIGNED_IN` 路徑不變。
+    - 啟動後已有另一次登入或登出開始過（還在載入，或已失敗回到登入畫面）：以它為準，不再載入一次、也不結束任何 session。同一個帳號照舊；啟動時的 `SIGNED_IN` 路徑不變。
     - 沒有改：存著訪客的資料、又存著 token 還有效的帳號 session（一小時內再開）時，啟動時的 `SIGNED_IN` 照舊載入那個帳號、取代訪客的資料；token 過期後才開則保留訪客。同一個裝置狀態依 token 的新舊有兩種結果，留待之後評估（#328 review P3）。
-  - 測試：`appShell.test.js` 新增 12 個：
+  - 測試：`appShell.test.js` 新增 13 個：
     - 訪客的快取、token 更新過（不載入遠端、只結束一次 session、不清資料、不顯示橫幅、完成遷移、重新連線時不同步）。
     - 同步過的帳號的快取（token 更新過也照常載入目前的帳號；載入失敗時回到登入畫面並提示）；快取的使用者已被清掉。
     - 依真的事件順序（`getSession()` 先回）：Google 登入導回、重設密碼的連結都不結束 session，載入一次、打開設定新密碼的視窗；更新過 token 的是另一個帳號。
-    - 存著、token 還有效的 session（`SIGNED_IN` 先到）；另一個帳號正在載入（訪客、同步過的帳號的快取各一）；`getSession()` 之前另一次登入已開始又失敗；同一個帳號照舊。
-    - 在 main 的程式上 5 個失敗；在 #328 第一版上連結的 3 個失敗；8 個改動都會讓測試失敗。
-  - 審查（#328）：Codex 沒有問題。獨立 review 以真的 supabase-js 找到 P2：第一版以為新的登入都會在 `getSession()` 之前送出 `SIGNED_IN`，但由連結帶回的 session 是之後才送，Google 登入導回或重設密碼的連結會被當成舊 session 結束（重設密碼因此失敗）。改為只結束啟動時更新過 token 的 session（上面）。P3：`authOperationGuard` 的檢查沒有測試（已補）；token 新舊不同結果的說明（已記在上面）；在 main 上失敗的測試數、BUG-120 審查那一行的位置（已更正）。
+    - 存著、token 還有效的 session（`SIGNED_IN` 先到）；它載入失敗回到登入畫面後不再載入一次；另一個帳號正在載入（訪客、同步過的帳號的快取各一）；`getSession()` 之前另一次登入已開始又失敗；同一個帳號照舊。
+    - 在 main 的程式上 6 個失敗；在 #328 第一版上連結的 3 個失敗；9 個改動都會讓測試失敗。
+  - 審查（#328）：Codex 沒有問題。獨立 review 以真的 supabase-js 找到 P2：第一版以為新的登入都會在 `getSession()` 之前送出 `SIGNED_IN`，但由連結帶回的 session 是之後才送，Google 登入導回或重設密碼的連結會被當成舊 session 結束（重設密碼因此失敗）。改為只結束啟動時更新過 token 的 session（上面）。P3：`authOperationGuard` 的檢查沒有測試（已補，並改為涵蓋所有不同帳號的情況：存著的 session 載入失敗後，`getSession()` 不會再載入一次）；token 新舊不同結果的說明（已記在上面）；在 main 上失敗的測試數、BUG-120 審查那一行的位置（已更正）。
   - 順帶（#327 review 的兩個 P3）：註冊錯誤沒有 `message` 時改為「註冊失敗，請稍後再試」（原本會丟出例外、什麼都不顯示）；`signIn`／`signUp` 丟出例外時，按鈕恢復可按並顯示錯誤（原本停在「登入中…」／「註冊中…」）。`authFlowForms.test.js` 新增 3 個，在 main 的程式上都失敗。
 - [x] **BUG-120** 註冊後自動登入失敗時，畫面沒有任何說明（TEST-004 寫測試時發現，2026-11-26；#277 獨立 review 更正；屬 auth UI，擁有者 2026-12-03 核准）
   - 現況：`authFlow.js` 註冊成功後立刻自動登入。自動登入失敗時，先把「註冊成功！請用剛設定的密碼登入。」寫進 `#auth-error`，接著 `switchAuthTab('signin')` 又把 `#auth-error` 隱藏——**這段訊息從來不會出現**，使用者只看到畫面跳回登入分頁。現在「確認 email」關閉，很少走到這裡。

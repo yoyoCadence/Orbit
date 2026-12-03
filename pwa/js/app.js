@@ -1092,9 +1092,10 @@ async function init() {
         // through loadAndStart(), which fails closed if it cannot load.
         const storedId = storage.getUser()?.id ?? null;
         if (storedId !== session.user.id) {
-          if (_currentSession) return;              // another account is loading
+          // A sign-in or sign-out since boot (still loading, or failed back to
+          // the login screen) has the last word: no second load, nothing ended.
+          if (!authOperationGuard.isCurrent(cachedResolution)) return;
           if (storedId && !_isSyncedAccount(storedId) && refreshedAtStart === session.user.id) {
-            if (!authOperationGuard.isCurrent(cachedResolution)) return;
             _endAccountSessionForGuest();
             loadStateFromStorage({ finalizeMigration: true });
             return;
