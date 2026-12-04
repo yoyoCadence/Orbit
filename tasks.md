@@ -142,14 +142,21 @@
 
 ## Next
 
+> 2026-12-03 擁有者：「好 繼續」「可以修 BUG-120」「BUG-200」→ 核准 BUG-120（auth UI）與 BUG-200（auth 流程）的建議，由 `zen-edison` 工作階段處理（擁有者在這個工作階段核准）。
+
 > 2026-11-28 擁有者：「好 可以」（回覆 #302 之後的兩個問題）→ (1) 兩個同時跑這份清單的工作階段分開範圍：`claude/gallant-wozniak-*` 做同步、導覽與 e2e，`claude/zen-edison-*` 做單元測試覆蓋率；(2) 核准 BUG-141 的建議 (A)（auth 流程）。編號（agent 的安排，不是擁有者的指示）：`gallant-wozniak` 之後的新項目從 BUG-200、TEST-200 起取（#313 起；之前的照舊），`zen-edison` 照原本往上取，兩邊不再撞號。
 
-> 2026-11-26 擁有者：「好啊 繼續做」「不用停 能做就一直做吧」→ 先做 PS-260F（#275 留下的兩個 P3，#276），之後 Next 只剩需要擁有者的項目，agent 依 2026-11-18 的做法列出新的完善項目：TEST-004～TEST-012（補單元測試，完成，見 Done）；BUG-121～127（review 找到的問題，完成）；BUG-129～132（#287 review 找到的設定頁問題，完成）；BUG-133（同時跑兩次同步，完成）；BUG-134（首頁重畫時累積監聽，完成）；BUG-135（拖曳後吃掉下一次點擊，完成）；BUG-136～137（拖曳的邊界情況，完成）；BUG-138～139（個人頁，完成）；TEST-013＋BUG-140（`app.js`；登出時收起同步橫幅，完成）；BUG-142～143（#296 記下的兩個同步狀態問題，完成）；TEST-014＋BUG-144～145（導覽、DOM 動作、auth 包裝與 utils 的測試；導覽跳過、完成紀錄的有效日，完成）；BUG-146（週回顧、個人頁與首頁的日期改用有效日，完成）；TEST-015（到期就會失敗的測試，完成）；TEST-016（依執行順序才會通過的測試，完成）；TEST-017（#301 的後續，完成）；TEST-020＋BUG-153（專注計時的桌面模式：測試與 4 個修正，完成）；TEST-021（#304 的後續測試，完成）；TEST-022（佐證照片雲端同步的出錯路徑，完成）；TEST-023（#306 的測試整理，完成）；TEST-024（#307 的兩個 P3，完成）；TEST-025（雲端佐證照片的快取打不開時，完成）；BUG-154（快取打不開一次後，登出沒有刪掉雲端照片，完成）；TEST-026（#310 留下的連線競態測試，完成）；TEST-018＋BUG-150～152（導覽在手機上看不到目標、教學任務的紀錄上傳不了、刪掉的任務的紀錄，完成）；TEST-019（e2e 的時序競速，完成）；TEST-027（#312 的 CI：測試留下的計時器在檔案結束後才觸發，完成）；TEST-028（其餘留下的計時器，Next）；BUG-120（註冊後自動登入失敗時沒有說明，需核准）；BUG-141（帳號載入失敗後改用訪客，仍以帳號同步，2026-11-28 核准，完成）；BUG-200（快取開機時 token 更新，帳號的同步狀態出現在訪客畫面，需核准）；BUG-201～202（#313 review 的 P3：失敗時收起的日報、被打斷的登入表單，完成）；BUG-203（換日計時器把日報掛在登入畫面上，完成）；BUG-204（#316 re-review 的 P3：前一天留下的晨間視窗被收起時記錯日期，完成）；TEST-200＋BUG-205（新手導覽的 e2e；它找到的佐證視窗擋住導覽、跳過後留下的卡片、計畫留著練習任務、同一天重新開始時自己跳過，完成）；TEST-201（帳號離線再連線的同步 e2e，完成）。
+> 2026-11-26 擁有者：「好啊 繼續做」「不用停 能做就一直做吧」→ 先做 PS-260F（#275 留下的兩個 P3，#276），之後 Next 只剩需要擁有者的項目，agent 依 2026-11-18 的做法列出新的完善項目：TEST-004～TEST-012（補單元測試，完成，見 Done）；BUG-121～127（review 找到的問題，完成）；BUG-129～132（#287 review 找到的設定頁問題，完成）；BUG-133（同時跑兩次同步，完成）；BUG-134（首頁重畫時累積監聽，完成）；BUG-135（拖曳後吃掉下一次點擊，完成）；BUG-136～137（拖曳的邊界情況，完成）；BUG-138～139（個人頁，完成）；TEST-013＋BUG-140（`app.js`；登出時收起同步橫幅，完成）；BUG-142～143（#296 記下的兩個同步狀態問題，完成）；TEST-014＋BUG-144～145（導覽、DOM 動作、auth 包裝與 utils 的測試；導覽跳過、完成紀錄的有效日，完成）；BUG-146（週回顧、個人頁與首頁的日期改用有效日，完成）；TEST-015（到期就會失敗的測試，完成）；TEST-016（依執行順序才會通過的測試，完成）；TEST-017（#301 的後續，完成）；TEST-020＋BUG-153（專注計時的桌面模式：測試與 4 個修正，完成）；TEST-021（#304 的後續測試，完成）；TEST-022（佐證照片雲端同步的出錯路徑，完成）；TEST-023（#306 的測試整理，完成）；TEST-024（#307 的兩個 P3，完成）；TEST-025（雲端佐證照片的快取打不開時，完成）；BUG-154（快取打不開一次後，登出沒有刪掉雲端照片，完成）；TEST-026（#310 留下的連線競態測試，完成）；TEST-018＋BUG-150～152（導覽在手機上看不到目標、教學任務的紀錄上傳不了、刪掉的任務的紀錄，完成）；TEST-019（e2e 的時序競速，完成）；TEST-027（#312 的 CI：測試留下的計時器在檔案結束後才觸發，完成）；TEST-028（其餘留下的計時器，完成）；TEST-029（打亂順序時才留下的兩個計時器，完成）；TEST-030（完成任務的規則：每天 3 次、B 級上限、能量、時間倍率、撤銷，完成）；TEST-031（#322 review 的 P3：連續天數加成、完整的紀錄欄位，完成）；TEST-032（頁首的動態呼吸稱號與能量條、V2 獎勵帳本的邊界，完成）；TEST-033（匯出 CSV 與成長報告的內容，完成）；TEST-034（#325 review 的 P3：報告明細表的跳脫等，完成）；BUG-120（註冊後自動登入失敗時沒有說明，2026-12-03 核准，完成）；BUG-141（帳號載入失敗後改用訪客，仍以帳號同步，2026-11-28 核准，完成）；BUG-200（快取開機時 token 更新，帳號的同步狀態出現在訪客畫面，2026-12-03 核准，完成）；BUG-201～202（#313 review 的 P3：失敗時收起的日報、被打斷的登入表單，完成）；BUG-203（換日計時器把日報掛在登入畫面上，完成）；BUG-204（#316 re-review 的 P3：前一天留下的晨間視窗被收起時記錯日期，完成）；TEST-200＋BUG-205（新手導覽的 e2e；它找到的佐證視窗擋住導覽、跳過後留下的卡片、計畫留著練習任務、同一天重新開始時自己跳過，完成）；TEST-201（帳號離線再連線的同步 e2e，完成）；TEST-035（個人空間 V2 頁、首頁的 Orbit Window 與週圖長條高度，完成）；TEST-036（V2 獎勵的 session 轉換與對帳，完成）；BUG-155（#328 review 的 P3：存著的帳號 session 落在訪客資料上，結果依 token 新舊不同，需核准）。
 
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
 - [ ] **BUG-128** 把任務改成 S 級的日期跨裝置保留（BUG-127 留下的部分，需核准：schema）
   - BUG-127 以這台裝置的 `sSince` 記錄任務改成 S 級的那一天；`tasks` 表沒有這個欄位。同一台裝置從雲端同步時會保留（`loadFromRemote` 依 id 帶回），但另一台裝置看不到，所以同一天在另一台裝置仍可再改。要完整保留需要新增 `tasks.s_since`（date，可為 NULL）並加入 `TASK_FIELDS`；這是 schema 變更，依規則需擁有者核准後才做。
+
+- [ ] **BUG-155** 存著訪客的資料、又存著某個帳號的 session 時，下次開啟的結果依 token 的新舊而不同（#328 獨立 review 的 P3，2026-12-03，main 上原本就有；需核准：auth 流程）
+  - BUG-200 修正後：啟動時 token 已過期（SDK 先送出 `TOKEN_REFRESHED`）→ 結束那個 session，保留訪客；token 還有效（約一小時內再開）→ 啟動時的 `SIGNED_IN` 照舊載入那個帳號、取代訪客的資料。
+  - 離線開啟也會留下這個 session：token 過期時 `getSession()` 約 25 秒後放棄、回傳沒有 session，訪客照常使用，session 仍存著；連上線後 SDK 的自動更新約 60 秒後換新 token（`TOKEN_REFRESHED`，review 以真的 supabase-js 確認），執行期間持續更新，下次開啟就成了 token 有效的情況。
+  - 建議（待評估）：訪客畫面顯示時收到存著的帳號 session 的 `TOKEN_REFRESHED`，比照 BUG-200 在這台裝置結束它；啟動時存著、token 還有效的 session（`SIGNED_IN` 在 `getSession()` 之前）落在訪客的資料上時，也先結束，或讓使用者選擇要用訪客還是登入那個帳號。屬 auth 流程，核准後再做。
 
 - [ ] **HW-112D** 佐證照片：擁有者驗收與後續評估（HW-112C1／C2a／C2b 已完成，見 Done）
   - 留下的 P3（#257 審查，不急）：(1) ~~永遠上傳不了的照片會讓「檢查同步」一直說還有照片沒上傳~~ 已於 #261 完成（v1.41.26，擁有者 2026-11-19 同意，見 Done 的 HW-112D (a)）；(2) ~~`storage.saveSessions()` 不檢查擁有者~~ 已於 #262 完成（v1.41.27，見 Done 的 HW-112D (b)）。
@@ -157,23 +164,6 @@
   - ~~評估（#254 第四輪留下的）：清掉沒有對應紀錄的雲端檔案~~ 已於 #263 完成（v1.41.28，擁有者 2026-11-19 同意，見 Done 的 HW-112D (c)）。
   - ~~待辦（#262 第二輪審查 P3 #2）：訪客設定畫面與另一個分頁~~ 已於 #264 完成（v1.41.29，見 Done 的 HW-112D 後續）。
   - 驗收需要擁有者：以兩個測試帳號經 Storage API 實測本人可上傳、讀、刪自己的檔案、不能碰別人的資料夾、超過 200 KB 或不是 JPEG 被拒（agent 沒有測試帳號的密碼）。
-- [ ] **BUG-120** 註冊後自動登入失敗時，畫面沒有任何說明（TEST-004 寫測試時發現，2026-11-26；#277 獨立 review 更正；屬 auth UI，**需擁有者核准**）
-  - 現況：`authFlow.js` 註冊成功後立刻自動登入。自動登入失敗時，先把「註冊成功！請用剛設定的密碼登入。」寫進 `#auth-error`，接著 `switchAuthTab('signin')` 又把 `#auth-error` 隱藏——**這段訊息從來不會出現**，使用者只看到畫面跳回登入分頁。現在「確認 email」關閉，很少走到這裡。
-  - PRO-017RA-Auth 開啟「確認 email」之後：**每一個新註冊**都會走到這裡（Supabase 對還沒確認的帳號回 `Email not confirmed`），使用者沒有任何提示，再登入只會看到英文錯誤，不知道要先到信箱點確認連結。另外，依 Supabase 文件，開啟後用已註冊的 email 再註冊不會回 `User already registered`（回傳看起來成功的結果，以免洩漏帳號是否存在），「此 Email 已註冊，請直接登入」不會再出現，也會落到同一段。
-  - 建議：`signUp` 成功但 `data.session` 為 null（需要確認 email）時不自動登入，切到登入分頁**之後**再顯示「確認信已寄到 …，點信中的連結後再登入；若這個 Email 已註冊過，請直接登入或重設密碼」；登入遇到 `Email not confirmed` 時顯示同樣的說明。`tests/unit/authFlowForms.test.js` 目前固定了現況（訊息被隱藏），改的時候一起改。
-  - 順序：在 PRO-017RA-Auth 開啟「確認 email」之前完成。
-- [ ] **TEST-028** 其他單元測試留下的計時器，在 jsdom 拆掉後觸發會讀不到 `window`（TEST-027 掃描時發現，2026-11-28，main 上原本就有）
-  - 和 TEST-027 同一類：測試結束時仍在等的真計時器，若 worker 還沒結束就觸發，callback 讀到已被移除的全域變數，vitest 回報 unhandled error，整個 `test` job 失敗（測試本身都通過）。
-  - 掃描方式（沒有提交）：一個 setupFile 包住 `setTimeout`／`clearTimeout`，記下 `pwa/js/` 建立、檔案結束時仍未觸發也未清掉的計時器與建立它的測試。全套 60 個；多數的 callback 只動已拿到的元素（toast、同步橫幅、sheet 關閉、卡片的強調）或時間長到不會在測試期間觸發（`remindWindow` 的下一個邊界、下載逾時），不會出錯。會讀全域、可能出錯的：
-    - `app.js` 的 `setTimeout(() => window.startTour(), 600)`：`appBootSequence.test.js` 留下 7 個（新使用者的設定流程）。
-    - `home.js` 拖曳結束的 `window._isDragging = false`（50 ms）：`homeInteractions.test.js` 留下 8 個。
-    - `proNav.js` 的 `window._scrollToProCard?.()`：`profile.test.js` 留下 1 個。
-  - 建議：只改測試——這些測試改用 fake timers 並把計時器跑完（或在 `afterEach` 跑完／清掉），再用同樣的掃描確認沒有會讀全域的計時器留下。
-
-- [ ] **BUG-200** 快取開機時以 `TOKEN_REFRESHED` 接上 session，訪客的畫面仍以那個帳號同步（#313 獨立 review 發現，2026-11-28，main 上原本就有；屬 auth 流程，**需擁有者核准**）
-  - 現況：`init()` 的快取分支以 `getSession()` 拿到的 session 設定 `_currentSession`，不檢查它是不是快取的那個使用者。這台裝置存著訪客的資料、又存著某個帳號的 session（例如 1.42.21 之前在「載入失敗」的登入畫面改用訪客，或載入失敗後依提示重新整理），而 token 已過期時，啟動時 SDK 送出 `TOKEN_REFRESHED` 而不是 `SIGNED_IN`，不經過 `loadAndStart()` 的 fail-closed：訪客的畫面出現那個帳號的「同步暫停」（review 以真的 supabase-js 重現），也會以那個帳號 `loadFromRemote()`，與 BUG-141 的 (a)(e) 相同。
-  - 建議：快取分支在 `getSession()` 的帳號與快取的使用者不同時，比照 `loadAndStart()`（同步過的帳號：照舊載入；訪客的資料：不以它為目前的帳號，並提示或改走 BUG-141 的訪客流程）。屬 auth 流程，核准後再做。
-
 - [ ] **PRO-017RA-Auth**（擁有者）先完成 INFRA-101（Custom SMTP），再在 Supabase 開啟「確認 email」，並確認匿名登入維持關閉
   - 019 已於 2026-11-13 套用（見 Done 的 PRO-017RA）；這一步只能由擁有者在 Supabase Dashboard 做（agent 的工具改不到 Auth 設定）。
   - Authentication 設定裡（Email provider）開啟 Confirm email（畫面名稱以當時的 Dashboard 為準）。會影響**所有新使用者**的 email 註冊（要先收信確認才能登入）；開啟前確認註冊頁的提示與 email 範本（INFRA-101 的寄件人設定也相關）。Google 登入不受影響。
@@ -295,7 +285,7 @@
 
 > 2026-11-21 要求（使用者回覆，看過 iPhone 圖示 skill 在 Orbit 的實測前後對照後）：「都有開PR 並merge吧」→ 建立 `UI-204`（Done，v1.41.32），以實測的新設計取代 UI-203 的圖示。
 
-> 2026-11-29 要求（使用者在 10 個 app 的 icon 選圖單上，Orbit 選了「改版前的舊版」）→ 建立 `UI-205`（Done，v1.42.26），換回 UI-203 的圖示。
+> 2026-11-29 要求（使用者在 10 個 app 的 icon 選圖單上，Orbit 選了「改版前的舊版」）→ 建立 `UI-205`（Done，v1.42.28），換回 UI-203 的圖示。
 
 ---
 
@@ -307,6 +297,68 @@
 ---
 
 ## Done
+
+- [x] **TEST-036** 個人空間 V2 獎勵：session 的轉換與帳本對帳的邊界情況（2026-12-03）
+  - 只改測試。coverage 中 V2 獎勵的兩個檔案分支最低：`sessionAdapter.js` 73%、`reconciler.js` 74%（`personalSpaceV2Rewards.test.js` 只用 camelCase、沒有刪除標記的 session）。新的 `personalSpaceV2RewardEdges.test.js` 19 個：
+    - 日期與時間的來源：Session 的日期 → 完成時間 → 開始時間（兩種拼法都讀）；不是以日期開頭的字串、數字都不算；沒有時間時用日期的 UTC 午夜。
+    - 獎勵起始日：完成時間讀得出來就以它為準，否則看日期；讀不出起始日時全部放行。
+    - 刪除：各種刪除標記、`deleted`／`reversed` 結果；`cancelled` 不是刪除。
+    - 可給獎勵的 session：三種 id 拼法、要有日期（只有讀得出的時間、沒有日期也不算）、結果在允許的清單內；snake_case 的紀錄；標籤轉小寫（大寫的 `High-Resistance` 也給勇氣）。
+    - 同一個 id 的多份紀錄：刪除的 > 不能給獎勵的 > 能給獎勵的（fail closed），同樣安全時取讀得出時間的、較早的，再依內容固定排序；輸入順序不影響結果。
+    - 最早的排序：時間 → 讀不出時間時看日期 → id；同一刻完成的兩個主線任務候選，id 小的得獎，與順序無關。
+    - 對帳：快照中已刪除的 session 依它自己的刪除時間收回獎勵並留下墓碑；刪除從未得過獎勵的來源只留一個來源墓碑（時間依序是對帳時間、設定的起始日），之後出現也不給獎勵；被較早的 session 擠掉的當日主線任務，在那個 session 刪除後拿回原本的獎勵（`restoredIds`，同樣的 id，不新增）；其他規則版本的紀錄原樣保留，沒有規則版本的紀錄當作目前的版本。
+    - `reconcileRewards` 的兩種呼叫方式、`reconcileRewardState` 保留其餘狀態、不改原本的紀錄。
+  - 兩個檔案的行覆蓋率都到 100%（分支 99.4%、95%）。32 個改動中 31 個讓測試失敗；沒擋住的是 `reconciler.js` 跳過空的來源 id（之後的 `dedupeRewardTombstones` 也會丟掉沒有來源的墓碑，等價）。
+  - 沒有找到問題。記下：`isSessionDeleted` 以 `??` 取第一個非 null 的標記，`deletedAt: ''` 這類空值會擋住後面的 `is_deleted: true`；app 的 session 沒有這些欄位（刪除走 `sessionDeletionLog` → `deletedSourceIds`），沒有影響，不改。
+- [x] **TEST-035** 個人空間 V2 頁、首頁的 Orbit Window 與週圖長條高度：還沒有測試的路徑（2026-12-03）
+  - 只改測試。先跑 coverage 選目標（全套行 92.7%、分支 83.1%）：`pages/personalSpace.js` 沒測到的 41 行是舊版個人空間（只在切回 legacy 時使用，app 裡沒有切換的地方），照 TEST-014 的判斷不補；改補預設的 V2 頁與首頁。
+  - `exportContent.test.js`（#326 review 的 P3）：週圖每週長條的高度是該週 XP 對最高一週的比例（80 px），四捨五入、至少 3 px；只有 0 XP 的週不會除以 0。
+  - `personalSpaceV2Page.test.js` 新增 10 個：
+    - 主線任務按鈕：沒有 A／S 專注任務 → 設定頁；有任務但這裡沒辦法開始專注 → 首頁；今天已完成 → 不做事。
+    - Orbit Window 的世界、專案、夥伴與主線任務（編輯模式沒有這些）。
+    - 沒有玩家 id；重新整理與存下的快照都讀不到時顯示的訊息。
+    - 沒有存下的揭曉不重畫；沒有 id 或清掉之後不處理。
+    - 存不了的外觀（還沒有存檔、儲存空間滿）不重畫。
+    - Escape 以外的按鍵、面板關著時的 Escape 與關閉鈕；沒有視窗位置時不掛上視窗。
+  - `homeInteractions.test.js` 新增 8 個：
+    - 首頁 Orbit Window 的世界與專案打開個人空間，夥伴顯示它那句話；今天已完成的主線任務只提示。
+    - 揭曉的確認存不了，或已被另一個分頁處理時，不換掉視窗。
+    - 重新整理與存下的快照都讀不到時，首頁照常、沒有視窗。
+    - 保護卡：按提示重新顯示，按「?」只說明、不會也重新顯示；沒有待用的保護卡時不做事。
+    - 從個人頁的保護卡回來時，下一格畫面捲到最上面一次。
+    - 計畫卡的 ✕ 與拖曳把手不會順便完成任務。
+  - 改動驗證：週圖 7 個、V2 頁 19 個中 18 個、首頁 17 個中 16 個改動會讓測試失敗。沒擋住的兩個是等價的：面板關著時 `hideDetail` 的 `panel.hidden` 判斷（這時記住的按鈕不是 null 就已不在頁面上）；計畫卡的 ✕（它自己的 handler 已 `stopPropagation()`）。
+  - 沒有補：`describeNextRequirement` 的 `remainingCompletions` 分支（`localizePageModel` 一定會給 label，走不到）；雲端佐證照片下載後更新視窗（要模擬雲端下載，留待之後）。
+- [x] **BUG-200** 快取開機時以 `TOKEN_REFRESHED` 接上 session，訪客的畫面仍以那個帳號同步（#313 獨立 review 發現，2026-11-28，main 上原本就有；屬 auth 流程，擁有者 2026-12-03 核准）
+  - 現況：`init()` 的快取分支以 `getSession()` 拿到的 session 設定 `_currentSession`，不檢查它是不是快取的那個使用者。這台裝置存著訪客的資料、又存著某個帳號的 session（例如 1.42.21 之前在「載入失敗」的登入畫面改用訪客，或載入失敗後依提示重新整理），而 token 已過期時，啟動時 SDK 送出 `TOKEN_REFRESHED` 而不是 `SIGNED_IN`，不經過 `loadAndStart()` 的 fail-closed：訪客的畫面出現那個帳號的「同步暫停」（review 以真的 supabase-js 重現），也會以那個帳號 `loadFromRemote()`，與 BUG-141 的 (a)(e) 相同。
+  - 建議：快取分支在 `getSession()` 的帳號與快取的使用者不同時，比照 `loadAndStart()`（同步過的帳號：照舊載入；訪客的資料：不以它為目前的帳號，並提示或改走 BUG-141 的訪客流程）。屬 auth 流程，核准後再做。
+  - 完成（v1.42.27，照建議）：`init()` 的快取分支在 `getSession()` 的帳號不是快取的使用者時：
+    - 記下啟動時 token 被更新的帳號：supabase-js 在 `getSession()` 回來之前送出 `TOKEN_REFRESHED`。由連結帶回的 session（Google 登入導回、確認信或重設密碼的連結）則是在 `getSession()` 之後才送出 `SIGNED_IN`／`PASSWORD_RECOVERY`（`setTimeout(0)`，內建的 2.112.4 確認過）。
+    - 是啟動時更新過 token 的舊 session、快取是訪客的資料（沒有雲端副本）：不接上這個 session，比照 BUG-141 改用訪客的流程，在這台裝置結束它（`forgetLocalSession`，不清掉訪客的資料），訪客照常使用並完成遷移；不顯示同步橫幅，也不以那個帳號同步。
+    - 其他（快取是另一個同步過的帳號、快取的使用者已被清掉，或由連結帶回的新登入）：交給 `loadAndStart()`，載入失敗時照它的 fail-closed 回到登入畫面；之後才到的 `SIGNED_IN` 看到它正在載入就不再處理，`PASSWORD_RECOVERY` 照常打開設定新密碼的視窗（沒有快取時本來就是這樣）。
+    - 啟動後已有另一次登入或登出開始過（還在載入，或已失敗回到登入畫面）：以它為準，不再載入一次、也不結束任何 session。同一個帳號照舊；啟動時的 `SIGNED_IN` 路徑不變。
+    - 沒有改：存著訪客的資料、又存著 token 還有效的帳號 session（一小時內再開）時，啟動時的 `SIGNED_IN` 照舊載入那個帳號、取代訪客的資料；token 過期後才開則保留訪客。離線開啟時 session 也會留下，之後由 SDK 自動更新成有效的 token。同一個裝置狀態依 token 的新舊有兩種結果，另記為 BUG-155（需核准，#328 review P3）。
+  - 測試：`appShell.test.js` 新增 13 個：
+    - 訪客的快取、token 更新過（不載入遠端、只結束一次 session、不清資料、不顯示橫幅、完成遷移、重新連線時不同步）。
+    - 同步過的帳號的快取（token 更新過也照常載入目前的帳號；載入失敗時回到登入畫面並提示）；快取的使用者已被清掉。
+    - 依真的事件順序（`getSession()` 先回）：Google 登入導回、重設密碼的連結都不結束 session，載入一次、打開設定新密碼的視窗；更新過 token 的是另一個帳號。
+    - 存著、token 還有效的 session（`SIGNED_IN` 先到）；它載入失敗回到登入畫面後不再載入一次；另一個帳號正在載入（訪客、同步過的帳號的快取各一）；`getSession()` 之前另一次登入已開始又失敗；同一個帳號照舊。
+    - 在 main 的程式上 6 個失敗；在 #328 第一版上連結的 3 個失敗；9 個改動都會讓測試失敗。
+  - 審查（#328）：Codex 沒有問題。獨立 review 以真的 supabase-js 找到 P2：第一版以為新的登入都會在 `getSession()` 之前送出 `SIGNED_IN`，但由連結帶回的 session 是之後才送，Google 登入導回或重設密碼的連結會被當成舊 session 結束（重設密碼因此失敗）。改為只結束啟動時更新過 token 的 session（上面）。P3：`authOperationGuard` 的檢查沒有測試（已補，並改為涵蓋所有不同帳號的情況：存著的 session 載入失敗後，`getSession()` 不會再載入一次）；token 新舊不同結果的說明（已記在上面）；在 main 上失敗的測試數、BUG-120 審查那一行的位置（已更正）。重看（697afdd）：以真的 supabase-js 逐一確認存著有效／過期的 session、Google 導回（implicit 與 PKCE）、確認信、重設密碼的連結、存著 B 而網址帶回 C、取消的 Google 導回，都照上面的說明；guard 只在真的登入或登出時才變。沒有 P1／P2；三個 P3 併入 TEST-035／036 的 PR：只記下 `TOKEN_REFRESHED` 的帳號（Google 導回與重設密碼的測試在 `getSession()` 之前先送 `INITIAL_SESSION`）與快取的使用者已被清掉（那個測試先送 `TOKEN_REFRESHED`）這兩個條件沒有測試（已補，對應的 3 個改動都會讓測試失敗）；token 新舊的說明漏了離線開啟（已補，另記為 BUG-155）。
+  - 順帶（#327 review 的兩個 P3）：註冊錯誤沒有 `message` 時改為「註冊失敗，請稍後再試」（原本會丟出例外、什麼都不顯示）；`signIn`／`signUp` 丟出例外時，按鈕恢復可按並顯示錯誤（原本停在「登入中…」／「註冊中…」）。`authFlowForms.test.js` 新增 3 個，在 main 的程式上都失敗。
+- [x] **BUG-120** 註冊後自動登入失敗時，畫面沒有任何說明（TEST-004 寫測試時發現，2026-11-26；#277 獨立 review 更正；屬 auth UI，擁有者 2026-12-03 核准）
+  - 現況：`authFlow.js` 註冊成功後立刻自動登入。自動登入失敗時，先把「註冊成功！請用剛設定的密碼登入。」寫進 `#auth-error`，接著 `switchAuthTab('signin')` 又把 `#auth-error` 隱藏——**這段訊息從來不會出現**，使用者只看到畫面跳回登入分頁。現在「確認 email」關閉，很少走到這裡。
+  - PRO-017RA-Auth 開啟「確認 email」之後：**每一個新註冊**都會走到這裡（Supabase 對還沒確認的帳號回 `Email not confirmed`），使用者沒有任何提示，再登入只會看到英文錯誤，不知道要先到信箱點確認連結。另外，依 Supabase 文件，開啟後用已註冊的 email 再註冊不會回 `User already registered`（回傳看起來成功的結果，以免洩漏帳號是否存在），「此 Email 已註冊，請直接登入」不會再出現，也會落到同一段。
+  - 建議：`signUp` 成功但 `data.session` 為 null（需要確認 email）時不自動登入，切到登入分頁**之後**再顯示「確認信已寄到 …，點信中的連結後再登入；若這個 Email 已註冊過，請直接登入或重設密碼」；登入遇到 `Email not confirmed` 時顯示同樣的說明。`tests/unit/authFlowForms.test.js` 目前固定了現況（訊息被隱藏），改的時候一起改。
+  - 順序：在 PRO-017RA-Auth 開啟「確認 email」之前完成。
+  - 完成（v1.42.26，照建議）：
+    - 註冊成功但沒有 session（需要確認 email；開啟後已註冊的 Email 也是這樣回）：不再自動登入，切到登入分頁**之後**才顯示「確認信已寄到 {email}，請點信中的連結後再登入（沒收到的話，看看垃圾郵件匣）。若這個 Email 已註冊過，請直接登入或重設密碼。」，按鈕恢復可按。
+    - 註冊時已有 session（「確認 email」關閉）：supabase-js 已存下 session 並送出 `SIGNED_IN`（內建的 2.112.4 的 `signUp` 確認過），不再多呼叫一次 `signIn`。
+    - 登入遇到 `Email not confirmed`（以 `code: 'email_not_confirmed'` 或訊息判斷）：「這個 Email 還沒確認：請點確認信中的連結後再登入（沒收到的話，看看垃圾郵件匣）。」
+    - 順帶：沒有 `message` 的登入錯誤原本會在 `error.message.includes()` 丟出例外、什麼都不顯示，改為「登入失敗，請稍後再試」。
+  - 測試：`authFlowForms.test.js` 原本固定錯誤行為的測試改為：有 session 時不再登入、不顯示訊息；沒有 session 時在登入分頁看得到說明（含 email 與已註冊的提示）；完全沒有 data 也當作需要確認；登入時 code 或訊息任一個表示未確認都會說明；沒有訊息的錯誤。`authFlow.test.js`（BUG-110）的註冊改為回傳 session（「確認 email」關閉時的真實行為）。在 main 的程式上新的 4 個測試都失敗；7 個改動（訊息在切換分頁前寫、按鈕不恢復、沒有 data 時出錯、只看 code、只看訊息、訊息不含 email、仍然再登入）都會讓測試失敗。
+  - 不影響：PRO-017RA-Auth 仍要擁有者在 Supabase 開啟「確認 email」（在 INFRA-101 之後）；這個修正讓開啟後的註冊有說明。
+  - 審查（#327）：Codex 沒有問題；獨立 review 以真的 supabase-js 確認沒有 P1／P2。兩個 P3（註冊錯誤沒有訊息、SDK 丟出例外時按鈕停住）併入 BUG-200 的 PR（v1.42.27）。
 
 - [x] **TEST-201** 帳號離線再連線的同步 e2e（2026-11-28）
   - 單元測試都 mock 了 `network.js` 與 Supabase client：真的 vendored supabase-js 經過瀏覽器自己的 offline／online 事件、離線排隊、連線後送出，沒有在瀏覽器裡跑過。
@@ -378,17 +430,93 @@
       - P3：查 Pro 狀態時改用訪客的測試改為檢查傳給 `signOutProofCleanup` 的是那個帳號存著的紀錄；2026-11-28 那段說明裡的編號分法改註明是 agent 的安排；`_guestEndingSession` 旗標在真的 SDK 下多半已由上面的條件涵蓋，仍在訪客開到另一個同步過的帳號的快取時有用，保留。
       - 新的測試：重新載入中的分頁收到 `SIGNED_OUT` 不清、那次載入作廢；顯示著帳號的分頁照常登出；只收起日報類的視窗，重設密碼與忘記密碼的表單留著；`PASSWORD_RECOVERY` 後載入失敗表單留著。改動驗證：這一輪的 9 個改動都會讓測試失敗。
   - 一併做 #302 第三輪獨立 review 的兩個 P3：`tour.test.js` 的 `appendChild` spy 在 `finally` 還原；「剛好貼著上緣或下緣」的測試名稱改為只寫下緣（上緣另有測試）。
+
+- [x] **TEST-034** #325 獨立 review 的 P3：`exportContent.test.js` 還沒擋住的報告細節（2026-12-02）
+  - 只改測試。#325 review 對 `export.js` 的改動中，這些在所有 import 它的測試下都不會失敗：
+    - 報告明細表的任務名稱沒有跳脫（報告的 HTML 掛在 `document.body` 上，真的瀏覽器裡 `<img onerror>` 會執行；Top 5 的跳脫已有測試，明細表的沒有）。新增：明細表依日期排序、結果是中文、XP 是「+N」（沒有時 +0），名稱跳脫、表格裡沒有 `<img>`。
+    - `&` 的跳脫：名字是「A &lt; B」時照樣顯示（沒有跳脫會變成「A < B」）。`"` 的跳脫在文字裡看不出差別（名字、稱號都在文字節點），沒有補。
+    - 週圖的排序（原本資料已依日期排好）：資料改為倒序。
+    - 「近 12 週」的邊界：84 筆沒有、85 筆才有。
+    - 剛好兩頁高的報告不多一頁空白頁（`>` 與 `>=`）：畫布 210×594。
+    - 頁首的「Lv.」與範圍標籤；Top 5 的「N 次」與沒有任何名稱時的「暫無資料」；只有上個月有紀錄時才有「上個月」；CSV 的完成、略過、必要、恢復、娛樂等標籤。
+  - 一併：`afterEach` 還原測試改過的 `window.URL.createObjectURL`／`revokeObjectURL`，刪掉 `window.html2canvas`／`jspdf`。
+  - 改動驗證：上面 17 個改動都會讓測試失敗（`exportContent.test.js` 21 個）。
+
+- [x] **TEST-033** 匯出 CSV 與成長報告 PDF 的內容（`export.js`）的測試（2026-12-02）
+  - 依 coverage 選：`export.js` 行 92.5%、分支 64.7%。`exportWeeks.test.js` 測週的標籤與檔名的本地日期、`exportPdf.test.js` 測 CDN 函式庫與選單的月份，CSV 的內容與跳脫、報告的數字與表格都沒有測試。
+  - 新的 `exportContent.test.js`（15 個）：
+    - CSV：沒有紀錄時提示且不下載；檔案開頭有 UTF-8 BOM（Excel 才讀得出中文；`Blob.text()` 會去掉 BOM，所以看位元組）、標題列、依日期排序、類型（即時／專注）、結果與性質的中文標籤；未知的結果與性質照原樣寫、缺少的欄位留空（沒有日期的排最前）；含逗號、引號或換行的格子加引號、引號變兩個；下載後收回網址、移除連結。
+    - 成長報告：總 XP、打卡次數、活躍天數（有 XP 的日子）與連勝（沒有時是 0）；名字與稱號跳脫（`<img>`、`<b>` 不會變成元素），沒有名字時「使用者」；最常打卡 Top 5（次數多的在前、名字跳脫、沒有名稱的不算）；150 筆以內有明細表，超過時改為提示用 CSV；每週 XP 只顯示最近 12 週，紀錄多時標「近 12 週」；沒有日期的紀錄不進圖表；長的報告分成多頁 A4（每頁往上移一頁高）、月份的檔名；所選月份沒有紀錄時提示、不產生 PDF 並關閉；失敗時提示、選單留著、按鈕恢復，畫面外的副本移除。
+    - 選單：只開一個；✕ 與點外面關閉（點裡面不會）；選下拉的月份會選「選擇月份」；沒有紀錄時下拉選單是本月；全部時間顯示筆數。
+  - 改動驗證：`export.js` 的 40 個改動都會讓測試失敗（第一版留下「沒有連勝時是 0」，已補）。`export.js` 的 coverage 變為行 100%、分支 90.2%。打亂順序 3 個 seed（含另外兩個匯出的測試檔）通過；掃描沒有留下計時器。
+
+- [x] **TEST-032** 頁首（`ui/header.js`）與 V2 獎勵帳本（`personalSpace/v2/rewardLedger.js`）的測試（2026-12-02）
+  - 依 coverage 選：`header.js` 分支 40.9%（動態呼吸稱號 `kny_dynamic` 整段沒有測試），`rewardLedger.js` 分支 57.8%。
+  - 新的 `headerTitle.test.js`（15 個；`titleBreathing.js` 以 mock 代替，它自己的規則在 `titleBreathing.test.js`）：動態稱號以有效日（凌晨 2 點、換日 5 點時是前一天；使用者自己的換日時間）、等級與連續天數計算，沿用上一次的流派；沒有連續天數或流派時是 0 與 null；還沒有呼吸稱號時用等級的稱號；說明按鈕顯示、按下時開啟這個稱號的說明；只讀不存流派（存由個人頁負責；以 `setItem` 與 mock 的 `saveBreathingFlowState` 都沒有被呼叫確認，#324 review）；一般稱號隱藏按鈕（從動態換回時也是），沒有模板時是 rpg；等級與 XP；沒有名字時「使用者」與「?」；能量條 60% 以上、30% 以上與以下三種顏色，文字是能量本身（不是百分比）；沒有上限時以 100 計；沒有使用者時不動；頁首缺少頭像、名字、稱號或能量元素時照樣顯示等級與 XP。
+  - 新的 `rewardLedgerEdges.test.js`（13 個；`personalSpaceV2Rewards.test.js` 經 reconciler 測整體規則，這裡單獨測帳本）：建立獎勵需要來源、類型與鍵；金額不是數字時是 0、沒有時間時是獎勵起點；Session 獎勵的時間依序取 Session 的（`occurredAt` 優先於 `completedAt`）、原始（資料庫）紀錄的、日期的午夜、起點（或傳入的起點）；隱藏屬性依層級（預設 ordinary）分開；另一個規則版本給出另一個 id；指紋讀原始紀錄的 camelCase 或 snake_case 欄位，結果與直接的欄位相同；重複的獎勵：沒有 id 或不是陣列的略過，已撤銷的那份優先，否則較早的那份；重複的墓碑取較早的、沒有 id 或來源的略過；獎勵墓碑的時間與原因、來源墓碑會擋住那個來源的所有獎勵且 id 會跳脫；摘要略過未知的隱藏屬性、金額不是正數的解鎖、未知類型與已撤銷的獎勵（`rewardCount` 只算有效的），隱藏屬性沒有 `statKey` 時讀鍵；獎勵墓碑沒有指定規則版本時取那個獎勵自己的。
+  - 審查（#324）：Codex 沒有問題。獨立 review 一個 P2：「只讀不存流派」的測試比較前後的 `localStorage`，但 `beforeEach` 沒有清，之前的測試已存過同樣的值，每次重畫都存一次也看不出來（單獨跑才會失敗）。改為 `beforeEach` 清掉 `localStorage`，並確認 `setItem` 與 `saveBreathingFlowState` 都沒有被呼叫。P3（一併做）：能量文字以上限 150 確認是能量本身；`occurredAt` 優先；指紋也以 camelCase 的原始紀錄確認；墓碑取獎勵自己的規則版本；「不是陣列」改用物件與數字（字串原本就迭代不出東西）；摘要加入已撤銷的獎勵。review 列出的這 9 個留下的改動現在都會讓測試失敗。review 也確認了兩個等價的改動（`reversedAt` 只由 reconciler 的 `stableReversalTime` 寫入，都是 ISO 或資料庫時間）與四個沒有使用的 export。
+  - 改動驗證：兩個檔案 34 個改動中 32 個會讓測試失敗。留下的 2 個（重複時「已撤銷的優先」的兩行各自拿掉）與原本等價：其後的時間比較字串以 `reversedAt|…` 開頭，ISO 時間的數字排在空字串後的 `|` 之前，已撤銷的那份本來就會勝出。
+  - 記下（沒有改程式）：`rewardLedger.js` 的 `reverseRewardsForSource`、`makeRewardId`、`appendUniqueRewards`、`getActiveRewards` 沒有任何程式使用（reconciler 自己組墓碑），所以沒有補測試；要不要刪掉留給之後整理。
+  - 一併處理 #323 review 的兩個 P3：`sessionFlowRules.test.js` 的 `beforeEach` 註解寫明 vitest 5 的 reset 會恢復 `vi.fn(impl)` 的預設；立即完成的連續天數測試名稱改為「10 天：×1.04」（×1.12 的上限是 engine 的行為）。
+
+- [x] **TEST-031** #322 獨立 review 的 P3：`sessionFlowRules.test.js` 還沒擋住的規則（2026-12-02）
+  - 只改測試。#322 review 對 `sessionFlow.js` 的改動中，這些在所有 import 它的測試下都不會失敗：
+    - 連續天數加成（最多 ×1.12）：立即完成與專注都忽略 `streakDays` 時（所有測試的連續天數都是 0）。新增兩個測試：立即完成照加成；專注的加成在時間倍率之前。
+    - 紀錄的欄位：拿掉 `value`、`taskNature`、`resistance`（每日報告、V2 獎勵、匯出與資料庫都會讀），改掉 `taskEmoji`／`taskIconImg` 的預設或 `streakMultiplier: 1`。新增一個以 `toEqual` 比對整筆專注紀錄的測試，以及立即完成時帶上任務的 emoji 與圖示（或預設）。
+    - 今天的娛樂分鐘：一律當作 0 時（原本今天的 30 分鐘未滿 60，算不算都一樣）。同一個測試再加上今天的 40 分鐘，超過 60 後增加的能量變少。
+    - 沒有能量數字時從 0 算：改成從 50 算時（原本 +150 兩者都到 100）。改為先 +30（得 30），再 +150（到上限 100）。
+  - 一併：能量不低於 0 的測試改用有效的阻力值（1.4，原本是不存在的 3）；`beforeEach` 改用 `vi.resetAllMocks()` 並重設預設行為（`clearAllMocks` 會留下沒用到的 `*Once`）。
+  - 改動驗證：上面 11 個改動都會讓測試失敗；TEST-030 的 18 個仍是 16 個失敗、2 個等價。
+  - TEST-030 的說明「娛樂只算今天之前的娛樂分鐘」與「沒有能量數字時以 0 計」原本測得不完整（#322 review），由這一項補上。
+
+- [x] **TEST-030** 完成任務的規則（`sessionFlow.js`）的測試（2026-12-02）
+  - 先跑 coverage 選目標（全套行 92.2%、分支 81.7%）：最大的缺口 `personalSpace/idleWindow/editorRuntime.js`（33%）照 TEST-014 的判斷不補（只在切回 legacy 時使用）；`platform/notifications.js`（0%）沒有任何地方 import，不補。`sessionFlow.js`（行 88.8%、分支 74.5%）是完成任務與撤銷的核心，而每天 3 次、B 級的每日上限等規則沒有直接的測試。
+  - 新的 `sessionFlowRules.test.js`（23 個；`sessionFlowSettlement.test.js` 測的是另一個分頁換帳號、重複、刪除紀錄與 V2 帳本的安全性，這裡測規則；預期值用真的 `engine.js` 算，固定的是 `sessionFlow.js` 怎麼組合規則，不是公式）：
+    - 立即完成：找不到任務或沒有使用者時不做事；同一個任務每天最多 3 次（無效的、別天的、別的任務不算）；B 級只給到每日上限剩下的（無效的與昨天的 XP 不算），之後 0 XP 且不算產出、顯示「完成」；不是 B 級不設上限；立即的恢復與娛樂以 15 分鐘計能量，娛樂只算今天之前的娛樂分鐘；能量不超過上限、不低於 0（記下實際變動）。
+    - 專注：XP 依分鐘數乘上倍率（最多 4 倍），B 級的上限在倍率之後；無效的沒有倍率、不扣能量、不算產出、顯示「無效 0 XP」、警告的震動、不給佐證照片；恢復依分鐘數給能量；記下開始時間（由經過的秒數）與筆記，700 ms 後才給佐證照片；沒有筆記時沒有 `note`。
+    - 完成之後：升級在 600 ms 後才顯示（含稱號）、沒升級不顯示；`app.js` 設定的徽章更新在完成與撤銷後都會跑；沒有能量數字時以 0 與上限 100 計。
+    - 撤銷：找不到或取消確認時不做事；之前（沒有精確變動）的紀錄：退回消耗（不超過上限）、扣回增加（不低於 0）、XP 不低於 0；之後兩個檢查點寫入失敗仍完成撤銷；雲端確認後清掉紀錄，V2 世界沒存成時改為記下確認；訪客沒有刪除紀錄、照片只刪這台裝置的；這台裝置沒有登入的 session 時不刪雲端的照片。
+  - 改動驗證：`sessionFlow.js` 的 18 個改動中 16 個會讓測試失敗。留下的 2 個與原本等價：時間倍率的條件拿掉「是任務」（不是任務的基本 XP 本來就是 0）或「不是無效」（無效的倍數是 0）。打亂順序 3 個 seed 通過；掃描（`pendingTimers.config.js`）沒有留下計時器。
+  - 一併處理 #321 review 的兩個 P3：`appShell.test.js` 的那個測試最後跑完 260 ms；TEST-029 裡 `homeInteractions` 的 `afterEach` 維持原樣的理由更正。
+
+- [x] **TEST-029** 打亂順序時才留下、會讀全域的兩個計時器（#314 獨立 review 找到，2026-12-02，main 上原本就有）
+  - 和 TEST-027／028 同一類（照預設順序時它們在之後的測試裡觸發，所以預設順序的掃描看不到）：
+    - `settings.test.js` 的「locked theme cards…」（約第 206 行）：`settings.js` 以 `goToProCard({ navigate: false, delayMs: 50 })` 留下 `proNav.js` 的 50 ms `window._scrollToProCard?.()`；seed 3、8、13 時檔案結束仍在等。
+    - `appShell.test.js` 的「鍵盤編輯中…」（約第 923 行）：`app.js` 約第 761 行的 260 ms 計時器讀 `document.documentElement`；seed 8 時檔案結束仍在等。
+  - 一併考慮（#314 review 的 P3，選擇性）：`homeInteractions.test.js` 的 `afterEach` 以 `vi.runOnlyPendingTimers()` 跑完等著的，現在多了 Orbit Window 的 `startRuntime`（真的載入 Pixi，`Application.init` 失敗後被丟棄）與 `remindWindow` 的邊界計時器（把假時鐘往後跳約 1.5 小時並重畫 Orbit Window）；沒有出錯也不影響斷言，但可改為只前進 50 ms 再 `vi.clearAllTimers()`；檔案裡各測試自己的 `vi.useFakeTimers()` 也已多餘。
+  - 完成（只改測試）：
+    - `settings.test.js`：那個測試改用 fake timers，並確認 50 ms 後才捲到 Pro 卡片（`window._scrollToProCard` 換成 spy；之前沒有檢查）。把 `settings.js` 的 50 ms 改成 0 時這個測試會失敗。
+    - `appShell.test.js`：那個測試在開機後改用 fake timers（和上一個「離開 260 ms 後取消」的測試一樣；`afterEach` 本來就 `vi.useRealTimers()`）。TEST-030 一併讓它最後跑完 260 ms（#321 review 的 P3：否則 `<html>` 上的 `keyboard-editing` 會留到之後的測試；沒有測試依賴它）。
+    - `homeInteractions.test.js` 的 `afterEach` 不改：跑完等著的計時器會把拖曳留下的模組狀態（`wasDragging` 等）在測試之間歸位；只前進 50 ms 再清掉也一樣會跑到每個拖曳的 50 ms 歸位（#321 review 試過，打亂順序也通過），兩者都可以，維持原樣是因為較簡單、現在也沒有出錯或影響斷言（#321 review 更正原本「可能讓狀態留到下一個測試」的理由）。各測試自己的 `vi.useFakeTimers()` 雖然多餘，但無害，也標明那個測試要用 fake timers，留著。
+  - 驗證：兩個檔案通過（190 個）；這兩個檔案以 5 個 seed 打亂順序，掃描不再列出這兩個計時器；全套以 3 個 seed（3、8、13）打亂順序都通過（2506 個），掃描只列出已知無害的（`feedback.js`、`proofSheet.js`、`settings.js` 的 `focus()` 與卡片強調、`proofCloud.js`、`remindWindow.js`、`pixiSceneRuntime.js`）。
+
+- [x] **TEST-028** 其他單元測試留下的計時器，在 jsdom 拆掉後觸發會讀不到 `window`（TEST-027 掃描時發現，2026-11-28，main 上原本就有）
+  - 和 TEST-027 同一類：測試結束時仍在等的真計時器。不讓出 event loop 的測試（同步或只用 microtask）留下的計時器要等整個檔案跑完才有機會觸發；不論長短（0 ms 也一樣）都可能在 jsdom 拆掉之後才觸發，callback 讀到已被移除的全域變數時 vitest 回報 unhandled error，整個 `test` job 失敗（測試本身都通過）。
+  - 會讀全域、可能出錯的（掃描找到）：
+    - `app.js` 完成設定後的 `setTimeout(() => window.startTour(), 600)`：`appBootSequence.test.js` 的 7 個（`PRO-014Q Q6`、`HW-112D` 兩組），另外「初始設定只更新表單欄位…」（`app boot sequencing`）1 個：照預設順序它在之後的測試裡觸發、載入真的 `tour.js` 開始導覽，所以掃描看不到；打亂順序時 12 個 seed 有 10 個在檔案結束時仍在等（#314 獨立 review 找到）。
+    - `home.js` 拖曳結束的 `window._isDragging = false`（50 ms）：`homeInteractions.test.js` 的 8 個；同一個檔案的 `orbitWindow.js` 延後啟動（0 ms，讀 `document.hidden`，#312 review 指出）1 個。
+    - `proNav.js` 的 `window._scrollToProCard?.()`（300 ms）：`profile.test.js` 的 1 個。
+  - 修正（只改測試）：
+    - `appBootSequence.test.js`：完成設定的三組 describe（含 `app boot sequencing`，#314 review）以 fake timers 取代 `setTimeout`，每個測試後清掉（`fakeTimersForSetup()`）；`flush()` 與等 jsdom 的 `FileReader` 的那一處改用檔案開頭留下的真 `setTimeout`。
+    - `homeInteractions.test.js`：`beforeEach` 一律 `vi.useFakeTimers()`（`afterEach` 本來就把等著的跑完，原本的註解也提到拖曳的 50 ms 可能還在真計時器上）。
+    - `profile.test.js`：鎖住的模板導到 Pro 卡片的測試改用 fake timers，並確認 300 ms 後才捲到 Pro 卡片（之前沒有檢查）。
+  - 掃描工具提交為 `tests/support/pendingTimers.config.js`（不在 CI，用法見檔頭）：`setTimeout` 由 `pwa/js/` 直接呼叫、檔案結束時還沒觸發也沒清掉的，連同建立它的測試列出。照預設順序，修正後全套剩下的都只動已拿到的元素（toast、同步橫幅、sheet、卡片的強調、`settings.js` 的 `focus()`）、時間長到不會在測試期間觸發（`proofCloud.js` 的重試 600 s 與下載逾時 20 s；`remindWindow.js` 的下一個邊界通常是幾小時，但時間剛好在邊界前時最短約 1 s，callback 會讀 `document.activeElement`；review 觀察到 `afterAll` 之後 worker 最多再活約 200 ms，風險很低），或是 0 ms 且直接 return 的 `pixiSceneRuntime.js` 的 `destroy`。打亂順序時另有兩個會讀全域的（main 上原本就有，記為 TEST-029）。
+  - 驗證：三個檔案與全套單元測試通過；三個檔案以 3 個 seed 打亂順序通過；掃描在這三個檔案不再列出任何計時器（`appBootSequence.test.js` 另以 6 個 seed 打亂順序確認；拿掉 `app boot sequencing` 的那一行時 seed 3、8 會列出導覽的計時器）。掃描只看得到檔案結束時還在等的，在之後的測試裡觸發的看不到，所以檔頭建議也以幾個 seed 打亂順序跑。
+  - 審查（#314）：Codex 沒有問題。獨立 review 一個 P2（上面的第 8 個導覽計時器，已修）；P3：掃描工具的檔頭補上「0 ms 也可能在拆掉之後觸發」、「也以打亂順序跑」、「不追蹤 `setInterval`」；`remindWindow` 的說明改正；打亂順序時的兩個與 `homeInteractions` 的 `afterEach` 記為 TEST-029。review 另外確認：`homeInteractions` 的日期都經 mock，改用 fake timers（含 `Date`）不影響測試，未來時鐘 4 個時間都通過；`realSetTimeout` 在 setupFile 之後取得；`window.setTimeout` 與 `globalThis.setTimeout` 是同一個；改動驗證（`proNav.js` 的 300 ms 改 0／301、`profile.js` 的 800 ms 改 0／799／801）都會讓測試失敗。
+  - 一併處理 #312 review 的 P3：TEST-019 的說明（兩次啟動是固定的、「59 次有 1 次」量的是什麼、review 沒有重現那 5 次）；TEST-027 的測試固定 800 ms 的延遲。
+
 - [x] **TEST-027** `profileActions.test.js` 留下的計時器讓 #312 的 `test` job 失敗（2026-11-28，main 上原本就有）
   - 現象：2447 個測試都通過，但 vitest 回報 1 個 unhandled error：`ReferenceError: document is not defined`，在 `pages/profile.js:760` 的 `Timeout._onTimeout`，來自 `profileActions.test.js`。
   - 根本原因：「does not draw Profile over the page shown when the sync ends (BUG-138)」以真的計時器跑，名稱同步成功後 `profile.js` 排了 800 ms 後關掉視窗的 `setTimeout`（callback 讀 `document.body`）。檔案在 800 ms 內跑完時 jsdom 已拆掉，計時器之後才觸發。以 TEST-028 的掃描確認：這個檔案只留下這一個會讀全域的計時器。
   - 修正（只改測試）：這個測試改用 fake timers，最後把 800 ms 跑完，並確認視窗關掉、另一頁仍不被 Profile 蓋掉。掃描確認不再留下；全套單元測試與打亂順序都通過。
-  - 其餘同類的計時器見 Next 的 TEST-028。
+  - 其餘同類的計時器見 TEST-028。#312 review 的 P3（TEST-028 一併做）：視窗若立刻關掉測試仍會通過，改為 799 ms 時還開著、800 ms 時關掉（「saves, says it synced, and closes after 800 ms」同樣）；改成立刻關掉時這 2 個測試都會失敗。
 
 - [x] **TEST-019** `hw112c2-cloud-proof` 的 e2e 偶爾在重新載入後失敗（TEST-018 跑 e2e 時發現，2026-11-27，main 上原本就有）
   - 現象：`page.reload()` 之後等到 `#main-app` 出現就 `scrollIntoViewIfNeeded()` 那一列，偶爾得到 `Element is not attached to the DOM`（本機 6 個 worker 時 60 次、90 次各失敗 1 次，都在第 116 行）。CI 會重跑一次，所以沒有擋住合併。
-  - 根本原因（以暫時的探針確認，沒有提交）：一次開啟可能啟動兩次——快取的使用者先畫出首頁，之後在 `getSession()` 之前到的 `SIGNED_IN` 跑 `loadAndStart()`，它的 `showMainApp()` 再畫一次首頁（BUG-106 認為再顯示一次無害），那一列被換掉。第二次畫出在背景同步失敗的橫幅之後：這個測試的使用者沒有 `trialStartedAt`，`loadAndStart()` 先等 `start_trial`（REST 回 500）才畫，所以只等「同步暫停」橫幅（原本的建議）不夠——探針在沒有 `trialStartedAt` 時 59 次開啟有 1 次在橫幅之後才重畫。
+  - 根本原因（以暫時的探針確認，沒有提交）：這個測試每次開啟都啟動兩次——快取的使用者先畫出首頁，之後 `SIGNED_IN` 跑 `loadAndStart()`，它的 `showMainApp()` 再畫一次首頁（BUG-106 認為再顯示一次無害），那一列被換掉。兩次是固定的（#312 review）：supabase-js 2.112.4 把啟動時的 auth 事件留到啟動完成才送（`_pendingInitNotifications`），而且排在 `getSession()` 之前，所以 `SIGNED_IN` 一定先到、先設定 `_currentSession`。這個測試的使用者沒有 `trialStartedAt`，`loadAndStart()` 先等 `start_trial`（REST 回 500）才畫，所以第二次畫出**總是**在「同步暫停」橫幅之後的另一個 task（review 的探針以 DOM 變動的順序記錄：沒有 `trialStartedAt` 時 120 次都是）；只等橫幅（原本的建議）不夠。原本的失敗之所以少見，是這次重畫要剛好晚於測試自己找到那一列（`start_trial` 回應的時間）；agent 的探針記到的「59 次有 1 次」量的就是這個，不是重畫在橫幅之後的比例。
   - 修正（只改測試）：測試的使用者加上 `trialStartedAt`（60 天前；登入過的帳號都有，已過期所以不是 Pro），`goto` 與 `reload` 之後都先等同步橫幅變成 `sync-error`（`bootSettled()`）再找那一列。兩條路徑都以這個橫幅結束，而 `loadAndStart()` 的重畫與橫幅在同一個 task 裡（中間沒有 await），之後不會再換掉那一列；快取路徑先設定 `_currentSession`，之後的 `SIGNED_IN` 會被略過。
-  - 驗證：探針（橫幅之後首頁是否再被畫）300 次開啟都沒有；修正後的測試 6 個 worker 跑 300 次都通過。另一次 150 次的探針有 5 次失敗，當時沒有留下記錄，重跑同樣的 150 次沒有失敗，原因不明（見 PR 說明）。
+  - 驗證：探針（橫幅之後首頁是否再被畫）300 次開啟都沒有；修正後的測試 6 個 worker 跑 300 次都通過。另一次 150 次的探針有 5 次失敗，當時沒有留下記錄，重跑同樣的 150 次沒有失敗，原因不明（見 PR 說明）。#312 的獨立 review 另外跑了 180 次（都通過）與 420 次探針（有 `trialStartedAt` 時重畫都和橫幅在同一批 DOM 變動裡，4 倍 CPU 節流下也是），也沒有重現那 5 次。
+  - 快取路徑先拿到 session（`SIGNED_IN` 被略過）的情況依程式碼也成立，但這個測試走不到（見上面的固定順序）。
 
 - [x] **TEST-026** #310 第二輪 review 的 P3：`dropConnection()` 的兩個分支沒有測試（2026-11-27）
   - 只改測試，`proofCloud.test.js` 新增 2 個：(1) 慢的寫入先拿到連線 1、等資料時連線 1 無聲失效，另一張照片已換上連線 2，之後那個寫入在連線 1 上失敗——連線 2 照樣使用（不再打開第三個），只留一個打開的連線；(2) 讀取在正常的連線上出錯（不是失效）時那個連線會關掉，不會留著。拿掉「只清目前的連線」、讀取或寫入改回不關閉也不檢查的 `dbPromise = null`，都會讓測試失敗；打亂順序 6 個 seed 通過。
@@ -667,7 +795,7 @@
   - 實機上看 10 套的效果（iPhone、Android、主畫面 PWA）屬於 PS-243 的人工驗收。
   - [x] **PS-260F** 離線時的套組房間（#275 獨立 review 的兩個 P3，使用者 2026-11-26：「好啊 繼續做」）（v1.42.1）：首頁與個人空間的圖片在套組房間載入失敗、退回預設房間時，早晨／傍晚會顯示預設房間的城市窗景（先放隱藏、不下載的窗景圖），並拿掉套組的專屬裝飾（`data-room-only`），與 Pixi 場景相同；Edit Mode 裡沒有預設圖的專屬裝飾在離線時顯示空的虛線框（`data-unavailable`，以 CSS `content` 換掉瀏覽器的破圖示），外觀說明補上一句。PS-243 延後載入 JS 313,946 / 315,392 B，剩 1,446 B。
 
-- [x] **UI-205** 主畫面圖示換回 UI-203 的版本（擁有者 2026-11-29 在選圖單上選了舊版；v1.42.26）
+- [x] **UI-205** 主畫面圖示換回 UI-203 的版本（擁有者 2026-11-29 在選圖單上選了舊版；v1.42.28）
   - `art-pipeline/app-icon/icon.svg` 與 `pwa/assets/` 的四個 PNG 直接從 UI-204 前一個 commit（7de6c48^）還原，逐位元組與 UI-203 上線時相同，沒有重新產生（`npm run icons` 換一個 Chromium 版本可能有些微差異，見 make-icons.mjs）。移除只為 UI-204 產生螺旋用的 `art-pipeline/app-icon/generate-icon.mjs`；它沒有被其他檔案引用。
   - `npm run bump`（patch）：service worker 的快取名稱跟著改，已安裝的使用者才會拿到舊版 PNG（cache-first）。iPhone 仍要刪掉主畫面圖示、重新加入。
 

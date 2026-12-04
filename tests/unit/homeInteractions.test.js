@@ -11,6 +11,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHome } from '../../pwa/js/pages/home.js';
 import { setPersonalSpaceRuntime } from '../../pwa/js/personalSpace/v2/featureFlag.js';
+import { createDefaultPersonalSpaceV2State } from '../../pwa/js/personalSpace/v2/stateSchema.js';
+import { loadPersonalSpaceV2State, savePersonalSpaceV2State } from '../../pwa/js/personalSpace/v2/store.js';
+import { FLAG_SHIELD_SCROLL_TOP } from '../../pwa/js/flags.js';
 
 // ─── Module mocks ─────────────────────────────────────────────────────────────
 
@@ -143,7 +146,10 @@ function touch(el, type, x, y) {
 }
 
 beforeEach(() => {
-  // A drag's 50 ms reset may still be pending on real timers.
+  // TEST-028: fake timers in every test, so a drag's 50 ms reset (and the
+  // Orbit Window's deferred start) never waits on real timers: it would fire
+  // after the file, when jsdom's `window` is gone.
+  vi.useFakeTimers();
   window._isDragging = false;
   window.HTMLElement.prototype.setPointerCapture = vi.fn();
   vi.clearAllMocks();
@@ -784,5 +790,159 @@ describe('drag edge cases (BUG-136)', () => {
     pointer(handle, 'pointerup', { x: 10, y: 10 });
     expect(reorderTasks).not.toHaveBeenCalled();
     expect(mockStorage.saveTasks).not.toHaveBeenCalled();
+  });
+});
+
+// ─── TEST-035: the rest of home ─────────────────────────────────────────────
+
+describe('the Orbit Window on home (TEST-035)', () => {
+  const lastToast = () => [...document.querySelectorAll('.toast')].at(-1)?.textContent;
+
+  beforeEach(() => {
+    setPersonalSpaceRuntime('v2');
+    mockState.user = { id: 'owner-ow', name: 'Tester', totalXP: 0, streakDays: 0 };
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('the world and the project open Personal Space; the Companion says its line', () => {
+    const c = makeContainer();
+    const cleanup = renderHome(c);
+    c.querySelector('[data-orbit-open-world]').click();
+    expect(window.navigate).toHaveBeenCalledWith('personalSpace');
+    window.navigate.mockClear();
+    c.querySelector('[data-orbit-project]').click();
+    expect(window.navigate).toHaveBeenCalledWith('personalSpace');
+
+    const companion = c.querySelector('[data-orbit-companion]');
+    const line = companion.querySelector(':scope > span:last-child').textContent;
+    expect(line).toBeTruthy();
+    companion.click();
+    expect(lastToast()).toBe(line);                          // the line, not the name
+    cleanup?.();
+  });
+
+  it('the Main Quest already done today only says so', () => {
+    // After the V2 reward epoch (2026-07-17): earlier Sessions earn nothing.
+    vi.setSystemTime(new Date(2026, 6, 20, 12, 0, 0));
+    mockState.tasks = [makeTask({ id: 'focus-a', category: 'focus', value: 'A' })];
+    mockState.dailyPlan = ['focus-a'];
+    mockState.sessions = [{
+      id: 'mq-done', date: '2026-07-20', taskId: 'focus-a', taskName: '深度學習', result: 'complete',
+      impactType: 'task', value: 'A', durationMinutes: 30, completedAt: new Date(2026, 6, 20, 10).toISOString(),
+    }];
+    const c = makeContainer();
+    const cleanup = renderHome(c);
+    c.querySelector('[data-orbit-main-quest]').click();
+    expect(window.startFocus).not.toHaveBeenCalled();
+    expect(window.navigate).not.toHaveBeenCalled();
+    expect(lastToast()).toBe('今日 Main Quest 已完成');
+    cleanup?.();
+  });
+
+  it('a reveal whose acknowledgement cannot be saved, or is gone already, leaves the window as it is', () => {
+    const owner = mockState.user.id;
+    const withReveal = () => savePersonalSpaceV2State(owner, {
+      ...createDefaultPersonalSpaceV2State(owner),
+      pendingRewardReveals: [{ id: 'reveal-1', title: '世界變化', rewards: [] }],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // The save fails (storage full).
+    withReveal();
+    let c = makeContainer();
+    let cleanup = renderHome(c);
+    let root = c.querySelector('[data-orbit-window]');
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    vi.advanceTimersByTime(3300);
+    expect(warn).toHaveBeenCalledWith('Personal Space V2 reveal acknowledgement could not be saved.', expect.any(Error));
+    expect(c.querySelector('[data-orbit-window]')).toBe(root);
+    setItem.mockRestore();
+    cleanup?.();
+
+    // Another tab took the reveal first: nothing to store, nothing to redraw.
+    document.body.innerHTML = '';
+    withReveal();
+    c = makeContainer();
+    cleanup = renderHome(c);
+    root = c.querySelector('[data-orbit-window]');
+    savePersonalSpaceV2State(owner, { ...loadPersonalSpaceV2State(owner), pendingRewardReveals: [] });
+    vi.advanceTimersByTime(3300);
+    expect(c.querySelector('[data-orbit-window]')).toBe(root);
+    cleanup?.();
+  });
+
+  it('when neither the reconciliation nor the stored snapshot can be read, home goes on without the window', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockState.user = { id: 42, name: 'Tester', totalXP: 0, streakDays: 0 };   // not a string: no snapshot either
+    const c = makeContainer();
+    const cleanup = renderHome(c);
+    expect(warn).toHaveBeenCalledWith('Personal Space V2 fallback snapshot is unavailable.', expect.any(Error));
+    expect(c.querySelector('[data-orbit-window]')).toBeNull();
+    expect(c.querySelector('.stats-bar')).not.toBeNull();
+    cleanup?.();
+  });
+});
+
+describe('the rest of home (TEST-035)', () => {
+  afterEach(() => {
+    localStorage.removeItem('orbit_shield_pending');
+    sessionStorage.removeItem('orbit_shield_dismissed');
+    sessionStorage.removeItem(FLAG_SHIELD_SCROLL_TOP);
+  });
+
+  it('a dismissed shield offer: the pill brings it back; its ? explains, without also bringing it back', () => {
+    localStorage.setItem('orbit_shield_pending', JSON.stringify({ prevStreak: 5 }));
+    sessionStorage.setItem('orbit_shield_dismissed', '1');
+    const c = makeContainer();
+    renderHome(c);
+    const info = c.querySelector('.stat-pill-shield-info');
+    info.click();
+    expect(window.showShieldInfo).toHaveBeenCalledWith(info);
+    expect(window.reshowShieldBanner).not.toHaveBeenCalled();
+    c.querySelector('.stat-pill-shield-wrap[data-reshow]').click();
+    expect(window.reshowShieldBanner).toHaveBeenCalledTimes(1);
+  });
+
+  it('without a pending offer the pill does nothing', () => {
+    const c = makeContainer();
+    renderHome(c);
+    expect(c.querySelector('.stat-pill-shield-wrap[data-reshow]')).toBeNull();
+    c.querySelector('.stat-pill-shield-wrap').click();
+    expect(window.reshowShieldBanner).not.toHaveBeenCalled();
+  });
+
+  it('sent here by the profile shield button: scrolls to the top once, on the next frame', () => {
+    const content = document.createElement('div');
+    content.id = 'content';
+    content.scrollTo = vi.fn();
+    document.body.appendChild(content);
+    sessionStorage.setItem(FLAG_SHIELD_SCROLL_TOP, '1');
+    const c = makeContainer();
+    renderHome(c);
+    expect(sessionStorage.getItem(FLAG_SHIELD_SCROLL_TOP)).toBeNull();
+    expect(content.scrollTo).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(20);
+    expect(content.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+
+    content.scrollTo.mockClear();
+    renderHome(c);
+    vi.advanceTimersByTime(20);
+    expect(content.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('a tap on the ✕ or the handle of a plan card removes or does nothing, and never also completes the task', () => {
+    mockState.tasks = [makeTask({ id: 'p1', category: 'instant' })];
+    mockState.dailyPlan = ['p1'];
+    const c = makeContainer();
+    renderHome(c);
+    c.querySelector('.plan-card[data-task-id="p1"] .plan-drag-handle').click();
+    expect(window.completeInstant).not.toHaveBeenCalled();
+    c.querySelector('.plan-card[data-task-id="p1"] .plan-remove-btn').click();
+    expect(window.removeFromDailyPlan).toHaveBeenCalledWith('p1');
+    expect(window.completeInstant).not.toHaveBeenCalled();
+    c.querySelector('.plan-card[data-task-id="p1"]').click();
+    expect(window.completeInstant).toHaveBeenCalledTimes(1);
   });
 });
