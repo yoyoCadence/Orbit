@@ -37,7 +37,7 @@ const SQL_KEYWORDS = new Set([
   'constraint', 'primary', 'unique', 'check', 'foreign', 'exclude', 'references', 'default',
   'not', 'null', 'generated', 'collate', 'on', 'and', 'or',
 ]);
-const NOT_A_COLUMN = '(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE)\\b)';
+const NOT_A_COLUMN = '(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE|NOT|DEFAULT|GENERATED|EXPRESSION|IDENTITY)\\b)';
 
 /** The four tables' columns, as pwa/db/*.sql leaves them (files in order). */
 function schemaColumns() {

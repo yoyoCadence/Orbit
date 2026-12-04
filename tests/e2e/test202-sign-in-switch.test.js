@@ -105,6 +105,10 @@ test.describe('TEST-202 sign-in and switching accounts', () => {
     expect(server.violations).toEqual([]);
     expect(server.db.sessions.map(s => [s.user_id, s.task_id])).toEqual([[A.id, A_TASK]]);
     expect(server.db.tasks.filter(t => t.user_id === B.id).map(t => t.id)).toEqual([B_TASK]);
+    // B's own rows keep B's values; A's XP is under A.
+    expect(server.db.profiles.find(p => p.user_id === B.id)).toMatchObject({ name: 'Bob', total_xp: 0 });
+    expect(server.db.energy.find(e => e.user_id === B.id)).toMatchObject({ current_energy: 90 });
+    expect(server.db.profiles.find(p => p.user_id === A.id).total_xp).toBeGreaterThan(0);
   });
 
   test('a completion made offline survives its account\'s sign-out and another account\'s use, and is sent when that account is back', async ({ page, context }) => {
@@ -122,6 +126,13 @@ test.describe('TEST-202 sign-in and switching accounts', () => {
     await context.setOffline(true);
     await completeTask(page, A_TASK);
     await expect(page.locator('#sync-banner')).toHaveText('📴 離線中 · 3 筆待同步，連線後自動同步');
+    // What A's completion made of A's XP and Energy, before anything is pulled.
+    const aOffline = await page.evaluate(() => ({
+      xp: JSON.parse(localStorage.getItem('yoyo_user')).totalXP,
+      energy: JSON.parse(localStorage.getItem('yoyo_energy')).currentEnergy,
+    }));
+    expect(aOffline.xp).toBeGreaterThan(0);
+    expect(aOffline.energy).toBeLessThan(90);
 
     await signOut(page);                                            // still offline
     expect(await local(page)).toEqual({ user: null, tasks: [], sessions: 0 });
@@ -149,14 +160,10 @@ test.describe('TEST-202 sign-in and switching accounts', () => {
     expect(sessionWrites(server)).toHaveLength(1);                   // once, after all has settled
     expect(server.db.sessions).toHaveLength(1);
     expect(server.db.sessions[0]).toMatchObject({ user_id: A.id, task_id: A_TASK });
-    // A's own XP and Energy from the offline completion, under A.
-    const aLocal = await page.evaluate(() => ({
-      xp: JSON.parse(localStorage.getItem('yoyo_user')).totalXP,
-      energy: JSON.parse(localStorage.getItem('yoyo_energy')).currentEnergy,
-    }));
-    expect(aLocal.xp).toBeGreaterThan(0);
-    expect(server.db.profiles.find(p => p.user_id === A.id)).toMatchObject({ name: 'Alice', total_xp: aLocal.xp });
-    expect(server.db.energy.find(e => e.user_id === A.id)).toMatchObject({ current_energy: aLocal.energy });
+    // A's XP and Energy from the offline completion (as they were before the
+    // sign-out, not as pulled back), under A.
+    expect(server.db.profiles.find(p => p.user_id === A.id)).toMatchObject({ name: 'Alice', total_xp: aOffline.xp });
+    expect(server.db.energy.find(e => e.user_id === A.id)).toMatchObject({ current_energy: aOffline.energy });
     expect(server.db.profiles.find(p => p.user_id === B.id)).toMatchObject({ name: 'Bob', total_xp: 0 });
     expect(server.violations).toEqual([]);
   });
