@@ -1602,8 +1602,8 @@ function _showTaskModal(container, task) {
       if (todayS >= 2) { alert('今日已新增 2 個 S 級任務（每日上限）。'); return; }
     }
 
-    // BUG-127: the day an existing task was changed into S. Kept on this device
-    // only (there is no cloud column), so a pull from the cloud drops it.
+    // BUG-127: the day an existing task was changed into S. Synced since 020
+    // (BUG-128), so the limit holds on the user's other devices too.
     const sSince = value !== 'S' ? null : isEdit && becomesS ? todayStr : task?.sSince;
 
     const impactType =

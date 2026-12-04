@@ -142,6 +142,8 @@
 
 ## Next
 
+> 2026-12-04 擁有者（`gallant-wozniak` 工作階段，在 agent 列出 BUG-155（auth 流程）與 BUG-128（schema）待核准之後）：「請持續完成任務 開PR並merge 持續循環 不用停下來問我」→ agent 視為兩項都依建議做的核准，照常以 CI、Codex、獨立 review 把關，並在 PR 說明風險。production 的寫入（套用 migration）agent 做不到，仍由擁有者執行（見 BUG-128A）。範圍照舊：`gallant-wozniak` 做同步（BUG-128），BUG-155 是 `zen-edison` 處理過的 BUG-200 的延續，留給它；它沒有接手時再做。
+
 > 2026-12-03 擁有者：「好 繼續」「可以修 BUG-120」「BUG-200」→ 核准 BUG-120（auth UI）與 BUG-200（auth 流程）的建議，由 `zen-edison` 工作階段處理（擁有者在這個工作階段核准）。
 
 > 2026-11-28 擁有者：「好 可以」（回覆 #302 之後的兩個問題）→ (1) 兩個同時跑這份清單的工作階段分開範圍：`claude/gallant-wozniak-*` 做同步、導覽與 e2e，`claude/zen-edison-*` 做單元測試覆蓋率；(2) 核准 BUG-141 的建議 (A)（auth 流程）。編號（agent 的安排，不是擁有者的指示）：`gallant-wozniak` 之後的新項目從 BUG-200、TEST-200 起取（#313 起；之前的照舊），`zen-edison` 照原本往上取，兩邊不再撞號。
@@ -150,8 +152,9 @@
 
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
-- [ ] **BUG-128** 把任務改成 S 級的日期跨裝置保留（BUG-127 留下的部分，需核准：schema）
-  - BUG-127 以這台裝置的 `sSince` 記錄任務改成 S 級的那一天；`tasks` 表沒有這個欄位。同一台裝置從雲端同步時會保留（`loadFromRemote` 依 id 帶回），但另一台裝置看不到，所以同一天在另一台裝置仍可再改。要完整保留需要新增 `tasks.s_since`（date，可為 NULL）並加入 `TASK_FIELDS`；這是 schema 變更，依規則需擁有者核准後才做。
+- [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
+  - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
+  - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
 
 - [ ] **BUG-155** 存著訪客的資料、又存著某個帳號的 session 時，下次開啟的結果依 token 的新舊而不同（#328 獨立 review 的 P3，2026-12-03，main 上原本就有；需核准：auth 流程）
   - BUG-200 修正後：啟動時 token 已過期（SDK 先送出 `TOKEN_REFRESHED`）→ 結束那個 session，保留訪客；token 還有效（約一小時內再開）→ 啟動時的 `SIGNED_IN` 照舊載入那個帳號、取代訪客的資料。
@@ -297,6 +300,19 @@
 ---
 
 ## Done
+
+- [x] **BUG-128** 把任務改成 S 級的日期跨裝置保留（BUG-127 留下的部分；schema，擁有者 2026-12-04 以「持續完成任務 不用停下來問我」核准，見 Next 開頭）
+  - BUG-127 以這台裝置的 `sSince` 記錄任務改成 S 級的那一天（S 級每天最多新增 2 個，改成 S 也算），但 `tasks` 沒有這個欄位：另一台裝置看不到，同一天在另一台裝置可以再改兩個。
+  - 完成（v1.42.29）：
+    - migration `pwa/db/020_task_s_since.sql`：`tasks.s_since`（date，可為 NULL，沒有預設值）。RLS 沿用 002 的四個 owner-only policy；權限是整張表的，不需要另外 GRANT。刻意不加 `CHECK (s_since IS NULL OR value = 'S')`：還沒更新的 client 把任務從 S 改成別的等級時不送 `s_since`，CHECK 會讓它整批寫入失敗。
+    - client（`storage.js`）：`TASK_FIELDS` 加上 `sSince` ↔ `s_since`，只有 S 級的任務送出那一天、其他送 NULL；從雲端讀回時保留雲端與這台裝置兩者中較晚的那一天（雲端沒有的，例如 020 之前寫的、或舊版寫的，保留這台裝置的；不送這個欄位的寫入者把任務 S→A→S 時，雲端可能留著較早的那一天），不是 S 級的不留。
+    - 部署順序：client 會先上線、020 之後才由擁有者套用（BUG-128A）。這段期間 PostgREST 拒絕帶 `s_since` 的寫入（PGRST204）：`upsertTasks` 改為不帶它重送一次，這次開啟之後不再帶；只認訊息裡寫 `'s_since'` 的 PGRST204（PostgREST 12.0.3 起是 "Could not find the 's_since' column…"，11.0～12.0.2 是 "Column 's_since' … does not exist"，都含 `'s_since'`），其他錯誤照舊拋出。同時送出的兩筆都被拒時，兩筆都重送（是否帶欄位在送出時決定）。
+  - 審查（#332）：Codex 沒有問題。獨立 review 沒有 P1／P2（確認所有寫入都經過 `upsertTasks`、真的 PostgREST 對 `columns=` 裡不存在的欄位回 PGRST204 且訊息含 `'s_since'`）；依 P3：同時兩筆寫入時第二筆不重送 → 改為送出時決定；不送欄位的寫入者留下的較早日期會蓋掉正確的 → 改為取較晚的；BUG-128A 的步驟補上 `lock_timeout`。
+  - 測試：
+    - 資料庫（`tests/database/bug128.test.sql`）：欄位的型別、可為 NULL、沒有預設值、沒有限制它的 CHECK；RLS 與四個 policy 還在；本人可以設定與清掉自己的 `s_since`、改不到也讀不到別人的；不送 `s_since` 的舊版寫入照樣成功；anon 讀不到。
+    - 單元：寫入（S 級送那一天、其他送 NULL）、讀回（保留雲端與本機中較晚的那一天、雲端沒有的保留本機、非 S 級不留）、沒有欄位時的重送（只重送一次、之後不再帶、重新開啟再試、同時兩筆都被拒時兩筆都重送、其他錯誤不重送、重送也失敗時拋出那個錯誤）。mutation：9 個全部被擋下。
+    - e2e（`tests/e2e/bug128-s-since.test.js`，`support/fakeSupabase.js` 的欄位取自 `pwa/db`，所以有 020；加上 `missingColumns` 模擬還沒套用的伺服器）：另一台裝置今天改成 S 的任務算進這台的每日上限（第二個跳出「今日已新增 2 個 S 級任務」），這台改成 S 的任務送出那一天；伺服器沒有這個欄位時，改成 S 照樣存進雲端（一次被拒、一次不帶重送），沒有同步錯誤，之後的寫入一開始就不帶。兩個情境在 main 的 `storage.js` 上都失敗。
+    - 寫 e2e 時注意到（不是 bug）：任務視窗開啟 80 ms 後把焦點移到名稱欄，測試在那之前打字會打到名稱欄；測試先等焦點。
 
 - [x] **TEST-202** 登入與同一台裝置換帳號的 e2e（2026-12-04）
   - 登入、換帳號只有 mock 掉 client 的單元測試；BUG-200（12-03）剛改過這段。新的 `tests/e2e/test202-sign-in-switch.test.js` 以真的 vendored supabase-js 對 `tests/e2e/support/fakeSupabase.js`：

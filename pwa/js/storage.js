@@ -176,18 +176,34 @@ function clearOwnerPendingSession(ownerId, sessionId) {
 }
 
 /**
- * A task's fields the cloud has no column for, kept on this device (BUG-127):
- * `sSince` (the day it was changed into S, while it is still S) and `iconImg`.
- * A pull from the cloud carries them over for the same owner's tasks; without
- * this a sync would drop them (and let the S-task limit be passed again).
+ * A pulled task with this device's fields carried over for the same owner's
+ * tasks: `iconImg` (the cloud has no column for it), and `sSince` (the day it
+ * was changed into S, BUG-127). Since 020 the cloud keeps `s_since` (BUG-128):
+ * the later of the cloud's day and this device's is kept. A row without one
+ * (written before 020 was applied, or by an older version) keeps this
+ * device's, or a sync would drop it and let the S-task limit be passed again;
+ * and a writer that does not send the column can leave an older day on a task
+ * it changed out of S and back (#332 review). Only an S task keeps a day.
  */
 function withDeviceTaskFields(task, cached) {
-  if (!cached) return task;
   const kept = { ...task };
-  if (cached.sSince && task.value === 'S') kept.sSince = cached.sSince;
+  if (!kept.sSince || kept.value !== 'S') delete kept.sSince;
+  if (!cached) return kept;
+  // YYYY-MM-DD: the later day is the larger string.
+  if (cached.sSince && kept.value === 'S' && !(kept.sSince >= cached.sSince)) kept.sSince = cached.sSince;
   if (cached.iconImg) kept.iconImg = cached.iconImg;
   return kept;
 }
+
+// BUG-128: until 020 is applied in production, `tasks` has no `s_since` and
+// PostgREST refuses a write that names it (PGRST204). Sent without it then,
+// and not named again until the app is opened next.
+let _tasksHaveSSince = true;
+const isMissingSSinceColumn = error => error?.code === 'PGRST204' && String(error?.message ?? '').includes("'s_since'");
+const withoutSSince = row => {
+  const { s_since: _dropped, ...rest } = row;
+  return rest;
+};
 
 /**
  * Trims a task down to the fields `upsertTasks` actually writes. The pending
@@ -437,6 +453,9 @@ const TASK_FIELDS = [
   ['successCriteria',     'success_criteria',      t => t.success_criteria || null, t => t.successCriteria     || null],
   ['valueConfidence',     'value_confidence',      t => t.value_confidence,         t => t.valueConfidence     ?? 100],
   ['createdAt',           'created_at',            t => t.created_at,               null],
+  // BUG-128 (020): the day the task was changed into S, so the S-task limit
+  // holds on every device. Only an S task carries it.
+  ['sSince',              's_since',               t => t.s_since          || null, t => (t.value === 'S' ? t.sSince || null : null)],
 ];
 
 const SESSION_FIELDS = [
@@ -883,10 +902,16 @@ export const db = {
     // Unchecked before: a rejected write (RLS, CHECK constraint, PostgREST
     // error) resolved as success, so `saveTasks`'s catch never fired and the
     // task stayed local-only until the next remote pull erased it.
-    const { error } = await supabase.from('tasks').upsert(
-      tasks.map(t => ({ user_id: expectedOwnerId || session.user.id, ...toRow(TASK_FIELDS, t) })),
-      { onConflict: 'id' }
-    );
+    const rows = tasks.map(t => ({ user_id: expectedOwnerId || session.user.id, ...toRow(TASK_FIELDS, t) }));
+    // Whether this write names the column, decided when it is sent: another
+    // write in flight may learn meanwhile that the column is missing, and this
+    // one, refused for the same reason, must still be sent again (#332 review).
+    const withDay = _tasksHaveSSince;
+    let { error } = await supabase.from('tasks').upsert(withDay ? rows : rows.map(withoutSSince), { onConflict: 'id' });
+    if (error && withDay && isMissingSSinceColumn(error)) {
+      _tasksHaveSSince = false;
+      ({ error } = await supabase.from('tasks').upsert(rows.map(withoutSSince), { onConflict: 'id' }));
+    }
     if (error) throw error;
     return true;
   },
