@@ -114,8 +114,13 @@ export function sessionFor(user, accessToken = `access-${user.id}`) {
  * @param {object} [options.rows] initial rows per table
  * @param {{id: string, email: string, password: string}[]} [options.accounts] who can sign in
  * @param {Record<string, string>} [options.tokens] access tokens already valid (token → user id)
+ * @param {Record<string, string[]>} [options.missingColumns] columns this server does not have yet
+ *   (a migration not applied in production), e.g. { tasks: ['s_since'] }
  */
-export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {} } = {}) {
+export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}, missingColumns = {} } = {}) {
+  const schema = Object.fromEntries(Object.entries(SCHEMA).map(([table, columns]) => [
+    table, new Set([...columns].filter(column => !(missingColumns[table] ?? []).includes(column))),
+  ]));
   const db = Object.fromEntries(TABLES.map(table => [table, (rows[table] ?? []).map(row => ({ ...row }))]));
   const log = [];          // requests the server received
   const attempts = [];     // requests sent while offline (they fail)
@@ -224,7 +229,7 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
       const body = prefer.includes('return=representation') || request.method() === 'GET' ? JSON.stringify(rowsOut) : '';
       return route.fulfill({ status: body ? status : 204, contentType: 'application/json', body });
     };
-    const unknownColumn = rowsIn => rowsIn.flatMap(row => Object.keys(row)).find(column => !SCHEMA[name].has(column));
+    const unknownColumn = rowsIn => rowsIn.flatMap(row => Object.keys(row)).find(column => !schema[name].has(column));
     const refuse = rowsIn => {
       violations.push({ line, uid, rows: rowsIn });
       return error(route, uid ? 403 : 401, '42501', `new row violates row-level security policy for table "${name}"`);
@@ -238,10 +243,10 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
         const body = request.postDataJSON();
         const rowsIn = Array.isArray(body) ? body : [body];
         const missing = unknownColumn(rowsIn);
-        if (missing) return error(route, 400, 'PGRST204', `no '${missing}' column in '${name}'`);
+        if (missing) return error(route, 400, 'PGRST204', `Could not find the '${missing}' column of '${name}' in the schema cache`);
         if (rowsIn.some(row => !visible(row))) return refuse(rowsIn);
         const conflict = url.searchParams.get('on_conflict') ?? PRIMARY_KEY[name];
-        if (!SCHEMA[name].has(conflict)) return error(route, 400, '42703', `no '${conflict}' column in '${name}'`);
+        if (!schema[name].has(conflict)) return error(route, 400, '42703', `no '${conflict}' column in '${name}'`);
         const upsert = prefer.includes('resolution=merge-duplicates');
         // All or nothing, as one statement: check every row before writing any.
         const plan = rowsIn.map(row => ({ row, index: table.findIndex(existing => existing[conflict] === row[conflict]) }));
@@ -260,7 +265,7 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
       case 'PATCH': {
         const patch = request.postDataJSON();
         const missing = unknownColumn([patch]);
-        if (missing) return error(route, 400, 'PGRST204', `no '${missing}' column in '${name}'`);
+        if (missing) return error(route, 400, 'PGRST204', `Could not find the '${missing}' column of '${name}' in the schema cache`);
         if ('user_id' in patch && patch.user_id !== uid) return refuse([patch]);
         const rowsOut = table.filter(row => visible(row) && matches(row, params));
         rowsOut.forEach(row => Object.assign(row, patch));

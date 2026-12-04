@@ -3,6 +3,13 @@
 所有版本記錄於此。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.0.0/)。
 版本號遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.42.29] - 2026-12-04
+
+### Fixed
+- S 級任務（BUG-128）：任務改成 S 級的那一天會同步到雲端（`tasks.s_since`），「每天最多新增 2 個 S 級任務」在你的每一台裝置都算數；原本只記在改的那台裝置，另一台同一天還能再改兩個。雲端還沒有這個欄位時（migration 020 套用前），任務照樣同步，那一天先記在這台裝置。
+
+---
+
 ## [1.42.28] - 2026-12-04
 
 ### Changed

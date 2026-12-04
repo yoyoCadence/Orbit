@@ -283,6 +283,33 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
     expect(added).not.toHaveProperty('iconImg');
   });
 
+  it('BUG-128: the cloud\'s s_since wins; a row without one keeps this device\'s; a non-S row keeps none', async () => {
+    const row = (id, value, sSince) => ({
+      id, name: id, category: 'focus', impact_type: 'task', task_nature: 'growth', value,
+      difficulty: 1, resistance: 1, emoji: null, daily_xp_cap: 300, cooldown_minutes: 0,
+      min_effective_minutes: 25, is_default: false, reason: 'r', success_criteria: 'c',
+      value_confidence: 100, created_at: '2026-03-01T01:02:03.456789+00:00', s_since: sSince,
+    });
+    tableData.tasks = [
+      row('cloud-day', 'S', '2026-12-04'),       // made S on another device today
+      row('no-cloud-day', 'S', null),            // written before 020 was applied
+      row('other-device-s', 'S', '2026-12-03'),  // this device never saw it
+      row('stale-day', 'A', '2026-12-01'),       // an older version changed it out of S
+    ];
+    localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+    localStorage.setItem('yoyo_tasks', JSON.stringify([
+      { id: 'cloud-day', value: 'S', sSince: '2026-11-20' },
+      { id: 'no-cloud-day', value: 'S', sSince: '2026-11-21' },
+      { id: 'stale-day', value: 'S', sSince: '2026-12-01' },
+    ]));
+    await db.loadFromRemote('uid-1');
+    const byId = Object.fromEntries(storage.getTasks().map(task => [task.id, task]));
+    expect(byId['cloud-day'].sSince).toBe('2026-12-04');
+    expect(byId['no-cloud-day'].sSince).toBe('2026-11-21');
+    expect(byId['other-device-s'].sSince).toBe('2026-12-03');
+    expect(byId['stale-day']).not.toHaveProperty('sSince');
+  });
+
   it('uses this device\'s tasks as they are when the pull is written, not when it began (#286 review)', async () => {
     const row = id => ({
       id, name: id, category: 'focus', impact_type: 'task', task_nature: 'growth', value: 'S',
@@ -476,8 +503,22 @@ describe('upsertTasks / insertSession / upsertEnergy payloads', () => {
       emoji: null, daily_xp_cap: 100, cooldown_minutes: 0,
       min_effective_minutes: 0, is_default: false,
       reason: null, success_criteria: null, value_confidence: 100,
+      s_since: null,
     }]);
     expect(captured.upserts.tasks[0].opts).toEqual({ onConflict: 'id' });
+  });
+
+  it('BUG-128: an S task sends the day it became S; any other task sends none', async () => {
+    const base = {
+      name: 'x', category: 'focus', impactType: 'task', taskNature: 'growth',
+      difficulty: 1, resistance: 1, sSince: '2026-12-04',
+    };
+    await db.upsertTasks([
+      { ...base, id: '00000000-0000-4000-8000-0000000128a1', value: 'S' },
+      { ...base, id: '00000000-0000-4000-8000-0000000128a2', value: 'A' },     // was S: the day goes
+      { ...base, id: '00000000-0000-4000-8000-0000000128a3', value: 'S', sSince: undefined },
+    ]);
+    expect(captured.upserts.tasks[0].payload.map(row => row.s_since)).toEqual(['2026-12-04', null, null]);
   });
 
   it('session 寫入欄位集合固定（note / taskIconImg / _syncPending 不上雲）', async () => {
