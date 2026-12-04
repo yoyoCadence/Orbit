@@ -7,22 +7,37 @@
 //   - columns: taken from pwa/db/*.sql (CREATE TABLE, then each ADD / DROP /
 //     RENAME COLUMN). A write with a column the database lacks gets PGRST204,
 //     an on_conflict on one 42703.
-//   - RLS, as this repo's policies are written (CLAUDE.md): a signed-in user
-//     reads and writes only rows whose user_id is theirs; a write of another
-//     user's row is refused (42501) and recorded in `violations`. Without a
-//     signed-in user, reads see nothing and writes are refused.
+//   - RLS, as pwa/db/002_rls_policies.sql writes it for these four tables
+//     (auth.uid() = user_id for every operation): a signed-in user reads and
+//     writes only rows whose user_id is theirs; a write of another user's row
+//     is refused (42501) and recorded in `violations`. Without a signed-in
+//     user (the anon key), reads see nothing and writes are refused; an
+//     unknown token gets 401. RPCs need a signed-in user.
+//     The app stamps each write with the owner it has just checked, so a leak
+//     between accounts would usually arrive as the current account's row with
+//     the wrong values, not as a violation: tests check the rows' values too.
+//   - A statement is all or nothing: a refused row leaves the table as it was.
+//   - Sign-out as GoTrue does it: /logout revokes the refresh token; the access
+//     token stays valid until it expires (PostgREST checks only the JWT).
 // What it does not: types, NOT NULL, CHECK, foreign keys, other tables.
 
 import { readFileSync, readdirSync } from 'node:fs';
 
 const config = readFileSync(new URL('../../../pwa/js/config.js', import.meta.url), 'utf8');
 export const SUPABASE_URL = /export const SUPABASE_URL\s*=\s*'([^']+)'/.exec(config)[1];
+const ANON_KEY = /export const SUPABASE_ANON_KEY\s*=\s*'([^']+)'/.exec(config)[1];
 /** Where supabase-js keeps the session in localStorage. */
 export const SESSION_KEY = `sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token`;
 
 const TABLES = ['profiles', 'tasks', 'sessions', 'energy'];
 const PRIMARY_KEY = { profiles: 'user_id', tasks: 'id', sessions: 'id', energy: 'user_id' };
-const SQL_KEYWORDS = new Set(['constraint', 'primary', 'unique', 'check', 'foreign', 'exclude']);
+// Words that start a line of a CREATE TABLE body without naming a column
+// (table constraints, and a column's clauses wrapped onto the next line).
+const SQL_KEYWORDS = new Set([
+  'constraint', 'primary', 'unique', 'check', 'foreign', 'exclude', 'references', 'default',
+  'not', 'null', 'generated', 'collate', 'on', 'and', 'or',
+]);
+const NOT_A_COLUMN = '(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE)\\b)';
 
 /** The four tables' columns, as pwa/db/*.sql leaves them (files in order). */
 function schemaColumns() {
@@ -33,15 +48,17 @@ function schemaColumns() {
     const sql = readFileSync(new URL(name, dir), 'utf8').replace(/--.*$/gm, '');
     for (const [, table, body] of sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?(\w+)\s*\(([\s\S]*?)\n\);/gi)) {
       if (!columns[table]) continue;
-      // A column definition starts a line at the top level: "name type ...".
-      for (const [, column] of body.matchAll(/^\s{2}(\w+)\s+[A-Za-z]/gm)) {
+      // A column definition starts a line: "name type ...".
+      for (const [, column] of body.matchAll(/^[ \t]+(\w+)[ \t]+[A-Za-z]/gm)) {
         if (!SQL_KEYWORDS.has(column.toLowerCase())) columns[table].add(column);
       }
     }
     for (const [, table, body] of sql.matchAll(/ALTER TABLE (?:IF EXISTS )?(?:ONLY )?(?:public\.)?(\w+)([^;]*);/gi)) {
       if (!columns[table]) continue;
-      for (const [, column] of body.matchAll(/ADD COLUMN (?:IF NOT EXISTS )?(\w+)/gi)) columns[table].add(column);
-      for (const [, column] of body.matchAll(/DROP COLUMN (?:IF EXISTS )?(\w+)/gi)) columns[table].delete(column);
+      const add = new RegExp(`ADD (?:COLUMN )?(?:IF NOT EXISTS )?${NOT_A_COLUMN}(\\w+)`, 'gi');
+      const drop = new RegExp(`DROP (?:COLUMN )?(?:IF EXISTS )?${NOT_A_COLUMN}(\\w+)`, 'gi');
+      for (const [, column] of body.matchAll(add)) columns[table].add(column);
+      for (const [, column] of body.matchAll(drop)) columns[table].delete(column);
       for (const [, from, to] of body.matchAll(/RENAME COLUMN (\w+) TO (\w+)/gi)) {
         columns[table].delete(from);
         columns[table].add(to);
@@ -105,15 +122,18 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
   const violations = [];   // writes RLS refused
   const net = { offline: false, fail: false, failSessionWrites: false, sessionWriteDelayMs: 0 };
   const validTokens = new Map(Object.entries(tokens));
+  const revokedRefresh = new Set();
   for (const account of accounts) validTokens.set(`access-${account.id}`, account.id);
 
   const json = (route, status, body) => route.fulfill({
     status, contentType: 'application/json', body: body === undefined ? '' : JSON.stringify(body),
   });
   const error = (route, status, code, message) => json(route, status, { code, message: `e2e: ${message}` });
+  /** The signed-in user's id; null for the anon key (or none); undefined for an unknown token. */
   const userOf = request => {
     const token = /^Bearer (.+)$/.exec(request.headers().authorization ?? '')?.[1];
-    return token ? validTokens.get(token) ?? null : null;
+    if (!token || token === ANON_KEY) return null;
+    return validTokens.get(token);
   };
 
   const matches = (row, params) => {
@@ -137,18 +157,23 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
         return json(route, 400, { code: 400, error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
       }
       validTokens.set(`access-${account.id}`, account.id);
+      revokedRefresh.delete(`refresh-${account.id}`);
       return json(route, 200, sessionFor(account));
     }
     if (path === '/token' && url.searchParams.get('grant_type') === 'refresh_token') {
       const { refresh_token: refresh } = request.postDataJSON();
       const account = accounts.find(a => `refresh-${a.id}` === refresh);
-      if (!account) return json(route, 400, { code: 400, error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' });
+      if (!account || revokedRefresh.has(refresh)) {
+        return json(route, 400, { code: 400, error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token: Refresh Token Not Found' });
+      }
       validTokens.set(`access-${account.id}`, account.id);
       return json(route, 200, sessionFor(account));
     }
     if (path === '/logout') {
-      const token = /^Bearer (.+)$/.exec(request.headers().authorization ?? '')?.[1];
-      if (token) validTokens.delete(token);
+      // GoTrue revokes the session's refresh token; the access token (a JWT)
+      // stays valid until it expires.
+      const uid = userOf(request);
+      if (uid) revokedRefresh.add(`refresh-${uid}`);
       return json(route, 204);
     }
     if (path === '/user') {
@@ -177,13 +202,16 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
       // A slow upload: it lands after the rest of a reconnect sync.
       if (net.sessionWriteDelayMs) await new Promise(resolve => setTimeout(resolve, net.sessionWriteDelayMs));
     }
-    if (url.pathname.startsWith('/rest/v1/rpc/')) return json(route, 200, []);
+    const uid = userOf(request);
+    if (uid === undefined) return error(route, 401, 'PGRST301', 'JWT could not be decoded');
+    if (url.pathname.startsWith('/rest/v1/rpc/')) {
+      return uid ? json(route, 200, []) : error(route, 401, '42501', 'permission denied for function');
+    }
 
     const rest = /^\/rest\/v1\/([a-z_]+)$/.exec(url.pathname);
     if (!rest || !(rest[1] in db)) return error(route, 404, 'PGRST205', 'not faked');
     const name = rest[1];
     const table = db[name];
-    const uid = userOf(request);
     const visible = row => uid !== null && row.user_id === uid;     // RLS: own rows only
     const params = [...url.searchParams.entries()];
     const single = (request.headers().accept || '').includes('vnd.pgrst.object');
@@ -215,15 +243,18 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
         const conflict = url.searchParams.get('on_conflict') ?? PRIMARY_KEY[name];
         if (!SCHEMA[name].has(conflict)) return error(route, 400, '42703', `no '${conflict}' column in '${name}'`);
         const upsert = prefer.includes('resolution=merge-duplicates');
-        const written = [];
-        for (const row of rowsIn) {
-          const index = table.findIndex(existing => existing[conflict] === row[conflict]);
-          if (index >= 0 && !upsert) return error(route, 409, '23505', 'duplicate key');
-          if (index >= 0 && !visible(table[index])) return refuse(rowsIn);   // another user's row
-          if (index >= 0) table[index] = { ...table[index], ...row };
-          else table.push({ ...row });
-          written.push(index >= 0 ? table[index] : table[table.length - 1]);
-        }
+        // All or nothing, as one statement: check every row before writing any.
+        const plan = rowsIn.map(row => ({ row, index: table.findIndex(existing => existing[conflict] === row[conflict]) }));
+        if (!upsert && plan.some(({ index }) => index >= 0)) return error(route, 409, '23505', 'duplicate key');
+        if (plan.some(({ index }) => index >= 0 && !visible(table[index]))) return refuse(rowsIn);   // another user's row
+        const written = plan.map(({ row, index }) => {
+          if (index >= 0) {
+            table[index] = { ...table[index], ...row };
+            return table[index];
+          }
+          table.push({ ...row });
+          return table[table.length - 1];
+        });
         return reply(written, 201);
       }
       case 'PATCH': {

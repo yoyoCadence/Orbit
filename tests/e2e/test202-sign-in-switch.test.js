@@ -1,12 +1,14 @@
 // TEST-202: signing in, and switching accounts on one device, in a real browser.
 //
 // The real vendored supabase-js against support/fakeSupabase.js (GoTrue's
-// password sign-in and sign-out; PostgREST with the repo's RLS: each account
-// reads and writes only its own rows, and a write of another account's row is
-// refused and recorded). What is checked is the hand-over between accounts on
-// one device: each sees only its own data, nothing of one is written under
-// the other, and a completion one made offline is neither lost by its sign-out
-// nor sent under the next account.
+// password sign-in and sign-out; PostgREST with the repo's RLS). What is
+// checked is the hand-over between accounts on one device: each sees only its
+// own data, nothing of one is written under the other, and what one did
+// offline is neither lost by its sign-out nor sent under the next account.
+//
+// The app stamps each write with the owner it has just checked, so a leak
+// would arrive as the current account's row with the other's values, not as
+// an RLS violation: the rows' values are checked, not only `violations`.
 
 import { test, expect } from '@playwright/test';
 import { TODAY } from './support/seed.js';
@@ -65,6 +67,7 @@ const sessionWrites = server => server.log.filter(line => line.startsWith('POST 
 
 test.describe('TEST-202 sign-in and switching accounts', () => {
   test('a wrong password says so; signing in on a new device loads the account from the server', async ({ page }) => {
+    test.slow();
     const server = await fakeSupabase(page, { rows: bothAccounts(), accounts: [A, B] });
     await page.goto('/');
     await expect(page.locator('#login-screen')).toBeVisible();
@@ -131,17 +134,30 @@ test.describe('TEST-202 sign-in and switching accounts', () => {
     await showHome(page);
     await expect(page.locator(`.task-card[data-task-id="${B_TASK}"]`)).toBeVisible();
     await expect(page.locator(`[data-task-id="${A_TASK}"]`)).toHaveCount(0);
-    expect(sessionWrites(server)).toEqual([]);                       // B sends none of A's
+    // B sends none of A's: no session, and B's profile and Energy keep B's
+    // values (A's queue also holds A's XP and Energy).
+    expect(sessionWrites(server)).toEqual([]);
+    expect(server.db.profiles.find(p => p.user_id === B.id)).toMatchObject({ name: 'Bob', total_xp: 0 });
+    expect(server.db.energy.find(e => e.user_id === B.id)).toMatchObject({ current_energy: 90 });
     expect(server.violations).toEqual([]);
     expect(await pendingFor(page, A.id)).toBe(3);
 
     await signOut(page);
     server.log.length = 0;
     await signIn(page, A);
-    await expect.poll(() => server.db.sessions.length).toBe(1);
-    expect(server.db.sessions[0]).toMatchObject({ user_id: A.id, task_id: A_TASK });
-    expect(sessionWrites(server)).toHaveLength(1);
     await expect.poll(() => pendingFor(page, A.id)).toBe(0);
+    expect(sessionWrites(server)).toHaveLength(1);                   // once, after all has settled
+    expect(server.db.sessions).toHaveLength(1);
+    expect(server.db.sessions[0]).toMatchObject({ user_id: A.id, task_id: A_TASK });
+    // A's own XP and Energy from the offline completion, under A.
+    const aLocal = await page.evaluate(() => ({
+      xp: JSON.parse(localStorage.getItem('yoyo_user')).totalXP,
+      energy: JSON.parse(localStorage.getItem('yoyo_energy')).currentEnergy,
+    }));
+    expect(aLocal.xp).toBeGreaterThan(0);
+    expect(server.db.profiles.find(p => p.user_id === A.id)).toMatchObject({ name: 'Alice', total_xp: aLocal.xp });
+    expect(server.db.energy.find(e => e.user_id === A.id)).toMatchObject({ current_energy: aLocal.energy });
+    expect(server.db.profiles.find(p => p.user_id === B.id)).toMatchObject({ name: 'Bob', total_xp: 0 });
     expect(server.violations).toEqual([]);
   });
 
