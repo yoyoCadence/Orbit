@@ -604,18 +604,26 @@ describe('Personal Space V2 full page', () => {
 
   // TEST-035: paths the tests above did not reach.
   describe('edges', () => {
-    const render = (extra = {}) => renderPersonalSpaceV2(container, {
-      user: coreState().user,
-      coreState: coreState(),
-      reconcile: () => controllerResult(),
-      mountWindow: () => () => {},
-      effectiveDate: '2026-07-17',
-      ...extra,
-    });
+    // Every page drawn here is cleaned up after its test, so none leaves the
+    // Companion's remind-window timer running (#329 review).
+    const cleanups = [];
+    const render = (extra = {}) => {
+      const cleanup = renderPersonalSpaceV2(container, {
+        user: coreState().user,
+        coreState: coreState(),
+        reconcile: () => controllerResult(),
+        mountWindow: () => () => {},
+        effectiveDate: '2026-07-17',
+        ...extra,
+      });
+      cleanups.push(cleanup);
+      return cleanup;
+    };
     const panel = () => container.querySelector('[data-v2-detail-panel]');
     const shownDetail = () => panel().querySelector('[data-v2-detail]:not([hidden])')?.dataset.v2Detail;
 
     afterEach(() => {
+      while (cleanups.length) cleanups.pop()();
       delete window.navigate;
       vi.restoreAllMocks();
     });

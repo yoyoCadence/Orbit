@@ -57,6 +57,7 @@ describe('sessionAdapter: where the date and time come from', () => {
     // Only a string that starts with a calendar date gives one.
     expect(getSessionDate({ completedAt: Date.parse('2026-07-21T01:00:00Z') })).toBe('');
     expect(getSessionDate({ completedAt: 'yesterday' })).toBe('');
+    expect(getSessionDate({ completedAt: 'x2026-07-21T01:00:00Z' })).toBe('');
     expect(getSessionDate()).toBe('');
   });
 
