@@ -153,7 +153,7 @@
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
 - [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
-  - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。依 `tests/database/README.md` 的 production 乾跑：`begin;` ＋ 020 ＋ `tests/database/bug128.test.sql` 的內容 ＋ `rollback;`，通過後再正式套用 020。
+  - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
   - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
 
 - [ ] **BUG-155** 存著訪客的資料、又存著某個帳號的 session 時，下次開啟的結果依 token 的新舊而不同（#328 獨立 review 的 P3，2026-12-03，main 上原本就有；需核准：auth 流程）
@@ -305,8 +305,9 @@
   - BUG-127 以這台裝置的 `sSince` 記錄任務改成 S 級的那一天（S 級每天最多新增 2 個，改成 S 也算），但 `tasks` 沒有這個欄位：另一台裝置看不到，同一天在另一台裝置可以再改兩個。
   - 完成（v1.42.29）：
     - migration `pwa/db/020_task_s_since.sql`：`tasks.s_since`（date，可為 NULL，沒有預設值）。RLS 沿用 002 的四個 owner-only policy；權限是整張表的，不需要另外 GRANT。刻意不加 `CHECK (s_since IS NULL OR value = 'S')`：還沒更新的 client 把任務從 S 改成別的等級時不送 `s_since`，CHECK 會讓它整批寫入失敗。
-    - client（`storage.js`）：`TASK_FIELDS` 加上 `sSince` ↔ `s_since`，只有 S 級的任務送出那一天、其他送 NULL；從雲端讀回時雲端的那一天優先，沒有的（020 之前寫的、或舊版寫的）保留這台裝置的，不是 S 級的不留。
-    - 部署順序：client 會先上線、020 之後才由擁有者套用（BUG-128A）。這段期間 PostgREST 拒絕帶 `s_since` 的寫入（PGRST204）：`upsertTasks` 改為不帶它重送一次，這次開啟之後不再帶；只認訊息裡寫 `'s_since'` 的 PGRST204，其他錯誤照舊拋出。
+    - client（`storage.js`）：`TASK_FIELDS` 加上 `sSince` ↔ `s_since`，只有 S 級的任務送出那一天、其他送 NULL；從雲端讀回時保留雲端與這台裝置兩者中較晚的那一天（雲端沒有的，例如 020 之前寫的、或舊版寫的，保留這台裝置的；不送這個欄位的寫入者把任務 S→A→S 時，雲端可能留著較早的那一天），不是 S 級的不留。
+    - 部署順序：client 會先上線、020 之後才由擁有者套用（BUG-128A）。這段期間 PostgREST 拒絕帶 `s_since` 的寫入（PGRST204）：`upsertTasks` 改為不帶它重送一次，這次開啟之後不再帶；只認訊息裡寫 `'s_since'` 的 PGRST204（PostgREST 12.0.3 起是 "Could not find the 's_since' column…"，11.0～12.0.2 是 "Column 's_since' … does not exist"，都含 `'s_since'`），其他錯誤照舊拋出。同時送出的兩筆都被拒時，兩筆都重送（是否帶欄位在送出時決定）。
+  - 審查（#332）：Codex 沒有問題。獨立 review 沒有 P1／P2（確認所有寫入都經過 `upsertTasks`、真的 PostgREST 對 `columns=` 裡不存在的欄位回 PGRST204 且訊息含 `'s_since'`）；依 P3：同時兩筆寫入時第二筆不重送 → 改為送出時決定；不送欄位的寫入者留下的較早日期會蓋掉正確的 → 改為取較晚的；BUG-128A 的步驟補上 `lock_timeout`。
   - 測試：
     - 資料庫（`tests/database/bug128.test.sql`）：欄位的型別、可為 NULL、沒有預設值、沒有限制它的 CHECK；RLS 與四個 policy 還在；本人可以設定與清掉自己的 `s_since`、改不到也讀不到別人的；不送 `s_since` 的舊版寫入照樣成功；anon 讀不到。
     - 單元：寫入（S 級送那一天、其他送 NULL）、讀回（雲端優先、沒有的保留本機、非 S 級不留）、沒有欄位時的重送（只重送一次、之後不再帶、重新開啟再試、其他錯誤不重送、重送也失敗時拋出那個錯誤）。mutation：9 個全部被擋下。

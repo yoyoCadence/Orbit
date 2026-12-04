@@ -178,17 +178,19 @@ function clearOwnerPendingSession(ownerId, sessionId) {
 /**
  * A pulled task with this device's fields carried over for the same owner's
  * tasks: `iconImg` (the cloud has no column for it), and `sSince` (the day it
- * was changed into S, BUG-127) where the cloud has none. Since 020 the cloud
- * keeps `s_since` (BUG-128) and its day wins; a row without one (written
- * before 020 was applied, or by an older version) keeps this device's, or a
- * sync would drop it and let the S-task limit be passed again. Only an S task
- * keeps a day.
+ * was changed into S, BUG-127). Since 020 the cloud keeps `s_since` (BUG-128):
+ * the later of the cloud's day and this device's is kept. A row without one
+ * (written before 020 was applied, or by an older version) keeps this
+ * device's, or a sync would drop it and let the S-task limit be passed again;
+ * and a writer that does not send the column can leave an older day on a task
+ * it changed out of S and back (#332 review). Only an S task keeps a day.
  */
 function withDeviceTaskFields(task, cached) {
   const kept = { ...task };
   if (!kept.sSince || kept.value !== 'S') delete kept.sSince;
   if (!cached) return kept;
-  if (!kept.sSince && cached.sSince && kept.value === 'S') kept.sSince = cached.sSince;
+  // YYYY-MM-DD: the later day is the larger string.
+  if (cached.sSince && kept.value === 'S' && !(kept.sSince >= cached.sSince)) kept.sSince = cached.sSince;
   if (cached.iconImg) kept.iconImg = cached.iconImg;
   return kept;
 }
@@ -901,14 +903,14 @@ export const db = {
     // error) resolved as success, so `saveTasks`'s catch never fired and the
     // task stayed local-only until the next remote pull erased it.
     const rows = tasks.map(t => ({ user_id: expectedOwnerId || session.user.id, ...toRow(TASK_FIELDS, t) }));
-    const send = () => supabase.from('tasks').upsert(
-      _tasksHaveSSince ? rows : rows.map(withoutSSince),
-      { onConflict: 'id' }
-    );
-    let { error } = await send();
-    if (error && _tasksHaveSSince && isMissingSSinceColumn(error)) {
+    // Whether this write names the column, decided when it is sent: another
+    // write in flight may learn meanwhile that the column is missing, and this
+    // one, refused for the same reason, must still be sent again (#332 review).
+    const withDay = _tasksHaveSSince;
+    let { error } = await supabase.from('tasks').upsert(withDay ? rows : rows.map(withoutSSince), { onConflict: 'id' });
+    if (error && withDay && isMissingSSinceColumn(error)) {
       _tasksHaveSSince = false;
-      ({ error } = await send());
+      ({ error } = await supabase.from('tasks').upsert(rows.map(withoutSSince), { onConflict: 'id' }));
     }
     if (error) throw error;
     return true;

@@ -283,7 +283,7 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
     expect(added).not.toHaveProperty('iconImg');
   });
 
-  it('BUG-128: the cloud\'s s_since wins; a row without one keeps this device\'s; a non-S row keeps none', async () => {
+  it('BUG-128: the later of the cloud\'s day and this device\'s is kept; a row without one keeps this device\'s; a non-S row keeps none', async () => {
     const row = (id, value, sSince) => ({
       id, name: id, category: 'focus', impact_type: 'task', task_nature: 'growth', value,
       difficulty: 1, resistance: 1, emoji: null, daily_xp_cap: 300, cooldown_minutes: 0,
@@ -295,12 +295,14 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
       row('no-cloud-day', 'S', null),            // written before 020 was applied
       row('other-device-s', 'S', '2026-12-03'),  // this device never saw it
       row('stale-day', 'A', '2026-12-01'),       // an older version changed it out of S
+      row('stale-cloud', 'S', '2026-11-02'),     // S → A → S by a writer without the column
     ];
     localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
     localStorage.setItem('yoyo_tasks', JSON.stringify([
       { id: 'cloud-day', value: 'S', sSince: '2026-11-20' },
       { id: 'no-cloud-day', value: 'S', sSince: '2026-11-21' },
       { id: 'stale-day', value: 'S', sSince: '2026-12-01' },
+      { id: 'stale-cloud', value: 'S', sSince: '2026-12-04' },
     ]));
     await db.loadFromRemote('uid-1');
     const byId = Object.fromEntries(storage.getTasks().map(task => [task.id, task]));
@@ -308,6 +310,7 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
     expect(byId['no-cloud-day'].sSince).toBe('2026-11-21');
     expect(byId['other-device-s'].sSince).toBe('2026-12-03');
     expect(byId['stale-day']).not.toHaveProperty('sSince');
+    expect(byId['stale-cloud'].sSince).toBe('2026-12-04');
   });
 
   it('uses this device\'s tasks as they are when the pull is written, not when it began (#286 review)', async () => {

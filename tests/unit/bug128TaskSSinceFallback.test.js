@@ -82,6 +82,13 @@ describe('BUG-128 tasks.s_since before 020 is applied', () => {
     expect(calls.upserts).toHaveLength(1);
   });
 
+  it('two writes in flight, both refused for the column: both sent again without it (#332 review)', async () => {
+    calls.errors = [MISSING_S_SINCE, MISSING_S_SINCE];
+    const results = await Promise.all([db.upsertTasks([TASK]), db.upsertTasks([{ ...TASK, name: 'y' }])]);
+    expect(results).toEqual([true, true]);
+    expect(sent()).toEqual([['2026-12-04'], ['2026-12-04'], ['(none)'], ['(none)']]);
+  });
+
   it('the retry fails too: that error stands', async () => {
     calls.errors = [MISSING_S_SINCE, { code: '42501', message: 'rls' }];
     await expect(db.upsertTasks([TASK])).rejects.toMatchObject({ code: '42501' });

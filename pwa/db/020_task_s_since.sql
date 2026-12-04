@@ -26,4 +26,4 @@
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS s_since date;
 
 COMMENT ON COLUMN tasks.s_since IS
-  'BUG-128: the effective day the task was last changed into S class; NULL unless value = ''S''.';
+  'BUG-128: the effective day the task was last changed into S class. The client writes it only for S tasks; a row an older client wrote can hold a stale day, which clients ignore unless value = ''S''.';
