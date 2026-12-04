@@ -296,6 +296,18 @@
 
 ## Done
 
+- [x] **TEST-202** 登入與同一台裝置換帳號的 e2e（2026-12-04）
+  - 登入、換帳號只有 mock 掉 client 的單元測試；BUG-200（12-03）剛改過這段。新的 `tests/e2e/test202-sign-in-switch.test.js` 以真的 vendored supabase-js 對 `tests/e2e/support/fakeSupabase.js`：
+    - 從 TEST-201 抽出、與它共用。加上 GoTrue（密碼登入、refresh、登出、`/user`）與 RLS：依本 repo 的寫法（CLAUDE.md），登入的使用者只能讀寫 `user_id` 是自己的列，寫入別人的列被拒（42501）並記在 `violations`，沒有登入時讀不到、寫入被拒。
+    - 欄位解析改為不限型別，並處理 `DROP COLUMN`／`RENAME COLUMN`（#319 re-review 的 P3）。TEST-201 改用它，RLS 下照樣通過。
+  - 四個情境（都檢查 `violations` 為空）：
+    - 密碼錯誤：「帳號或密碼錯誤…」，沒有存任何資料；新裝置登入：從伺服器載入那個帳號，沒有設定畫面、沒有橫幅。
+    - A 完成任務（存在 A 名下）→ 登出：本機的使用者、任務、紀錄都清掉 → B 登入：只看到 B 的任務，A 的卡片不在；伺服器上 B 名下沒有 A 的任何東西。
+    - A 離線完成任務 → 離線登出：A 的「3 筆待同步」留在這台裝置（依擁有者保存）但看不到 → 連線、B 登入：B 沒有送出 A 的任何東西 → B 登出、A 登入：A 的紀錄送出一次、存在 A 名下，待同步歸零。
+    - 伺服器上沒有任務的帳號：登入後進入設定，設定寫入的任務與名稱都在那個帳號名下。
+  - 沒有找到問題。以下改動都讓測試失敗：登出不清本機資料；登出時連同各帳號的待同步一起刪掉（離線的紀錄會遺失）；設定用新的 id 而不是那個帳號的。
+  - 寫測試時注意到（不是 bug）：剛開啟、service worker 還沒接管頁面就離線時，佐證視窗的模組（`proofCapture.js`，用到才載入）載不到，視窗依設計直接略過；已安裝的 app 不會遇到（SHELL 已快取）。測試在離線前等 service worker 接管。
+
 - [x] **TEST-036** 個人空間 V2 獎勵：session 的轉換與帳本對帳的邊界情況（2026-12-03）
   - 只改測試。coverage 中 V2 獎勵的兩個檔案分支最低：`sessionAdapter.js` 73%、`reconciler.js` 74%（`personalSpaceV2Rewards.test.js` 只用 camelCase、沒有刪除標記的 session）。新的 `personalSpaceV2RewardEdges.test.js` 19 個：
     - 日期與時間的來源：Session 的日期 → 完成時間 → 開始時間（兩種拼法都讀）；不是以日期開頭的字串、數字都不算；沒有時間時用日期的 UTC 午夜。

@@ -38,7 +38,9 @@ npx playwright test --repeat-each=3 <file>                 # 檢查是否穩定
 | `bug116-signout.test.js` | 離線且 token 過期時登出：立即回到登入畫面、刪除裝置上的 Supabase session、不發任何 request。用真的 Supabase client（不 `mockSupabase`），Supabase host 全部以 routing 擋下（BUG-116） |
 | `bug203-day-watcher-login.test.js` | 帳號的雲端資料載入失敗、回到登入畫面後：換日計時器不在登入畫面上掛日報，改用訪客後才問一次；被收起的日報／晨間視窗在隔天改用訪客時從日報問起；前一天留下的日報在午夜換成今天的。可登入的 Supabase stub＋`page.clock`（BUG-203、BUG-204） |
 | `test200-tour.test.js` | 新手導覽在小手機、手機與桌面尺寸：每一步聚光的目標在畫面上、沒被蓋住、提示框沒擋到它；跳過、重新開始、同一天重新開始、今天已達完成上限（TEST-200、BUG-205） |
-| `test201-offline-sync.test.js` | 帳號離線時完成任務：排隊、「N 筆待同步」、伺服器收不到；連線後送出一次，上傳完成後才顯示已更新。離線重新開啟（service worker）佇列還在；連線但伺服器失敗、或只有紀錄的上傳失敗時「同步暫停 · N 筆待同步」，下次連線送出。真的 Supabase client 對一個小的 PostgREST 假伺服器，欄位取自 `pwa/db/*.sql`（TEST-201） |
+| `test201-offline-sync.test.js` | 帳號離線時完成任務：排隊、「N 筆待同步」、伺服器收不到；連線後送出一次，上傳完成後才顯示已更新。離線重新開啟（service worker）佇列還在；連線但伺服器失敗、或只有紀錄的上傳失敗時「同步暫停 · N 筆待同步」，下次連線送出。真的 Supabase client 對 `support/fakeSupabase.js`（TEST-201） |
+| `test202-sign-in-switch.test.js` | 登入與同一台裝置換帳號：密碼錯誤的提示；新裝置登入從伺服器載入那個帳號；換帳號時 A 的資料跟著 A 離開、B 只看到自己的、沒有任何 A 的資料寫在 B 名下；A 離線完成的紀錄在登出、B 使用之後仍保留，A 回來時送出一次；伺服器上沒有任務的帳號進入設定、寫入的都是那個帳號的（TEST-202） |
+| `support/fakeSupabase.js` | TEST-201／202 共用的 Supabase 假伺服器：PostgREST（profiles、tasks、sessions、energy；欄位取自 `pwa/db/*.sql`；RLS 依本 repo 的寫法，只能讀寫自己的列，寫入別人的列被拒並記下）與 GoTrue（密碼登入、更新、登出）。不檢查型別、NOT NULL、CHECK、外鍵 |
 
 `support/`：
 
