@@ -312,9 +312,10 @@ describe('the growth report', () => {
       session('2026-03-09', { finalXP: 13 }),                  // 13 / 30 × 80 = 34.7 → 35
       session('2026-03-16', { finalXP: 1 }),                   // 2.7 → 3
       session('2026-03-23', { finalXP: undefined }),           // no XP: still 3 px
+      session('2026-03-30', { finalXP: 2 }),                   // 5.3 → 5 (rounded, not up)
     ];
     await generate('all');
-    expect(bars()).toEqual(['80px', '35px', '3px', '3px']);
+    expect(bars()).toEqual(['80px', '35px', '3px', '3px', '5px']);
 
     // Only weeks without XP: none divides by zero.
     document.body.innerHTML = '';
