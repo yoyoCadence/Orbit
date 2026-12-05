@@ -80,6 +80,7 @@ const storage = vi.hoisted(() => ({
   recoverPendingSessionDeletions: vi.fn(),
   getPendingSyncSummary: vi.fn(() => ({ total: 0 })),
   getSessions: vi.fn(() => [{ id: 'cached-session' }]),
+  getTasks: vi.fn(() => []),
   saveUser: vi.fn(),
   saveTasks: vi.fn(),
   saveDailyPlan: vi.fn(),
@@ -236,6 +237,7 @@ beforeEach(() => {
   storage.saveUser.mockClear();
   storage.getUser.mockImplementation(() => cache.user);
   storage.saveUser.mockImplementation(user => { cache.user = user; });
+  storage.getTasks.mockImplementation(() => cache.tasks ?? []);
   storage.clearAll.mockImplementation(() => { cache.user = null; cache.tasks = []; });
   auth.callback = null;
   auth.sessionResolve = null;
@@ -421,6 +423,46 @@ describe('app boot sequencing', () => {
       name: 'PRO014J Smoke',
       trialStartedAt: startedAt,
     });
+  });
+
+  // #336 review: another tab of this account may finish setup first. Its tasks
+  // are this account's already; seeding defaults here as well would keep both
+  // sets, since a save keeps what this page never had (BUG-209).
+  it.each([
+    ['另一個分頁已經建立任務時，沿用快取裡的任務，不再建立預設任務', [{ id: 'other-tab-task', name: '喝水' }], false],
+    ['快取仍然沒有任務時，照常建立並儲存預設任務', [], true],
+  ])('初始設定：%s', async (_label, tasksMeanwhile, seeds) => {
+    cache.user = null;
+    cache.tasks = [];
+    auth.getSession.mockImplementation(
+      () => new Promise(resolve => { auth.sessionResolve = resolve; }),
+    );
+    db.loadFromRemote.mockImplementationOnce(async userId => {
+      cache.user = { ...makeUser(userId), name: '' };
+      cache.tasks = [];
+    });
+
+    await import('../../pwa/js/app.js');
+    await flush();
+    await auth.callback('SIGNED_IN', sessionFor('owner-tabs'));
+    await flush();
+    expect(document.getElementById('setup-screen').classList.contains('hidden')).toBe(false);
+
+    cache.tasks = tasksMeanwhile;   // what the other tab saved meanwhile
+    storage.saveTasks.mockClear();
+    document.getElementById('setup-name').value = 'Two Tabs';
+    document.getElementById('setup-form').dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true }),
+    );
+
+    if (seeds) {
+      // createDefaultTasks() is mocked to [] in this file: what counts is that the
+      // defaults are seeded and saved for this account.
+      expect(storage.saveTasks).toHaveBeenCalledTimes(1);
+      expect(storage.saveTasks.mock.lastCall[1]).toBe('owner-tabs');
+    } else {
+      expect(storage.saveTasks).not.toHaveBeenCalled();
+    }
   });
 
   it.each([

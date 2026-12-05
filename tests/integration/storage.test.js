@@ -97,6 +97,9 @@ function lsSet(key, val) {
 
 beforeEach(() => {
   localStorage.clear();
+  // The page has read nothing of anyone's yet (BUG-209: a save compares with
+  // what it last read or saved).
+  storage.getTasks();
   vi.clearAllMocks();
   mockGetSession.mockResolvedValue({ data: { session: null } });
   mockFrom.mockImplementation(() => makeChain());
@@ -433,6 +436,7 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
   });
 
   describe('the snapshot cannot be stored (storage full)', () => {
+    const names = list => list.map(t => [t.id, t.name]);
     let quota;
     let setItemSpy;
     /** The row the server holds for a task. */
@@ -472,7 +476,7 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
       await flushPromises();
       expect(upserted()).toEqual([{ t1: '讀書 B' }]);
       expect(waiting()).toBeNull();
-      expect(lsGet('tasks')[0].name).toBe('讀書 B');
+      expect(lsGet('tasks').map(t => t.name)).toEqual(['讀書 B', '寫作', '運動', '沒有 id']);
       chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
     }
 
@@ -482,6 +486,7 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
       storage.saveTasks([T2, { ...T1, name: '讀書 B' }, T3]);
       await flushPromises();
       expect(upserted()).toEqual([{ t1: '讀書 B' }]);
+      expect(chain.delete).not.toHaveBeenCalled();                // t1 is still here (by id)
       expect(storage.getPendingSyncSummary('user-abc').tasks).toBe(false);
 
       storage.saveTasks([{ ...T1, name: '讀書 B' }, T2, T3]);    // confirmed: nothing left
@@ -523,6 +528,32 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
       storage.saveTasks([{ ...T1, name: '讀書 C' }, T2, T3]);
       await flushPromises();
       expect(upserted()).toEqual([{ t1: '讀書 C' }]);
+    });
+
+    it('changed meanwhile by another tab: the other tab\'s version is the one sent again', async () => {
+      await lostUpload();
+      lsSet('tasks', [{ ...T1, name: '讀書 C' }, T2, T3]);      // the other tab's later edit
+      storage.saveTasks([T2, { ...T1, name: '讀書 B' }, T3]);    // a drag here
+      expect(lsGet('tasks').find(t => t.id === 't1').name).toBe('讀書 C');
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 C' }]);
+    });
+
+    it('the cache could not be written either: the change is sent again by the next save, and stored once there is room', async () => {
+      quota.full = false;
+      quota.cache = true;
+      failUpserts();
+      storage.saveTasks([{ ...T1, name: '讀書 B' }, T2, T3]);
+      expect(lsGet('tasks')[0].name).toBe('讀書');
+      await flushPromises();
+
+      quota.cache = false;
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+      storage.saveTasks([T2, { ...T1, name: '讀書 B' }, T3]);    // a drag
+      expect(names(lsGet('tasks'))).toEqual([['t2', '寫作'], ['t1', '讀書 B'], ['t3', '運動']]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 B' }]);
+      expect(waiting()).toBeNull();
     });
 
     it('deleted before it was sent: only its delete goes', async () => {
@@ -570,6 +601,114 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
       storage.saveTasks(lsGet('tasks'));
       await flushPromises();
       expect(mockFrom).not.toHaveBeenCalledWith('tasks');
+    });
+  });
+
+  // BUG-209: the page saves from the list it last read or saved; the cache can
+  // be newer (a pull the app has not read yet, another tab).
+  describe('a list older than the cache (BUG-209)', () => {
+    const T4 = makeTask({ id: 't4', name: '冥想' });
+    const names = list => list.map(t => [t.id, t.name]);
+    /** Another device deleted t1, renamed t3 and added t4; a pull (or another tab) wrote that. */
+    const pulled = () => lsSet('tasks', [T2, { ...T3, name: '運動 B' }, T4]);
+
+    beforeEach(() => {
+      storage.getTasks();                   // the page holds [T1, T2, T3]
+      pulled();
+    });
+
+    it('a save sends only what this page changed; the cache keeps what came in, without what was deleted elsewhere', async () => {
+      storage.saveTasks([T1, { ...T2, name: '寫作 B' }, T3]);
+      expect(names(lsGet('tasks'))).toEqual([['t2', '寫作 B'], ['t3', '運動 B'], ['t4', '冥想']]);
+      expect(waiting()).toMatchObject({ deletedIds: [] });
+      expect(names(waiting().value)).toEqual([['t2', '寫作 B']]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t2: '寫作 B' }]);
+      expect(chain.delete).not.toHaveBeenCalled();
+    });
+
+    it('the next save from the same page (not read again) sends only its own next change', async () => {
+      storage.saveTasks([T1, { ...T2, name: '寫作 B' }, T3]);
+      await flushPromises();
+      const T5 = makeTask({ id: 't5', name: '散步' });
+      storage.saveTasks([T1, { ...T2, name: '寫作 B' }, T3, T5]);
+      await flushPromises();
+      expect(upserted()[1]).toEqual({ t5: '散步' });
+      expect(names(lsGet('tasks'))).toEqual([['t2', '寫作 B'], ['t3', '運動 B'], ['t5', '散步'], ['t4', '冥想']]);
+      expect(chain.delete).not.toHaveBeenCalled();
+    });
+
+    it('a task this page deletes is deleted; one added elsewhere is not', async () => {
+      storage.saveTasks([T1, T3]);
+      expect(names(lsGet('tasks'))).toEqual([['t3', '運動 B'], ['t4', '冥想']]);
+      expect(waiting()).toMatchObject({ value: [], deletedIds: ['t2'] });
+      await flushPromises();
+      expect(chain.in).toHaveBeenCalledWith('id', ['t2']);
+      expect(chain.upsert).not.toHaveBeenCalled();
+    });
+
+    it('a task changed here that was deleted elsewhere is sent (the later save wins) and kept', async () => {
+      storage.saveTasks([{ ...T1, name: '讀書 B' }, T2, T3]);
+      expect(names(lsGet('tasks'))).toEqual([['t1', '讀書 B'], ['t2', '寫作'], ['t3', '運動 B'], ['t4', '冥想']]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 B' }]);
+    });
+
+    it('a drag here keeps its order and what came in; nothing is sent', async () => {
+      storage.saveTasks([T3, T2, T1]);
+      expect(names(lsGet('tasks'))).toEqual([['t3', '運動 B'], ['t2', '寫作'], ['t4', '冥想']]);
+      expect(waiting()).toBeNull();
+      await flushPromises();
+      expect(mockFrom).not.toHaveBeenCalledWith('tasks');
+    });
+
+    it('a change only this device keeps (an uploaded icon) is stored, and not sent', async () => {
+      storage.saveTasks([T1, { ...T2, iconImg: 'data:image/png;base64,AAAA' }, T3]);
+      const cached = lsGet('tasks');
+      expect(cached.find(t => t.id === 't2').iconImg).toBe('data:image/png;base64,AAAA');
+      expect(names(cached)).toEqual([['t2', '寫作'], ['t3', '運動 B'], ['t4', '冥想']]);
+      await flushPromises();
+      expect(mockFrom).not.toHaveBeenCalledWith('tasks');
+    });
+
+    it('what another tab still has waiting is carried in its latest version', async () => {
+      // That tab added t4 and renamed it since (the cache holds '冥想').
+      lsSet('taskSyncPending:user-abc', { ownerId: 'user-abc', value: [{ ...T4, name: '冥想（舊）' }], deletedIds: ['t1'] });
+      storage.saveTasks([T1, { ...T2, name: '寫作 B' }, T3]);
+      expect(names(waiting().value)).toEqual([['t2', '寫作 B'], ['t4', '冥想']]);
+      expect(waiting().deletedIds).toEqual(['t1']);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t2: '寫作 B', t4: '冥想' }]);
+      expect(chain.in).toHaveBeenCalledWith('id', ['t1']);
+    });
+
+    it('a task saved as it was, in an object rebuilt with other fields (the settings form): the newer version stays', async () => {
+      const { name, value, ...rest } = T3;
+      storage.saveTasks([T1, T2, { requiresReasonIfS: false, value, ...rest, name, hasDeliverable: false }]);
+      expect(names(lsGet('tasks'))).toEqual([['t2', '寫作'], ['t3', '運動 B'], ['t4', '冥想']]);
+      expect(waiting()).toBeNull();
+      await flushPromises();
+      expect(mockFrom).not.toHaveBeenCalledWith('tasks');
+    });
+
+    it('once the page reads the cache again, a save compares with that', async () => {
+      const read = storage.getTasks();
+      storage.saveTasks(read.map(t => (t.id === 't4' ? { ...t, name: '冥想 B' } : t)));
+      await flushPromises();
+      expect(upserted()).toEqual([{ t4: '冥想 B' }]);
+      expect(chain.delete).not.toHaveBeenCalled();
+    });
+
+    it('what the page read for another account is not compared with', async () => {
+      lsSet('user', { id: 'user-xyz' });
+      mockGetSession.mockResolvedValue({ data: { session: { user: { id: 'user-xyz' } } } });
+      const X1 = makeTask({ id: 'x1', name: '另一個帳號的任務' });
+      lsSet('tasks', [X1]);
+      storage.saveTasks([X1, makeTask({ id: 'x2', name: '新的' })]);
+      expect(names(lsGet('tasks'))).toEqual([['x1', '另一個帳號的任務'], ['x2', '新的']]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ x2: '新的' }]);
+      expect(chain.delete).not.toHaveBeenCalled();
     });
   });
 
