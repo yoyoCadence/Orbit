@@ -1126,8 +1126,9 @@ export const db = {
     // an obsolete owner can never repopulate the shared local cache.
     await this._assertOwner(userId);
     // Read the cache only now, with nothing awaited before the write, so an
-    // edit made while the pull ran keeps its device-only fields.
-    const cachedTasks = localUser?.id === userId ? get('tasks') : null;
+    // edit made while the pull ran keeps its device-only fields; and whose it
+    // is now (another tab may have signed in meanwhile: #341 review).
+    const cachedTasks = get('user')?.id === userId ? get('tasks') : null;
     const cachedTaskById = new Map((Array.isArray(cachedTasks) ? cachedTasks : [])
       .filter(t => t?.id).map(t => [t.id, t]));
     const canonicalTasks = inDeviceOrder(
