@@ -697,11 +697,14 @@ describe('a session whose task can never be linked (BUG-150/151)', () => {
     await settle();
     expect(captured.upserts.tasks).toHaveLength(1);
 
+    const deleted = vi.spyOn(db, 'deleteTasks');
     storage.saveTasks([kept], OWNER);
     await settle();
 
-    // Nothing was removed from the stored list either: nothing is sent at all
-    // (BUG-206), and nothing waits.
+    // The stored list never had it: nothing was removed, so nothing is sent
+    // at all (BUG-206), not even an empty delete, and nothing waits.
+    expect(deleted).not.toHaveBeenCalled();
+    deleted.mockRestore();
     expect(captured.deletes.tasks ?? []).toEqual([]);
     expect(captured.upserts.tasks).toHaveLength(1);
     expect(localStorage.getItem(`yoyo_taskSyncPending:${OWNER}`)).toBeNull();

@@ -411,7 +411,7 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
     expect(upserted()).toEqual([{ t1: '讀書' }]);
   });
 
-  it('a whole list waiting since before this version is sent once more as it was, then only what changes', async () => {
+  it('a whole list waiting since before this version: sent with each save (current versions) until confirmed, then only what changes', async () => {
     lsSet('taskSyncPending:user-abc', { ownerId: 'user-abc', value: [T1, T2, T3], deletedIds: [] });
     storage.saveTasks([T1, { ...T2, name: '寫作 B' }, T3]);
     await flushPromises();
@@ -432,20 +432,39 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
     expect(upserted()).toEqual([{ t2: '寫作 B' }]);
   });
 
-  it('the snapshot cannot be stored (storage full): the change is still sent', async () => {
+  it('the snapshot cannot be stored (storage full): the whole list is sent, as before, so a failed upload is carried by the next save', async () => {
     const setItem = Storage.prototype.setItem;
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
       if (String(key).startsWith('yoyo_taskSyncPending')) throw new globalThis.DOMException('full', 'QuotaExceededError');
       return setItem.call(this, key, value);
     });
     try {
+      failUpserts();
       // A task without an id (none is made so) has no row to write.
       storage.saveTasks([{ ...T1, name: '讀書 B' }, T2, T3, { name: '沒有 id' }]);
+      await flushPromises();
+      expect(waiting()).toBeNull();
+      expect(lsGet('tasks')[0].name).toBe('讀書 B');      // the cache has it: nothing else does
+
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+      storage.saveTasks([{ ...T1, name: '讀書 B' }, { ...T2, name: '寫作 B' }, T3]);
       await flushPromises();
     } finally {
       spy.mockRestore();
     }
-    expect(upserted()).toEqual([{ t1: '讀書 B' }]);
+    expect(upserted()).toEqual([{ t1: '讀書 B', t2: '寫作 B', t3: '運動' }]);
+  });
+
+  it('not a list: nothing stored, nothing sent, nothing deleted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(storage.saveTasks(null)).toBe(true);
+    expect(storage.saveTasks({ id: 't1' })).toBe(true);
+    await flushPromises();
+    warn.mockRestore();
+
+    expect(mockFrom).not.toHaveBeenCalled();
+    expect(waiting()).toBeNull();
+    expect(lsGet('tasks').map(t => t.id)).toEqual(['t1', 't2', 't3']);
   });
 
   it('nothing changed and no session (signed out meanwhile): nothing left waiting', async () => {

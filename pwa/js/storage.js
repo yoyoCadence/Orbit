@@ -241,7 +241,9 @@ function changedTasks(list, prev) {
  * `value` holds the tasks added or changed here (BUG-206), in their latest
  * version: those of this save and of earlier saves still unconfirmed. A
  * snapshot written before 1.42.31 holds the whole list; it is carried the same
- * way, so that backlog is sent once more as it was.
+ * way (each task in its current version, less those deleted since), so the
+ * whole list is sent with every save until one is confirmed; after that, only
+ * what changes.
  *
  * `deletedIds` are tombstones: a task list alone cannot express "delete this
  * remotely", so an offline delete would be undone by the next canonical pull
@@ -1232,12 +1234,18 @@ export const storage = {
    */
   saveTasks:  (tasks, expectedOwnerId) => {
     if (refusesStoredOwner(expectedOwnerId, 'tasks')) return false;
+    // Not a list: nothing to store, and above all nothing to delete (read as
+    // an empty list, every cached task would be deleted on the server).
+    if (!Array.isArray(tasks)) {
+      console.warn('saveTasks: not a task list; nothing saved');
+      return true;
+    }
     // BUG-150: a save while the tour shows its task (a drag on Home, an edit)
     // would store it and send its 'tour-task' id: the pending upload would
     // fail before every pull from then on.
-    const t = Array.isArray(tasks) ? tasks.filter(task => !isTourTask(task)) : tasks;
+    const list = tasks.filter(task => !isTourTask(task));
     const prev = get('tasks') ?? [];
-    set('tasks', t);
+    set('tasks', list);
     const ownerId = get('user')?.id;
     if (!ownerId) return true;
     // Treat the list as unsynced until Supabase confirms it. loadFromRemote
@@ -1247,7 +1255,6 @@ export const storage = {
     // silently undone. The snapshot carries both halves and is only cleared
     // once the upsert AND the delete come back confirmed.
     const pendingKey = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
-    const list = Array.isArray(t) ? t : [];
     const before = Array.isArray(prev) ? prev : [];
     // BUG-206: only what this save adds, changes or removes; never the tasks
     // it left as they were.
@@ -1261,8 +1268,11 @@ export const storage = {
     }
     const pendingSnapshot = saveOwnerPendingTasks(ownerId, list, changed, removedIds);
     // Retries the whole backlog (earlier saves' changes and tombstones), not
-    // just this save's.
-    const upserts = pendingSnapshot?.value ?? changed;
+    // just this save's. When the snapshot cannot be stored (storage full),
+    // nothing remembers a change whose upload fails, and the cache already
+    // holds it: the whole list is sent then, as before BUG-206, so a later
+    // save still carries it (#335 review).
+    const upserts = pendingSnapshot?.value ?? list;
     const deletedIds = pendingSnapshot?.deletedIds ?? removedIds;
     Promise.all([
       db.upsertTasks(upserts, ownerId),
