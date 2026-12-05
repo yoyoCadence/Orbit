@@ -297,6 +297,53 @@ function mergeTasksIntoCache(list, view, cached) {
 }
 
 /**
+ * BUG-210: the sessions this page last read into memory or saved, and whose
+ * they are: the BUG-209 window for sessions. Only the read that fills memory
+ * counts (`getSessions({ forPage: true })`): export and the proof sync read
+ * the cache too, and must not change what a later save compares with.
+ */
+let _pageSessions = null;
+
+function rememberPageSessions(ownerId, list) {
+  _pageSessions = {
+    ownerId: ownerId ?? null,
+    ids: new Set(list.filter(session => session?.id).map(session => session.id)),
+  };
+}
+
+/** The ids this page holds for this owner; the cache's when it has read nothing of theirs. */
+function pageSessionIds(ownerId, cached) {
+  return _pageSessions?.ownerId === (ownerId ?? null)
+    ? _pageSessions.ids
+    : new Set(cached.filter(session => session?.id).map(session => session.id));
+}
+
+/**
+ * BUG-210: the cache after a save. The saved list, in its order: a session
+ * this page added, waiting to sync; one it had, as the cache has it now (its
+ * sync flag may have changed since), or none when the cache has none (undone
+ * elsewhere, or gone from the server, since). Then what the cache has and this
+ * page never had (added elsewhere since: another tab's, maybe not uploaded
+ * yet). What this page removed goes. Sessions are never changed once saved,
+ * so there is nothing else to keep from the page.
+ */
+function mergeSessionsIntoCache(list, seen, cached) {
+  const cachedById = new Map(cached.filter(session => session?.id).map(session => [session.id, session]));
+  const merged = [];
+  const listed = new Set();
+  for (const session of list) {
+    if (!session?.id) { merged.push(session); continue; }
+    listed.add(session.id);
+    if (!seen.has(session.id)) merged.push({ ...session, _syncPending: true });
+    else if (cachedById.has(session.id)) merged.push(cachedById.get(session.id));
+  }
+  for (const [id, session] of cachedById) {
+    if (!listed.has(id) && !seen.has(id)) merged.push(session);
+  }
+  return merged;
+}
+
+/**
  * Changes a save could not record in its snapshot (storage full) and whose
  * upload has not been confirmed, per owner: task id → the task as last sent.
  * What the page last saved already holds them, so the next save's diff would
@@ -1416,12 +1463,18 @@ export const storage = {
   },
 
   // ── Sessions ─────────────────────────────────────────────────────────────────
-  getSessions:  ()  => {
+  /**
+   * @param {{forPage?: boolean}} [options] forPage: the list the page keeps in
+   *   memory, what a later saveSessions() compares with (BUG-210).
+   */
+  getSessions: options => {
     const sessions = get('sessions') ?? [];
     const ownerId = get('user')?.id;
-    return ownerId
+    const list = ownerId
       ? filterDeletedSessions(sessions, loadSessionDeletionLog(ownerId))
       : sessions;
+    if (options?.forPage === true) rememberPageSessions(ownerId, list);
+    return list;
   },
   /**
    * @param {string|null} [expectedOwnerId] the account the sessions in memory belong to
@@ -1429,24 +1482,25 @@ export const storage = {
    */
   saveSessions: (s, expectedOwnerId) => {
     if (refusesStoredOwner(expectedOwnerId, 'sessions')) return false;
-    const prev = get('sessions') ?? [];
+    const cache = get('sessions');
+    const cached = Array.isArray(cache) ? cache : [];
     const ownerId = get('user')?.id;
-    const previousById = new Map(prev.filter(session => session?.id).map(session => [session.id, session]));
-    const newIds = new Set(s
-      .filter(ns => !prev.find(ps => ps.id === ns.id))
-      .map(ns => ns.id));
-    const persistedSessions = s.map(session => (
-      newIds.has(session.id) || previousById.get(session.id)?._syncPending === true
-        ? { ...session, _syncPending: true }
-        : session
-    ));
-    set('sessions', persistedSessions);
+    // BUG-210: what this page added or removed is what it has that it never
+    // had, or had that it no longer has; not what differs from the cache, which
+    // a pull or another tab may have written since. The rest of the cache stays.
+    const seen = pageSessionIds(ownerId, cached);
+    const listed = new Set(s.filter(session => session?.id).map(session => session.id));
+    const newIds = new Set([...listed].filter(id => !seen.has(id)));
+    const removedIds = new Set([...seen].filter(id => !listed.has(id)));
+    const merged = mergeSessionsIntoCache(s, seen, cached);
+    if (set('sessions', merged)) rememberPageSessions(ownerId, s);
     // Only INSERT the newly added sessions (not the whole array)
     if (!ownerId) return true;
-    saveOwnerPendingSessions(
-      ownerId,
-      persistedSessions.filter(session => session?._syncPending === true),
-    );
+    // The pending list is shared with the other tabs: keep theirs (#336 review).
+    saveOwnerPendingSessions(ownerId, [
+      ...loadOwnerPendingSessions(ownerId).filter(session => !removedIds.has(session.id)),
+      ...merged.filter(session => session?._syncPending === true),
+    ]);
     s.filter(ns => newIds.has(ns.id))
      .forEach(ns => db.insertSession(ns, ownerId)
        .then(inserted => {

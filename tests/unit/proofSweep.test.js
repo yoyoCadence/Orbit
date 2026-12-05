@@ -70,6 +70,9 @@ const confirmed = (...ids) => ids.map(id => ({ id }));
 
 beforeEach(() => {
   localStorage.clear();
+  // The page has read no sessions yet (BUG-210: a save compares with what it
+  // last read or saved).
+  storage.getSessions({ forPage: true });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   Object.assign(cloud, { signedIn: OWNER, objects: [], rows: new Set(), blindAfter: Infinity, readError: null, removeError: null, removed: [], reads: [], inserts: [] });
   queue.ids = [];

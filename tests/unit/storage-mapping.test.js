@@ -85,9 +85,10 @@ import { storage, db } from '../../pwa/js/storage.js';
 
 beforeEach(() => {
   localStorage.clear();
-  // The page has read nothing of anyone's yet (BUG-209: a save compares with
-  // what it last read or saved).
+  // The page has read nothing of anyone's yet (BUG-209, BUG-210: a save
+  // compares with what it last read or saved).
   storage.getTasks();
+  storage.getSessions({ forPage: true });
   for (const k of Object.keys(tableData)) delete tableData[k];
   captured.upserts = {};
   captured.inserts = {};

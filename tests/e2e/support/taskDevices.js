@@ -98,3 +98,47 @@ export const serverTasks = server => Object.fromEntries(server.db.tasks.map(t =>
 export const localTasks = page => page.evaluate(() => Object.fromEntries(
   JSON.parse(localStorage.getItem('yoyo_tasks')).map(t => [t.id, t.name])));
 export const taskWrites = server => server.log.filter(line => line.startsWith('POST /rest/v1/tasks'));
+
+// ─── Sessions (BUG-210) ──────────────────────────────────────────────────────
+
+const toHome = page => page.evaluate(() => { window.location.hash = '#home'; });
+const shownSessionIds = page => page.locator('.session-del-btn').evaluateAll(
+  buttons => [...new Set(buttons.map(b => b.dataset.sessionId))]);
+const cachedSessionIds = page => page.evaluate(() => JSON.parse(localStorage.getItem('yoyo_sessions') || '[]')
+  .map(s => s.id));
+
+/** Completes a task from Home (adds it to the plan, taps the plan card). Returns the new session's id. */
+export async function completeTask(page, id) {
+  await toHome(page);
+  // What this page shows, not the cache: a stale page may write back to the
+  // cache sessions it still holds (BUG-210).
+  const before = new Set(await shownSessionIds(page));
+  const card = page.locator(`#plan-list .plan-card[data-task-id="${id}"]`);
+  if (!await card.count()) await page.locator(`.task-card[data-task-id="${id}"]`).click();
+  await card.click();
+  let added;
+  await expect.poll(async () => {
+    added = (await shownSessionIds(page)).filter(sid => !before.has(sid));
+    return added.length;
+  }).toBe(1);
+  // The optional proof sheet opens 700 ms after every completion (sessionFlow.js).
+  await page.locator('#proof-skip').click();
+  await expect(page.locator('#proof-skip')).toHaveCount(0);
+  return added[0];
+}
+
+/** Undoes a session from Home's log. */
+export async function undoSession(page, sessionId) {
+  await toHome(page);
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator(`.session-del-btn[data-session-id="${sessionId}"]`).first().click();
+  await expect(page.locator(`.session-del-btn[data-session-id="${sessionId}"]`)).toHaveCount(0);
+}
+
+/** Session ids, sorted: on the server, in a device's cache, in its pending list. */
+export const serverSessions = server => server.db.sessions.map(s => s.id).sort();
+export const localSessions = async page => (await cachedSessionIds(page)).sort();
+export const pendingSessions = page => page.evaluate(owner => (JSON.parse(
+  localStorage.getItem(`yoyo_sessionSyncPending:${encodeURIComponent(owner)}`) || 'null')?.value ?? [])
+  .map(s => s.id).sort(), A.id);
+export const sessionWrites = server => server.log.filter(line => line.startsWith('POST /rest/v1/sessions'));
