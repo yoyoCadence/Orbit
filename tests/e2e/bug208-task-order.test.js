@@ -7,7 +7,7 @@
 // already lists, and puts new ones after them. Helpers: support/taskDevices.js.
 
 import { test, expect } from '@playwright/test';
-import { X, Y, Z, openDevice, restart, addTask, serverTasks } from './support/taskDevices.js';
+import { X, Y, Z, openDevice, restart, addTask, serverTasks, SLOW, DEVICE_TEST_TIMEOUT } from './support/taskDevices.js';
 
 const toHome = page => page.evaluate(() => { window.location.hash = '#home'; });
 const maintCards = page => page.locator('.task-grid[data-section="maint"] .task-card');
@@ -29,10 +29,12 @@ async function dragOnto(page, fromId, toId) {
 }
 
 test.describe('BUG-208 the order of the tasks after a pull', () => {
+  test.describe.configure({ timeout: DEVICE_TEST_TIMEOUT });   // TEST-203
+
   test('(a) dragged on this device: the next pull keeps it', async ({ browser, baseURL }) => {
     const one = await openDevice(browser, baseURL);
     await toHome(one.page);
-    await expect.poll(() => shownOrder(one.page)).toEqual([X, Y, Z]);
+    await expect.poll(() => shownOrder(one.page), SLOW).toEqual([X, Y, Z]);
 
     await dragOnto(one.page, Z, X);
     await expect.poll(() => shownOrder(one.page)).toEqual([Z, X, Y]);
@@ -41,7 +43,7 @@ test.describe('BUG-208 the order of the tasks after a pull', () => {
     await restart(one);
     await toHome(one.page);
     await expect.poll(() => cachedOrder(one.page)).toEqual([Z, X, Y]);
-    await expect.poll(() => shownOrder(one.page)).toEqual([Z, X, Y]);
+    await expect.poll(() => shownOrder(one.page), SLOW).toEqual([Z, X, Y]);       // the app read the cache
     expect(one.server.violations).toEqual([]);
     await one.context.close();
   });

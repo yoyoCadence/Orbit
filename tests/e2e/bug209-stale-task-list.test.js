@@ -56,7 +56,7 @@ test.describe('BUG-209 a save from a list older than the cache', () => {
 
     await release();
     await expect.poll(() => localTasks(two.page)).toEqual(agreed);
-    await expect(two.page.locator(`#tasks-list [data-del="${X}"]`)).toHaveCount(0);
+    await expect(two.page.locator(`#tasks-list [data-del="${X}"]`)).toHaveCount(0, SLOW);   // the app read the cache
     expect(serverTasks(one.server)).toEqual(agreed);
     expect(one.server.violations).toEqual([]);
     expect(two.server.violations).toEqual([]);

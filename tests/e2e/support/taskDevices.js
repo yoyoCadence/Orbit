@@ -39,7 +39,13 @@ export const SLOW = { timeout: 20_000 };
 /** Per test in these files, before test.slow() triples it. */
 export const DEVICE_TEST_TIMEOUT = 30_000;
 
-/** The app is shown, its cached boot's pull has run, and the Pro check that follows it. */
+/**
+ * The app is shown, its cached boot's pull has run, and the Pro check that
+ * follows it. The sync banner is often hidden all along (a boot that goes
+ * through sign-in shows none when its load succeeds: app.js, BUG-142), so its
+ * check here and in the helpers below does not wait for the app to read the
+ * pulled cache: a test checks what the page shows for that.
+ */
 async function started(page, server) {
   await page.goto('/');
   await expect(page.locator('#main-app')).toBeVisible(SLOW);
@@ -176,7 +182,8 @@ export const loggedDeletions = page => page.evaluate(owner => Object.keys(JSON.p
  * Starts a device again and holds its pull once its query of `sessions` has
  * run (BUG-211): what is done before `release()` happens while the pull runs.
  * `release(banner)` lets it finish, and waits for it, the Pro check after it,
- * and the sync banner to show `banner` (hidden: nothing is left unsent).
+ * and the sync banner to show `banner` (hidden: nothing is left unsent; see
+ * started() on what that does not wait for).
  */
 export async function restartHeld({ page, server }) {
   let open;
@@ -196,7 +203,7 @@ export async function restartHeld({ page, server }) {
 /**
  * Starts a device again and holds the Pro check that follows its pull: the
  * pull has written the cache, the app has not read it yet. `release()` lets
- * the check finish and waits for the sync banner to hide.
+ * the check finish and waits for the sync banner to hide (see started()).
  */
 export async function restartHoldingProCheck({ page, server }) {
   let open;
