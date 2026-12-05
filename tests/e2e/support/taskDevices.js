@@ -56,6 +56,19 @@ export async function openDevice(browser, baseURL, shared = null) {
   return { context, page, server };
 }
 
+/**
+ * Starts a device or tab again and waits, as on opening, for its pull and the
+ * Pro check after it: what is done there next does not race the pull (a pull
+ * still running writes back what it fetched).
+ */
+export async function restart({ page, server }) {
+  server.log.length = 0;
+  await page.reload();
+  await expect(page.locator('#main-app')).toBeVisible();
+  await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/'))).toBe(true);
+  await expect(page.locator('#sync-banner')).toHaveClass('hidden');
+}
+
 /** Another tab of a device (its storage), on the same tables. */
 export async function openTab(device, shared) {
   const page = await device.context.newPage();

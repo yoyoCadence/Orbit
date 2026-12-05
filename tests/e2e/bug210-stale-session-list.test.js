@@ -13,7 +13,7 @@
 
 import { test, expect } from '@playwright/test';
 import {
-  X, Y, Z, openDevice, openTab, completeTask, undoSession,
+  X, Y, Z, openDevice, openTab, restart, completeTask, undoSession,
   serverSessions, localSessions, pendingSessions, sessionWrites,
 } from './support/taskDevices.js';
 
@@ -26,8 +26,8 @@ test.describe('BUG-210 a save from a session list older than the cache', () => {
     // Device 1 completes X; device 2 starts again and has it.
     const s1 = await completeTask(one.page, X);
     await expect.poll(() => serverSessions(one.server)).toEqual([s1]);
-    await two.page.reload();
-    await expect.poll(() => localSessions(two.page)).toEqual([s1]);
+    await restart(two);
+    expect(await localSessions(two.page)).toEqual([s1]);
 
     // Device 1 undoes it.
     await undoSession(one.page, s1);
@@ -97,8 +97,7 @@ test.describe('BUG-210 a save from a session list older than the cache', () => {
     // The first tab completes X; the second starts again and has it, then undoes it.
     const s1 = await completeTask(one.page, X);
     await expect.poll(() => serverSessions(one.server)).toEqual([s1]);
-    await tab.page.reload();
-    await expect(tab.page.locator(`.session-del-btn[data-session-id="${s1}"]`)).toHaveCount(1);
+    await restart(tab);
     await undoSession(tab.page, s1);
     await expect.poll(() => serverSessions(one.server)).toEqual([]);
 
