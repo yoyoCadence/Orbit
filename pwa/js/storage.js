@@ -283,6 +283,23 @@ function withDeviceTaskFields(task, cached) {
   return kept;
 }
 
+/**
+ * BUG-208: the order the tasks were dragged into on Home is this device's
+ * only (`tasks` has no column for it; the server answers in the order they
+ * were created). A pull keeps it: the tasks this device lists stay in its
+ * order, and those it does not list (added on another device) come after
+ * them, in the server's order.
+ */
+function inDeviceOrder(tasks, cached) {
+  const position = new Map();
+  for (const task of Array.isArray(cached) ? cached : []) {
+    if (task?.id && !position.has(task.id)) position.set(task.id, position.size);
+  }
+  const listed = tasks.filter(task => position.has(task.id))
+    .sort((a, b) => position.get(a.id) - position.get(b.id));
+  return [...listed, ...tasks.filter(task => !position.has(task.id))];
+}
+
 // BUG-128: until 020 is applied in production, `tasks` has no `s_since` and
 // PostgREST refuses a write that names it (PGRST204). Sent without it then,
 // and not named again until the app is opened next.
@@ -1088,7 +1105,8 @@ export const db = {
     const cachedTasks = localUser?.id === userId ? get('tasks') : null;
     const cachedTaskById = new Map((Array.isArray(cachedTasks) ? cachedTasks : [])
       .filter(t => t?.id).map(t => [t.id, t]));
-    const canonicalTasks = remoteTasks.map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id)));
+    const canonicalTasks = inDeviceOrder(
+      remoteTasks.map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id))), cachedTasks);
     // BUG-211: likewise for sessions: one undone while the pull ran is not
     // written back (nor sent, if it was waiting), one added is kept.
     const changed = sessionsChangedDuringPull(userId, { startedWith, queriedWith, queuedIds }, remoteIds);
