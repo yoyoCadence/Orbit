@@ -195,25 +195,29 @@ function sessionSnapshot(ownerId) {
 const _sessionInserts = new Map();
 
 /**
- * BUG-211 (#339 review): before the pull waits for the server, it adds to the
- * pending list the sessions it will send that only the cache marked as waiting
- * (the v1.21 cutover; a pending list that could not be written), as before
- * BUG-211: a pull stopped before it writes (the account changed, then a sign-out
- * cleared the cache) leaves them there. Never one gone since, nor one the list
- * already has or had. Returns their ids.
+ * BUG-211 (#339 review): once the server has answered, and before the pull
+ * checks the account again, adds to the pending list the sessions it will send
+ * that are not in it (those the v1.21 cutover marks), as the pull did before
+ * BUG-211: a pull stopped before it writes (the account changed or was signed
+ * out) leaves them there. Never one the list already has or had, nor one
+ * undone since: in the deletion log, or gone from the cache while it is still
+ * this owner's (signed out, the cache is gone: the deletion log decides).
+ * Returns the ids the list now holds (none when it could not be written,
+ * storage being full: the pull still sends them).
  */
 function queueCacheMarkedSessions(ownerId, candidates, startedWith) {
-  if (get('user')?.id !== ownerId) return new Set();
-  const cachedIds = sessionIdsOf(get('sessions'));
+  const cachedIds = get('user')?.id === ownerId ? sessionIdsOf(get('sessions')) : null;
   const pending = loadOwnerPendingSessions(ownerId);
   const pendingIds = sessionIdsOf(pending);
   const deleted = new Set(Object.keys(loadSessionDeletionLog(ownerId)));
   const queued = candidates.filter(session => (
     !startedWith.pendingIds.has(session.id) && !pendingIds.has(session.id)
-    && cachedIds.has(session.id) && !deleted.has(session.id)
+    && (!cachedIds || cachedIds.has(session.id)) && !deleted.has(session.id)
   ));
-  if (queued.length) saveOwnerPendingSessions(ownerId, [...pending, ...queued]);
-  return sessionIdsOf(queued);
+  if (!queued.length) return new Set();
+  saveOwnerPendingSessions(ownerId, [...pending, ...queued]);
+  const stored = sessionIdsOf(loadOwnerPendingSessions(ownerId));
+  return sessionIdsOf(queued.filter(session => stored.has(session.id)));
 }
 
 /**

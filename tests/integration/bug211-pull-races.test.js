@@ -191,6 +191,31 @@ describe('before the queries: while the pull pushes what was waiting', () => {
     expect(ids(lsGet('sessions'))).toEqual(['s2']);
     expect(ids(lsGet(PENDING)?.value)).toEqual(['s2']);
   });
+
+  it('a session completed, its upload confirmed only after the query: kept, not sent again', async () => {
+    lsSet('sessions', []);
+    energyWaiting();
+    const memory = storage.getSessions({ forPage: true });
+    server.holdEnergyPush = deferred();
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await flush();
+
+    server.insertMode = 'hold';
+    storage.saveSessions([...memory, makeSession({ id: 's2' })], OWNER);
+    await flush();
+    server.holdEnergyPush.resolve();
+    await vi.waitFor(() => expect(server.queried).toBe(true));        // the query did not see s2
+    server.heldInserts.forEach(confirm => confirm());
+    await flush();
+    expect(lsGet(PENDING)).toBeNull();                                // its upload is confirmed
+    server.holdAnswer.resolve();
+    await pull;
+    await flush();
+
+    expect(ids(lsGet('sessions'))).toEqual(['s2']);
+    expect(server.inserts).toEqual(['s2']);
+  });
 });
 
 describe('the cache was not this account\'s when the pull started (signed out: a sign-in in two tabs)', () => {
@@ -326,6 +351,38 @@ describe('a pull that stops before it writes (the account changed)', () => {
     expect(ids(lsGet(PENDING)?.value)).toEqual(['legacy', 'p1']);
   });
 
+  it('signed out in another tab while the queries run (the cache cleared): one only the cache marked as waiting is still queued', async () => {
+    localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
+    lsSet('sessions', [makeSession({ id: 'legacy' })]);
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    storage.clearAll();
+    server.holdAnswer.resolve();
+    await expect(pull).rejects.toBeInstanceOf(OwnerSessionChangedError);
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['legacy']);
+    expect(server.inserts).toEqual([]);
+  });
+
+  it('…but not one undone before that sign-out, its delete still to confirm', async () => {
+    localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
+    lsSet('sessions', [makeSession({ id: 'legacy' }), makeSession({ id: 'kept' })]);
+    const memory = storage.getSessions({ forPage: true });
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    recordSessionDeletion(OWNER, 'legacy', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    storage.saveSessions(memory.filter(session => session.id !== 'legacy'), OWNER);
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    storage.clearAll();
+    server.holdAnswer.resolve();
+    await expect(pull).rejects.toBeInstanceOf(OwnerSessionChangedError);
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['kept']);
+  });
+
   it('one it queued that another tab\'s pull uploads before this one writes: not sent again', async () => {
     localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
     lsSet('sessions', [makeSession({ id: 'legacy' })]);
@@ -362,5 +419,25 @@ describe('a pull that stops before it writes (the account changed)', () => {
     expect(lsGet(PENDING)).toBeNull();
     expect(ids(lsGet('sessions'))).toEqual([]);
     expect(server.inserts).toEqual([]);
+  });
+
+  it('the pending list cannot be written (storage full): one only the cache marked as waiting is still sent', async () => {
+    localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
+    lsSet('sessions', [makeSession({ id: 'legacy' })]);
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}${PENDING}`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    try {
+      await (await db.loadFromRemote(OWNER)).backfilled;
+      await flush();
+    } finally {
+      full.mockRestore();
+    }
+
+    expect(server.inserts).toEqual(['legacy']);
+    expect(server.rows.has('legacy')).toBe(true);
+    expect(ids(lsGet('sessions'))).toEqual(['legacy']);
   });
 });
