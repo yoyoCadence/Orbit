@@ -19,7 +19,14 @@
 //   - A statement is all or nothing: a refused row leaves the table as it was.
 //   - Sign-out as GoTrue does it: /logout revokes the refresh token; the access
 //     token stays valid until it expires (PostgREST checks only the JWT).
-// What it does not: types, NOT NULL, CHECK, foreign keys, other tables.
+//   - Each sign-in and refresh returns a new access token, as GoTrue's JWTs
+//     are (the app tells a stored session from a newer one by it, BUG-155).
+//     Each fakeSupabase() call (one per page) keeps its own: a token one page's
+//     fake issued is unknown to another page's (401), and two pages' fakes may
+//     issue the same one. A test opening a second page uses sessionFor()'s
+//     default token there, or a token it passes in `tokens`.
+// What it does not: types, NOT NULL, CHECK, foreign keys, other tables,
+// refresh-token rotation.
 
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -128,7 +135,18 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
   const net = { offline: false, fail: false, failSessionWrites: false, sessionWriteDelayMs: 0 };
   const validTokens = new Map(Object.entries(tokens));
   const revokedRefresh = new Set();
+  // The token sessionFor() gives by default, for a session a test stores itself.
   for (const account of accounts) validTokens.set(`access-${account.id}`, account.id);
+  // What GoTrue returns signs in anew: like GoTrue's JWTs, each access token is
+  // new, so two sign-ins (or refreshes) of one account never share one. The app
+  // tells the session stored before a launch from a newer one by its token
+  // (BUG-155): a repeated token would make a new sign-in look like that one.
+  let issued = 0;
+  const issue = account => {
+    const session = sessionFor(account, `access-${account.id}-${++issued}`);
+    validTokens.set(session.access_token, account.id);
+    return session;
+  };
 
   const json = (route, status, body) => route.fulfill({
     status, contentType: 'application/json', body: body === undefined ? '' : JSON.stringify(body),
@@ -161,9 +179,8 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
       if (!account || account.password !== password) {
         return json(route, 400, { code: 400, error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
       }
-      validTokens.set(`access-${account.id}`, account.id);
       revokedRefresh.delete(`refresh-${account.id}`);
-      return json(route, 200, sessionFor(account));
+      return json(route, 200, issue(account));
     }
     if (path === '/token' && url.searchParams.get('grant_type') === 'refresh_token') {
       const { refresh_token: refresh } = request.postDataJSON();
@@ -171,8 +188,7 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
       if (!account || revokedRefresh.has(refresh)) {
         return json(route, 400, { code: 400, error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token: Refresh Token Not Found' });
       }
-      validTokens.set(`access-${account.id}`, account.id);
-      return json(route, 200, sessionFor(account));
+      return json(route, 200, issue(account));
     }
     if (path === '/logout') {
       // GoTrue revokes the session's refresh token; the access token (a JWT)

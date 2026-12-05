@@ -123,6 +123,26 @@ test.describe('BUG-155 a guest\'s data and a stored account session', () => {
     expect(server.log.some(line => line.startsWith('POST /auth/v1/token?grant_type=refresh_token'))).toBe(true);
   });
 
+  test('a link that signs the stored account in again (a new token): a sign-in, so the account loads', async ({ page }) => {
+    // The stored session's token is not what the link brings: that tells the
+    // two apart, not the account (#333 third review).
+    const server = await fakeSupabase(page, {
+      rows: {
+        profiles: [profileRow(A.id, 'Alice')],
+        tasks: [taskRow(A.id, A_TASK, 'A 的任務')],
+        energy: [energyRow(A.id, TODAY)],
+      },
+      accounts: [A],
+      tokens: { [`access-${A.id}-link`]: A.id },
+    });
+    await seedGuest(page, sessionFor(A));
+    await page.goto(linkFor(sessionFor(A, `access-${A.id}-link`)));
+    await expect(page.locator(`.task-card[data-task-id="${A_TASK}"]`)).toBeVisible();
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('yoyo_user'))?.id)).toBe(A.id);
+    expect(JSON.parse(await storedSession(page)).access_token).toBe(`access-${A.id}-link`);
+    expect(server.violations).toEqual([]);
+  });
+
   test('a sign-in whose load failed: reloading the tab, as the login screen says, loads the account', async ({ page }) => {
     const server = await failedSignInOverGuest(page);
 
