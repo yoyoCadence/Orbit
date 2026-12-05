@@ -155,3 +155,28 @@ export const pendingSessions = page => page.evaluate(owner => (JSON.parse(
   localStorage.getItem(`yoyo_sessionSyncPending:${encodeURIComponent(owner)}`) || 'null')?.value ?? [])
   .map(s => s.id).sort(), A.id);
 export const sessionWrites = server => server.log.filter(line => line.startsWith('POST /rest/v1/sessions'));
+/** Session ids in a device's deletion log (undone, not yet settled with the server), sorted. */
+export const loggedDeletions = page => page.evaluate(owner => Object.keys(JSON.parse(
+  localStorage.getItem(`orbit_platform_bridge_v1:session-deletion-log-v1:${encodeURIComponent(owner)}`) || '{}'))
+  .sort(), A.id);
+
+/**
+ * Starts a device again and holds its pull once its query of `sessions` has
+ * run (BUG-211): what is done before `release()` happens while the pull runs.
+ * `release(banner)` lets it finish, and waits for it, the Pro check after it,
+ * and the sync banner to show `banner` (hidden: nothing is left unsent).
+ */
+export async function restartHeld({ page, server }) {
+  let open;
+  server.net.holdSessionReads = new Promise(resolve => { open = resolve; });
+  server.log.length = 0;
+  await page.reload();
+  await expect(page.locator('#main-app')).toBeVisible();
+  await expect.poll(() => server.log.some(line => line.startsWith('GET /rest/v1/sessions'))).toBe(true);
+  return async (banner = 'hidden') => {
+    server.net.holdSessionReads = null;
+    open();
+    await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/'))).toBe(true);
+    await expect(page.locator('#sync-banner')).toHaveClass(banner);
+  };
+}

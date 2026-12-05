@@ -138,7 +138,12 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
   const attempts = [];     // requests sent while offline (they fail)
   const violations = [];   // writes RLS refused
   // holdRpc: a promise RPCs wait for (the Pro check that follows each pull).
-  const net = { offline: false, fail: false, failSessionWrites: false, sessionWriteDelayMs: 0, holdRpc: null };
+  // holdSessionReads: a promise a read of `sessions` waits for once it has
+  // read the rows (a pull's query has run, its answer has not arrived).
+  const net = {
+    offline: false, fail: false, failSessionWrites: false, sessionWriteDelayMs: 0,
+    holdRpc: null, holdSessionReads: null,
+  };
   const validTokens = new Map(Object.entries(tokens));
   const revokedRefresh = new Set();
   // The token sessionFor() gives by default, for a session a test stores itself.
@@ -260,8 +265,11 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
 
     switch (request.method()) {
       case 'GET':
-      case 'HEAD':
-        return reply(table.filter(row => visible(row) && matches(row, params)));
+      case 'HEAD': {
+        const rowsOut = table.filter(row => visible(row) && matches(row, params)).map(row => ({ ...row }));
+        if (name === 'sessions' && net.holdSessionReads) await net.holdSessionReads;
+        return reply(rowsOut);
+      }
       case 'POST': {
         const body = request.postDataJSON();
         const rowsIn = Array.isArray(body) ? body : [body];
