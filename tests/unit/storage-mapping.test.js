@@ -695,13 +695,16 @@ describe('a session whose task can never be linked (BUG-150/151)', () => {
     const kept = { id: TASK_UUID, name: '閱讀', category: 'instant', impactType: 'task', taskNature: 'growth', value: 'A', difficulty: 0.7, resistance: 1 };
     storage.saveTasks([{ id: 'tour-task', isTutorial: true }, kept], OWNER);
     await settle();
+    expect(captured.upserts.tasks).toHaveLength(1);
 
-    const deleted = vi.spyOn(db, 'deleteTasks');
     storage.saveTasks([kept], OWNER);
     await settle();
 
-    expect(deleted).toHaveBeenCalledWith([], OWNER);
-    deleted.mockRestore();
+    // Nothing was removed from the stored list either: nothing is sent at all
+    // (BUG-206), and nothing waits.
+    expect(captured.deletes.tasks ?? []).toEqual([]);
+    expect(captured.upserts.tasks).toHaveLength(1);
+    expect(localStorage.getItem(`yoyo_taskSyncPending:${OWNER}`)).toBeNull();
   });
 
   const READING = { id: TASK_UUID, name: '閱讀', category: 'instant', impactType: 'task', taskNature: 'growth', value: 'A', difficulty: 0.7, resistance: 1 };

@@ -219,27 +219,51 @@ function syncableTask(task) {
 }
 
 /**
- * Records the task list as not-yet-confirmed-remote and returns the stored
- * snapshot (re-read so `clearPendingSnapshot` compares like for like).
- * Returns null when there is no owner or the write did not land.
+ * BUG-206: the tasks a save adds or changes: those the cache did not have, or
+ * whose row (what `upsertTasks` writes) differs from the cached one. The rest
+ * are only as this device last pulled them; another device may have changed
+ * or deleted them since, so sending them too (the whole list, as before) put
+ * those edits back and brought those tasks back.
+ */
+function changedTasks(list, prev) {
+  const rowOf = task => JSON.stringify(toRow(TASK_FIELDS, task));
+  const before = new Map((Array.isArray(prev) ? prev : [])
+    .filter(task => task?.id)
+    .map(task => [task.id, rowOf(task)]));
+  return list.filter(task => task?.id && before.get(task.id) !== rowOf(task));
+}
+
+/**
+ * Records what this device has not yet had confirmed by the server and
+ * returns the stored snapshot (re-read so `clearPendingSnapshot` compares like
+ * for like). Returns null when there is no owner or the write did not land.
+ *
+ * `value` holds the tasks added or changed here (BUG-206), in their latest
+ * version: those of this save and of earlier saves still unconfirmed. A
+ * snapshot written before 1.42.31 holds the whole list; it is carried the same
+ * way, so that backlog is sent once more as it was.
  *
  * `deletedIds` are tombstones: a task list alone cannot express "delete this
  * remotely", so an offline delete would be undone by the next canonical pull
  * (and `saveTasks([])` — delete everything — would resurrect the whole list).
  * Tombstones accumulate across saves until the remote delete is confirmed.
  */
-function saveOwnerPendingTasks(ownerId, tasks, removedIds = []) {
+function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = []) {
   const key = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
   if (!key) return null;
   const list = Array.isArray(tasks) ? tasks : [];
   const liveIds = new Set(list.map(task => task?.id).filter(Boolean));
   const { snapshot: previous } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
-  const carried = previous?.ownerId === ownerId && Array.isArray(previous.deletedIds)
-    ? previous.deletedIds
-    : [];
+  const own = previous?.ownerId === ownerId;
+  const carried = own && Array.isArray(previous.deletedIds) ? previous.deletedIds : [];
+  const waitingIds = new Set([
+    ...(own && Array.isArray(previous.value) ? previous.value : []),
+    ...changed,
+  ].map(task => task?.id).filter(Boolean));
   const snapshot = {
     ownerId,
-    value: list.map(syncableTask),
+    // A task deleted here since is no longer sent: its tombstone is.
+    value: list.filter(task => waitingIds.has(task?.id)).map(syncableTask),
     // A task present locally again is no longer a tombstone.
     deletedIds: [...new Set([...carried, ...(removedIds ?? [])])]
       .filter(id => id && !liveIds.has(id)),
@@ -1223,12 +1247,25 @@ export const storage = {
     // silently undone. The snapshot carries both halves and is only cleared
     // once the upsert AND the delete come back confirmed.
     const pendingKey = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
-    const removedIds = prev.filter(p => !t.find(n => n.id === p.id)).map(p => p.id);
-    const pendingSnapshot = saveOwnerPendingTasks(ownerId, t, removedIds);
-    // Retries the whole tombstone backlog, not just this save's removals.
+    const list = Array.isArray(t) ? t : [];
+    const before = Array.isArray(prev) ? prev : [];
+    // BUG-206: only what this save adds, changes or removes; never the tasks
+    // it left as they were.
+    const changed = changedTasks(list, before);
+    const removedIds = before.filter(p => !list.find(n => n.id === p.id)).map(p => p.id);
+    // Nothing added, changed or removed (a drag only orders this device's
+    // list), and nothing from an earlier save still waiting: nothing to send.
+    if (!changed.length && !removedIds.length
+      && loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId).snapshot?.ownerId !== ownerId) {
+      return true;
+    }
+    const pendingSnapshot = saveOwnerPendingTasks(ownerId, list, changed, removedIds);
+    // Retries the whole backlog (earlier saves' changes and tombstones), not
+    // just this save's.
+    const upserts = pendingSnapshot?.value ?? changed;
     const deletedIds = pendingSnapshot?.deletedIds ?? removedIds;
     Promise.all([
-      db.upsertTasks(t, ownerId),
+      db.upsertTasks(upserts, ownerId),
       db.deleteTasks(deletedIds, ownerId),
     ])
       .then(([upserted, deleted]) => {
