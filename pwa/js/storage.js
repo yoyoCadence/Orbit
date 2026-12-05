@@ -179,10 +179,20 @@ function sessionIdsOf(list) {
   return new Set((Array.isArray(list) ? list : []).filter(session => session?.id).map(session => session.id));
 }
 
-/** BUG-211: the owner's session ids on this device: its cache (null when it is not theirs) and pending list. */
+/** The ids of the sessions the cache marks as waiting. */
+function markedIdsOf(list) {
+  return sessionIdsOf((Array.isArray(list) ? list : []).filter(session => session?._syncPending === true));
+}
+
+/**
+ * BUG-211: the owner's session ids on this device: its cache (null when it is
+ * not theirs), those it marks as waiting (BUG-212), and the pending list.
+ */
 function sessionSnapshot(ownerId) {
+  const cache = get('user')?.id === ownerId ? get('sessions') : null;
   return {
-    cacheIds: get('user')?.id === ownerId ? sessionIdsOf(get('sessions')) : null,
+    cacheIds: cache ? sessionIdsOf(cache) : null,
+    markedIds: cache ? markedIdsOf(cache) : new Set(),
     pendingIds: sessionIdsOf(loadOwnerPendingSessions(ownerId)),
   };
 }
@@ -197,7 +207,8 @@ const _sessionInserts = new Map();
 /**
  * BUG-211 (#339 review): once the server has answered, and before the pull
  * checks the account again, adds to the pending list the sessions it will send
- * that are not in it (those the v1.21 cutover marks), as the pull did before
+ * that are not in it (those the v1.21 cutover marks, and those only the cache
+ * marks: BUG-212), as the pull did before
  * BUG-211: a pull stopped before it writes (the account changed or was signed
  * out) leaves them there. Never one the list already has or had, nor one
  * undone since: in the deletion log, or gone from the cache while it is still
@@ -232,8 +243,9 @@ function queueCacheMarkedSessions(ownerId, candidates, startedWith) {
  *   owner's then and is now, otherwise the pending list alone. (What the pull
  *   queued itself, `queuedIds`, came from the cache it started with.)
  * - uploadedIds: left the pending list (as it was at the start, or as the
- *   pull queued it), still in the cache: its insert was confirmed while the
- *   pull ran. Not sent again.
+ *   pull queued it), or no longer marked in the cache (BUG-212: marked only
+ *   there at the start, its list could not be written), and still in the
+ *   cache: its insert was confirmed while the pull ran. Not sent again.
  * - added: new in the pending list; or, when the cache was the owner's at the
  *   start and is now, new in the cache. Not in the server's answer.
  * - addedPending: the ones new in the pending list (their save is sending
@@ -253,7 +265,14 @@ function sessionsChangedDuringPull(ownerId, { startedWith, queriedWith, queuedId
     ...deleted,
     ...[...idsThen(startedWith), ...idsThen(queriedWith)].filter(id => !nowIds.has(id)),
   ]);
-  const uploadedIds = new Set([...pendingThen].filter(id => !pendingIds.has(id) && !goneIds.has(id)));
+  const markedNow = markedIdsOf(cacheList);
+  const unmarked = cacheIds
+    ? [...startedWith.markedIds].filter(id => cacheIds.has(id) && !markedNow.has(id))
+    : [];
+  const uploadedIds = new Set([
+    ...[...pendingThen].filter(id => !pendingIds.has(id)),
+    ...unmarked,
+  ].filter(id => !goneIds.has(id)));
   const notOnServer = session => !remoteIds.has(session.id) && !deleted.has(session.id);
   const startIds = new Set(idsThen(startedWith));
   const addedPending = pending.filter(session => !pendingThen.has(session.id) && notOnServer(session));
@@ -936,9 +955,15 @@ export const db = {
       loadOwnerPendingSessions(userId),
       deletedSessionIds,
     );
-    const ownerPendingIds = new Set(ownerPendingSessions.map(session => session.id));
+    // BUG-212: waiting are those in the pending list and those the cache marks
+    // (the list could not be written: storage full). The merge drops the
+    // cache's marks, the cache being its "remote" side.
+    const waitingIds = new Set([
+      ...ownerPendingSessions.map(session => session.id),
+      ...cachedSessions.filter(session => session?.id && session._syncPending === true).map(session => session.id),
+    ]);
     const localSessions = mergeSessionsById(cachedSessions, ownerPendingSessions)
-      .map(session => ownerPendingIds.has(session.id)
+      .map(session => waitingIds.has(session.id)
         ? { ...session, _syncPending: true }
         : session);
     const pendingProfileValue = pendingProfile?.ownerId === userId
@@ -1101,8 +1126,9 @@ export const db = {
     // an obsolete owner can never repopulate the shared local cache.
     await this._assertOwner(userId);
     // Read the cache only now, with nothing awaited before the write, so an
-    // edit made while the pull ran keeps its device-only fields.
-    const cachedTasks = localUser?.id === userId ? get('tasks') : null;
+    // edit made while the pull ran keeps its device-only fields; and whose it
+    // is now (another tab may have signed in meanwhile: #341 review).
+    const cachedTasks = get('user')?.id === userId ? get('tasks') : null;
     const cachedTaskById = new Map((Array.isArray(cachedTasks) ? cachedTasks : [])
       .filter(t => t?.id).map(t => [t.id, t]));
     const canonicalTasks = inDeviceOrder(
