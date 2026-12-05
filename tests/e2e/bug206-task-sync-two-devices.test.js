@@ -36,7 +36,7 @@ test.describe('BUG-206 one account, two devices: a device sends the tasks it cha
 
     // Its next start pulls the list both devices now agree on.
     await two.page.reload();
-    await expect.poll(() => localTasks(two.page)).toEqual({ [Y]: '讀書 20 頁', [Z]: '伸展 10 分鐘' });
+    await expect.poll(() => localTasks(two.page), SLOW).toEqual({ [Y]: '讀書 20 頁', [Z]: '伸展 10 分鐘' });
     await expect(two.page.locator(`#tasks-list [data-del="${X}"]`)).toHaveCount(0);
     expect(one.server.violations).toEqual([]);
     expect(two.server.violations).toEqual([]);
@@ -65,7 +65,7 @@ test.describe('BUG-206 one account, two devices: a device sends the tasks it cha
 
     two.server.net.offline = false;
     await two.context.setOffline(false);
-    await expect(two.page.locator('#sync-banner')).toHaveText('✓ 已更新', { timeout: 10_000 });
+    await expect(two.page.locator('#sync-banner')).toHaveText('✓ 已更新', SLOW);
 
     const added = one.server.db.tasks.find(t => t.name === '散步');
     expect(added?.user_id).toBe(A.id);

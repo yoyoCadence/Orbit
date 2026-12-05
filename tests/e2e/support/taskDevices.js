@@ -192,3 +192,22 @@ export async function restartHeld({ page, server }) {
     await expect(page.locator('#sync-banner')).toHaveClass(banner, SLOW);
   };
 }
+
+/**
+ * Starts a device again and holds the Pro check that follows its pull: the
+ * pull has written the cache, the app has not read it yet. `release()` lets
+ * the check finish and waits for the sync banner to hide.
+ */
+export async function restartHoldingProCheck({ page, server }) {
+  let open;
+  server.net.holdRpc = new Promise(resolve => { open = resolve; });
+  server.log.length = 0;
+  await page.reload();
+  await expect(page.locator('#main-app')).toBeVisible(SLOW);
+  await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/')), SLOW).toBe(true);
+  return async () => {
+    server.net.holdRpc = null;
+    open();
+    await expect(page.locator('#sync-banner')).toHaveClass('hidden', SLOW);
+  };
+}
