@@ -21,6 +21,10 @@
 //     token stays valid until it expires (PostgREST checks only the JWT).
 //   - Each sign-in and refresh returns a new access token, as GoTrue's JWTs
 //     are (the app tells a stored session from a newer one by it, BUG-155).
+//     Each fakeSupabase() call (one per page) keeps its own: a token one page's
+//     fake issued is unknown to another page's (401), and two pages' fakes may
+//     issue the same one. A test opening a second page uses sessionFor()'s
+//     default token there, or a token it passes in `tokens`.
 // What it does not: types, NOT NULL, CHECK, foreign keys, other tables,
 // refresh-token rotation.
 
