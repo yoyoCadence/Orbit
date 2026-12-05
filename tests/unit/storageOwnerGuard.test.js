@@ -43,6 +43,9 @@ const session = id => ({ id, taskId: 't1', taskName: 'Deep Work', date: '2026-11
 
 beforeEach(() => {
   localStorage.clear();
+  // The page has read no sessions yet (BUG-210: a save compares with what it
+  // last read or saved).
+  storage.getSessions({ forPage: true });
   calls.length = 0;
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   // Another tab signed in as B: B's user and sessions are stored.
@@ -101,7 +104,10 @@ describe('the stored account\'s own window', () => {
   });
 
   it('a guest with no stored account saves locally', () => {
+    // Signed out: clearAll() removed the account's user and its sessions. (A
+    // save keeps sessions this page never had: BUG-210.)
     localStorage.removeItem('yoyo_user');
+    localStorage.removeItem('yoyo_sessions');
     expect(storage.saveSessions([session('g-1')], null)).toBe(true);
     expect(read('sessions').map(s => s.id)).toEqual(['g-1']);
   });

@@ -1082,7 +1082,8 @@ export function refreshCanonicalStateAndReconcilePersonalSpaceV2({
 
   centralState.user = storageApi.getUser();
   centralState.tasks = storageApi.getTasks();
-  centralState.sessions = storageApi.getSessions();
+  // BUG-210: the list a later save compares with (storage.js).
+  centralState.sessions = storageApi.getSessions({ forPage: true });
   centralState.energy = storageApi.getEnergy();
   centralState.dailyPlan = storageApi.getDailyPlan();
 

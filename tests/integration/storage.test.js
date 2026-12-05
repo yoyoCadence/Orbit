@@ -97,9 +97,10 @@ function lsSet(key, val) {
 
 beforeEach(() => {
   localStorage.clear();
-  // The page has read nothing of anyone's yet (BUG-209: a save compares with
-  // what it last read or saved).
+  // The page has read nothing of anyone's yet (BUG-209, BUG-210: a save
+  // compares with what it last read or saved).
   storage.getTasks();
+  storage.getSessions({ forPage: true });
   vi.clearAllMocks();
   mockGetSession.mockResolvedValue({ data: { session: null } });
   mockFrom.mockImplementation(() => makeChain());
@@ -849,6 +850,203 @@ describe('storage.saveSessions()', () => {
 
     expect(lsGet('sessions')[0]._syncPending).toBe(true);
     console.error.mockRestore();
+  });
+});
+
+describe('a session list older than the cache (BUG-210)', () => {
+  // The page keeps in memory the sessions it read; a pull or another tab may
+  // have written the cache since. A save compared memory with the cache: what
+  // was undone elsewhere looked added here (and was inserted again), and what
+  // was added elsewhere was dropped, from the cache and from the pending list.
+  const ids = list => (list ?? []).map(session => session.id).sort();
+  let chain;
+  const inserted = () => chain.insert.mock.calls.map(([row]) => row.id).sort();
+  /** The page fills its memory from the cache, as the app does (controller.js). */
+  const readIntoPage = () => storage.getSessions({ forPage: true });
+
+  beforeEach(() => {
+    lsSet('user', { id: 'user-abc' });
+    mockGetSession.mockResolvedValue({ data: { session: FAKE_SESSION } });
+    chain = makeChain();
+    mockFrom.mockImplementation(() => chain);
+  });
+
+  it('a session gone from the cache since this page read it (undone, or gone from the server) is not inserted again, nor written back', async () => {
+    lsSet('sessions', [makeSession({ id: 's1' })]);
+    const memory = readIntoPage();
+    lsSet('sessions', []);                                   // a pull: the server no longer has it
+
+    storage.saveSessions([...memory, makeSession({ id: 's2' })], 'user-abc');
+    await flushPromises();
+
+    expect(inserted()).toEqual(['s2']);
+    expect(ids(lsGet('sessions'))).toEqual(['s2']);
+    expect(lsGet('sessionSyncPending:user-abc')).toBeNull();
+  });
+
+  it('a session another tab added and has not uploaded yet stays, in the cache and in the pending list', async () => {
+    const memory = readIntoPage();                           // nothing yet
+    const theirs = { ...makeSession({ id: 'sB' }), _syncPending: true };
+    lsSet('sessions', [theirs]);
+    lsSet('sessionSyncPending:user-abc', { ownerId: 'user-abc', value: [theirs] });
+
+    storage.saveSessions([...memory, makeSession({ id: 'sA' })], 'user-abc');
+    expect(ids(lsGet('sessions'))).toEqual(['sA', 'sB']);
+    expect(ids(lsGet('sessionSyncPending:user-abc').value)).toEqual(['sA', 'sB']);
+    await flushPromises();
+
+    expect(inserted()).toEqual(['sA']);                      // theirs is sent by its own tab, or the next pull
+    expect(ids(lsGet('sessionSyncPending:user-abc').value)).toEqual(['sB']);
+    expect(lsGet('sessions').find(session => session.id === 'sB')._syncPending).toBe(true);
+
+    // This page saves again: what it remembers is what it holds, not the cache
+    // it wrote, so theirs is still not this page's to remove (#337 review).
+    storage.saveSessions([...memory, makeSession({ id: 'sA' }), makeSession({ id: 'sC' })], 'user-abc');
+    await flushPromises();
+    expect(ids(lsGet('sessions'))).toEqual(['sA', 'sB', 'sC']);
+    expect(ids(lsGet('sessionSyncPending:user-abc').value)).toEqual(['sB']);
+  });
+
+  it('a session waiting only in the pending list (its tab could not write the cache) stays waiting', async () => {
+    const memory = readIntoPage();
+    const theirs = { ...makeSession({ id: 'sB' }), _syncPending: true };
+    lsSet('sessionSyncPending:user-abc', { ownerId: 'user-abc', value: [theirs] });
+
+    storage.saveSessions([...memory, makeSession({ id: 'sA' })], 'user-abc');
+    await flushPromises();
+
+    expect(inserted()).toEqual(['sA']);
+    expect(ids(lsGet('sessionSyncPending:user-abc').value)).toEqual(['sB']);
+  });
+
+  it('a session this page undid goes, from the cache and the pending list; another tab\'s stays', async () => {
+    const mine = { ...makeSession({ id: 's1' }), _syncPending: true };
+    lsSet('sessions', [mine, makeSession({ id: 's2' })]);
+    lsSet('sessionSyncPending:user-abc', { ownerId: 'user-abc', value: [mine] });
+    const memory = readIntoPage();
+    lsSet('sessions', [...lsGet('sessions'), makeSession({ id: 's3' })]);   // another tab's
+
+    storage.saveSessions(memory.filter(session => session.id !== 's1'), 'user-abc');
+    await flushPromises();
+
+    expect(ids(lsGet('sessions'))).toEqual(['s2', 's3']);
+    expect(lsGet('sessionSyncPending:user-abc')).toBeNull();
+    expect(chain.insert).not.toHaveBeenCalled();
+  });
+
+  it('a session this page had keeps the cache\'s sync state: one confirmed since is not queued again', async () => {
+    const pending = { ...makeSession({ id: 's1' }), _syncPending: true };
+    lsSet('sessions', [pending]);
+    lsSet('sessionSyncPending:user-abc', { ownerId: 'user-abc', value: [pending] });
+    const memory = readIntoPage();                           // s1, waiting
+    // Its upload went through meanwhile (another tab, or the pull's backfill).
+    lsSet('sessions', [makeSession({ id: 's1' })]);
+    localStorage.removeItem(`${PREFIX}sessionSyncPending:user-abc`);
+
+    storage.saveSessions([...memory, makeSession({ id: 's2' })], 'user-abc');
+    await flushPromises();
+
+    expect(inserted()).toEqual(['s2']);
+    expect(lsGet('sessions').find(session => session.id === 's1')._syncPending).toBeUndefined();
+    expect(lsGet('sessionSyncPending:user-abc')).toBeNull();
+  });
+
+  it('a read for anything but memory (export, the proof sync) does not change what a save compares with', async () => {
+    lsSet('sessions', [makeSession({ id: 's1' })]);
+    const memory = readIntoPage();
+    lsSet('sessions', []);
+    expect(storage.getSessions()).toEqual([]);              // e.g. an export, meanwhile
+
+    storage.saveSessions([...memory, makeSession({ id: 's2' })], 'user-abc');
+    await flushPromises();
+
+    expect(inserted()).toEqual(['s2']);
+    expect(ids(lsGet('sessions'))).toEqual(['s2']);
+  });
+
+  it('a page that has read nothing of this account compares with the cache, as before', async () => {
+    lsSet('sessions', [makeSession({ id: 's1' }), makeSession({ id: 's2' })]);
+
+    storage.saveSessions([makeSession({ id: 's2' }), makeSession({ id: 's3' })], 'user-abc');
+    await flushPromises();
+
+    expect(inserted()).toEqual(['s3']);
+    expect(ids(lsGet('sessions'))).toEqual(['s2', 's3']);   // s1 removed here
+  });
+
+  it('what this page saved is what the next save compares with', async () => {
+    readIntoPage();
+    storage.saveSessions([makeSession({ id: 's1' })], 'user-abc');
+    await flushPromises();
+    lsSet('sessions', []);                                   // undone in another tab
+
+    storage.saveSessions([makeSession({ id: 's1' }), makeSession({ id: 's2' })], 'user-abc');
+    await flushPromises();
+
+    expect(inserted()).toEqual(['s1', 's2']);                // s1 once, when it was added
+    expect(ids(lsGet('sessions'))).toEqual(['s2']);
+  });
+
+  it('when the cache cannot be written, the page keeps comparing with what it had: the session is still new to the next save', async () => {
+    const memory = readIntoPage();
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}sessions`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    chain.insert = vi.fn(() => Promise.resolve({ data: null, error: new Error('offline') }));
+    storage.saveSessions([...memory, makeSession({ id: 's1' })], 'user-abc');
+    await flushPromises();
+    spy.mockRestore();
+    console.error.mockRestore();
+    expect(lsGet('sessions')).toBeNull();
+
+    chain.insert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+    storage.saveSessions([...memory, makeSession({ id: 's1' }), makeSession({ id: 's2' })], 'user-abc');
+    await flushPromises();
+
+    expect(inserted()).toEqual(['s1', 's2']);
+    expect(ids(lsGet('sessions'))).toEqual(['s1', 's2']);
+  });
+
+  it('a session added while the cache could not be written, then undone here, leaves the pending list', async () => {
+    // Its cache write fails, the pending list's does not, and its upload fails:
+    // it waits in the pending list only, and this page never remembered it.
+    const memory = readIntoPage();
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}sessions`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    chain.insert = vi.fn(() => Promise.resolve({ data: null, error: new Error('offline') }));
+    storage.saveSessions([...memory, makeSession({ id: 's1' })], 'user-abc');
+    await flushPromises();
+    expect(ids(lsGet('sessionSyncPending:user-abc').value)).toEqual(['s1']);
+
+    // Undone here, as sessionFlow.js does: the deletion log first, then the save.
+    recordSessionDeletion('user-abc', 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    storage.saveSessions([...memory], 'user-abc');
+    await flushPromises();
+    spy.mockRestore();
+    console.error.mockRestore();
+
+    expect(lsGet('sessionSyncPending:user-abc')).toBeNull();
+  });
+
+  it('a guest: the same merge, with nothing sent', async () => {
+    // A guest has a local id (app.js setup) and no signed-in session.
+    lsSet('user', { id: 'guest-local' });
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    const memory = readIntoPage();
+    lsSet('sessions', [makeSession({ id: 'g1' })]);          // another guest tab
+
+    storage.saveSessions([...memory, makeSession({ id: 'g2' })], 'guest-local');
+    await flushPromises();
+
+    expect(ids(lsGet('sessions'))).toEqual(['g1', 'g2']);
+    expect(chain.insert).not.toHaveBeenCalled();
   });
 });
 

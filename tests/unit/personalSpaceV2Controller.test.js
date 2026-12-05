@@ -204,6 +204,8 @@ describe('Personal Space V2 integration controller', () => {
     });
 
     expect(centralState).toEqual(snapshots);
+    // BUG-210: the sessions read into memory are what a later save compares with.
+    expect(storageApi.getSessions).toHaveBeenCalledWith({ forPage: true });
     expect(reconcile).toHaveBeenCalledWith({
       user: snapshots.user,
       sessions: snapshots.sessions,
