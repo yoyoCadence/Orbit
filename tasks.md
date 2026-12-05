@@ -142,7 +142,7 @@
 
 ## Next
 
-> 2026-12-04 擁有者（`gallant-wozniak` 工作階段，在 agent 列出 BUG-155（auth 流程）與 BUG-128（schema）待核准之後）：「請持續完成任務 開PR並merge 持續循環 不用停下來問我」→ agent 視為兩項都依建議做的核准，照常以 CI、Codex、獨立 review 把關，並在 PR 說明風險。production 的寫入（套用 migration）agent 做不到，仍由擁有者執行（見 BUG-128A）。範圍照舊：`gallant-wozniak` 做同步（BUG-128），BUG-155 是 `zen-edison` 處理過的 BUG-200 的延續，留給它；它沒有接手時再做。
+> 2026-12-04 擁有者（`gallant-wozniak` 工作階段，在 agent 列出 BUG-155（auth 流程）與 BUG-128（schema）待核准之後）：「請持續完成任務 開PR並merge 持續循環 不用停下來問我」→ agent 視為兩項都依建議做的核准，照常以 CI、Codex、獨立 review 把關，並在 PR 說明風險。production 的寫入（套用 migration）agent 做不到，仍由擁有者執行（見 BUG-128A）。範圍照舊：`gallant-wozniak` 做同步（BUG-128），BUG-155 是 `zen-edison` 處理過的 BUG-200 的延續，留給它；它沒有接手時再做（12-05 由 `gallant-wozniak` 做完，見 Done）。
 
 > 2026-12-03 擁有者：「好 繼續」「可以修 BUG-120」「BUG-200」→ 核准 BUG-120（auth UI）與 BUG-200（auth 流程）的建議，由 `zen-edison` 工作階段處理（擁有者在這個工作階段核准）。
 
@@ -155,11 +155,6 @@
 - [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
   - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
   - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
-
-- [ ] **BUG-155** 存著訪客的資料、又存著某個帳號的 session 時，下次開啟的結果依 token 的新舊而不同（#328 獨立 review 的 P3，2026-12-03，main 上原本就有；需核准：auth 流程）
-  - BUG-200 修正後：啟動時 token 已過期（SDK 先送出 `TOKEN_REFRESHED`）→ 結束那個 session，保留訪客；token 還有效（約一小時內再開）→ 啟動時的 `SIGNED_IN` 照舊載入那個帳號、取代訪客的資料。
-  - 離線開啟也會留下這個 session：token 過期時 `getSession()` 約 25 秒後放棄、回傳沒有 session，訪客照常使用，session 仍存著；連上線後 SDK 的自動更新約 60～90 秒後換新 token（失敗後 60 秒的冷卻，加上最多一次 30 秒的檢查；只在頁面顯示時更新；`TOKEN_REFRESHED`，review 以真的 supabase-js 確認），執行期間持續更新，下次開啟就成了 token 有效的情況。
-  - 建議（待評估）：訪客畫面顯示時收到存著的帳號 session 的 `TOKEN_REFRESHED`，比照 BUG-200 在這台裝置結束它；啟動時存著、token 還有效的 session（`SIGNED_IN` 在 `getSession()` 之前）落在訪客的資料上時，也先結束，或讓使用者選擇要用訪客還是登入那個帳號。屬 auth 流程，核准後再做。
 
 - [ ] **HW-112D** 佐證照片：擁有者驗收與後續評估（HW-112C1／C2a／C2b 已完成，見 Done）
   - 留下的 P3（#257 審查，不急）：(1) ~~永遠上傳不了的照片會讓「檢查同步」一直說還有照片沒上傳~~ 已於 #261 完成（v1.41.26，擁有者 2026-11-19 同意，見 Done 的 HW-112D (a)）；(2) ~~`storage.saveSessions()` 不檢查擁有者~~ 已於 #262 完成（v1.41.27，見 Done 的 HW-112D (b)）。
@@ -300,6 +295,18 @@
 ---
 
 ## Done
+
+- [x] **BUG-155** 存著訪客的資料、又存著某個帳號的 session 時，下次開啟的結果依 token 的新舊而不同（#328 獨立 review 的 P3，2026-12-03，main 上原本就有；auth 流程，擁有者 2026-12-04 以「持續完成任務 不用停下來問我」核准，見 Next 開頭；`zen-edison` 到 12-05 沒有接手，由 `gallant-wozniak` 做）
+  - BUG-200 之後：token 已過期時結束那個 session、保留訪客；token 還有效（約一小時內再開）時，啟動時的 `SIGNED_IN` 照舊載入那個帳號、取代訪客的資料（沒有雲端副本，等於遺失）。離線開啟時 session 也會留下，之後由 SDK 自動更新成有效的 token。
+  - 這個狀態怎麼來的：設定頁的「登出」會清掉訪客的資料，所以正常不會同時存在；只在帳號載入失敗回到登入畫面後直接關掉 app、1.42.21 之前的版本留下的、或離線開啟時留下。
+  - 完成（v1.42.30，照建議中保守的一種）：
+    - 啟動時：開機時存著的那個 session（新模組 `storedSessionOwner.js` 在開機時讀出它屬於哪個帳號；INFRA-105：新的 export 放在新模組，加入 SHELL）在 `getSession()` 之前送出的 `SIGNED_IN`，若落在訪客的資料上，先不載入，交給 `getSession()`：比照 BUG-200 在這台裝置結束它、訪客照常使用、完成遷移；`getSession()` 失敗時也結束。
+    - 不受影響：別的帳號的 `SIGNED_IN`（例如另一個分頁剛登入，不是開機時存著的）、快取是同步過的帳號（照舊換成存著的帳號）、`getSession()` 之後才到的 `SIGNED_IN`（連結帶回、或在登入畫面登入），都照舊載入。
+    - 執行中：訪客使用中（主畫面顯示、沒有帳號顯示或載入中）收到存著的 session 的 `TOKEN_REFRESHED`，在這台裝置結束它。在登入畫面時不結束（BUG-141 在那裡回到 app 時重新載入要用它）。
+  - 測試：
+    - 單元（`appShell`，9 個新的）：token 有效時保留訪客、只結束一次、不清資料、不顯示橫幅、完成遷移；`getSession()` 失敗也結束；別的帳號、同步過的帳號（含 `getSession()` 失敗）、啟動後才到的 `SIGNED_IN` 照舊載入；訪客使用中的更新結束；登入畫面上、帳號載入中、顯示中的帳號自己的更新不結束。BUG-200 的兩個測試改名為「不是開機時存著的 session」（行為不變）。mutation：12 個全部被擋下。
+    - e2e（`tests/e2e/bug155-stored-session-guest.test.js`，真的 supabase-js）：訪客的資料加上存著的帳號 session，token 有效與已過期兩種，都保留訪客、session 從這台裝置移除、沒有任何對那個帳號的讀寫。token 有效的那個在 main 上失敗（確認了真的 client 在 `getSession()` 之前送出 `SIGNED_IN`）。
+  - 已知的極端情況：開機的那幾毫秒內，另一個分頁剛好登入「開機時存著的同一個帳號」，會被當成舊的 session 結束（需要同一個帳號、同一瞬間）。
 
 - [x] **BUG-128** 把任務改成 S 級的日期跨裝置保留（BUG-127 留下的部分；schema，擁有者 2026-12-04 以「持續完成任務 不用停下來問我」核准，見 Next 開頭）
   - BUG-127 以這台裝置的 `sSince` 記錄任務改成 S 級的那一天（S 級每天最多新增 2 個，改成 S 也算），但 `tasks` 沒有這個欄位：另一台裝置看不到，同一天在另一台裝置可以再改兩個。

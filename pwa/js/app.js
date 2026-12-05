@@ -39,6 +39,7 @@ import {
   readStatusBarNoticeState, writeStatusBarNoticeState,
 } from './statusBarNotice.js';
 import { hasStoredSession } from './sessionPresence.js';
+import { storedSessionOwnerId } from './storedSessionOwner.js';
 import { flushProofSync } from './platform/proofSync.js';
 import { forgetCloudProofMisses, keepCloudProofsOf } from './platform/proofCloud.js';
 import { photosNotSurelyUploaded, signOutProofCleanup } from './platform/proofLocal.js';
@@ -1029,10 +1030,35 @@ async function init() {
   // session that comes back through a link (Google, a confirmation or reset
   // link) is announced only after it (SIGNED_IN / PASSWORD_RECOVERY).
   let refreshedAtStart = null;
+  // BUG-155: the session stored here before this launch, and its SIGNED_IN
+  // when its token was still valid. supabase-js announces it as it starts
+  // (before getSession() resolves). Over a guest's data (no copy in the cloud)
+  // it is held for getSession() below, which ends it on this device as it does
+  // a refreshed one (BUG-200): one stored session, one outcome, whatever the
+  // token's age. A sign-in made meanwhile (another tab's) is not that session.
+  const sessionOwnerAtBoot = storedSessionOwnerId();
+  let storedAtStart = null;
+  let startSettled = false;
+  const overGuestData = session => {
+    const storedId = storage.getUser()?.id ?? null;
+    return Boolean(storedId) && storedId !== session.user.id && !_isSyncedAccount(storedId);
+  };
 
   // Listen for future auth changes (sign-ins, sign-outs)
   onAuthStateChange(async (event, session) => {
-    if (event === 'TOKEN_REFRESHED' && session) refreshedAtStart = session.user.id;
+    if (event === 'TOKEN_REFRESHED' && session) {
+      refreshedAtStart = session.user.id;
+      // BUG-155: a session left stored here (an offline start keeps it, and the
+      // client refreshes it later) refreshed while a guest uses the app: ended
+      // on this device, or the next launch would load it over the guest's data.
+      // Not on the login screen (BUG-141's retry there uses it), and not while
+      // an account is shown or loading.
+      if (startSettled && !_currentSession && overGuestData(session)
+        && !document.getElementById('main-app')?.classList.contains('hidden')) {
+        _endAccountSessionForGuest();
+        return;
+      }
+    }
     if (event === 'PASSWORD_RECOVERY') {
       window._showResetPasswordModal();
     } else if (
@@ -1040,6 +1066,10 @@ async function init() {
       && session
       && _currentSession?.user?.id !== session.user.id
     ) {
+      if (!startSettled && session.user.id === sessionOwnerAtBoot && overGuestData(session)) {
+        storedAtStart = session.user.id;
+        return;
+      }
       await loadAndStart(session);
     } else if (event === 'SIGNED_OUT') {
       // BUG-141: the guest path ended the session itself; the guest keeps
@@ -1080,6 +1110,7 @@ async function init() {
 
     // Sync from Supabase in background (no spinner)
     getSession().then(session => {
+      startSettled = true;
       if (session) {
         if (_currentSession?.user?.id === session.user.id) return;
         // BUG-200: a session for someone other than the user shown here. One
@@ -1095,7 +1126,8 @@ async function init() {
           // A sign-in or sign-out since boot (still loading, or failed back to
           // the login screen) has the last word: no second load, nothing ended.
           if (!authOperationGuard.isCurrent(cachedResolution)) return;
-          if (storedId && !_isSyncedAccount(storedId) && refreshedAtStart === session.user.id) {
+          if (storedId && !_isSyncedAccount(storedId)
+            && (refreshedAtStart === session.user.id || storedAtStart === session.user.id)) {
             _endAccountSessionForGuest();
             loadStateFromStorage({ finalizeMigration: true });
             return;
@@ -1136,7 +1168,13 @@ async function init() {
         }
       }
     }).catch(() => {
+      startSettled = true;
       if (authOperationGuard.isCurrent(cachedResolution) && !_currentSession) {
+        // BUG-155: the stored session held at start still ends.
+        const storedId = storage.getUser()?.id ?? null;
+        if (storedAtStart && storedId && storedId !== storedAtStart && !_isSyncedAccount(storedId)) {
+          _endAccountSessionForGuest();
+        }
         loadStateFromStorage({ finalizeMigration: true });
       }
     });
@@ -1145,6 +1183,7 @@ async function init() {
 
   // No cache: wait for Supabase session (first launch or after sign-out)
   const session = await getSession();
+  startSettled = true;
   if (session) {
     if (_currentSession?.user?.id !== session.user.id) await loadAndStart(session);
   } else {
