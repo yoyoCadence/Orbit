@@ -1,15 +1,18 @@
 // BUG-155: a guest's data and an account's session stored on one device. The
-// next launch keeps the guest and ends that session on this device, valid or
-// expired (BUG-200 did so only for an expired one; a valid one loaded the
-// account over the guest's data, which has no copy in the cloud).
+// next launch keeps the guest and ends that session on this device, whatever
+// the token's age (BUG-200 did so only for an expired one; a valid one loaded
+// the account over the guest's data, which has no copy in the cloud).
 //
-// The one exception is the sign-in a tab is trying again: when an account's
-// load fails, the login screen says to reload, and a reload of that tab loads
-// the account (#333 review). Closing the app instead is the case above.
+// The one exception is the sign-in a tab is making or trying again: when an
+// account's load fails, the login screen says to reload, and a reload of that
+// tab loads the account (#333 review). Closing the app instead is the case
+// above.
 //
 // The real vendored supabase-js: with a valid token it announces SIGNED_IN as
-// it starts, with an expired one it refreshes first (TOKEN_REFRESHED); a
-// session from a link is announced after getSession(). The unit tests
+// it starts, with an expired one it refreshes first (TOKEN_REFRESHED), with
+// one in its last 90 s whose refresh fails it says nothing (getSession()
+// returns it as stored); a session from a link is announced after
+// getSession(). The unit tests
 // (appShell) assume that order; this runs it.
 
 import { test, expect } from '@playwright/test';
@@ -96,6 +99,26 @@ test.describe('BUG-155 a guest\'s data and a stored account session', () => {
 
   test('token expired (refreshed as it starts, BUG-200): the same outcome', async ({ page }) => {
     const server = await openGuestWithStoredSession(page, { expired: true });
+    await expectGuestKept(page, server);
+    expect(server.log.some(line => line.startsWith('POST /auth/v1/token?grant_type=refresh_token'))).toBe(true);
+  });
+
+  test('token in its last 90 s whose refresh fails (no event at start; getSession() returns it): the same outcome', async ({ page }) => {
+    // The refresh token is no longer known to the server; the access token
+    // still is. supabase-js tries the refresh, keeps the still-valid session
+    // and says nothing about it; getSession() hands it back unchanged.
+    const server = await fakeSupabase(page, {
+      rows: {
+        profiles: [profileRow(A.id, 'Alice')],
+        tasks: [taskRow(A.id, A_TASK, 'A 的任務')],
+        energy: [energyRow(A.id, TODAY)],
+      },
+      tokens: { [`access-${A.id}`]: A.id },
+    });
+    const stored = sessionFor(A);
+    stored.expires_at = Math.floor(Date.now() / 1000) + 60;
+    await seedGuest(page, stored);
+    await page.goto('/');
     await expectGuestKept(page, server);
     expect(server.log.some(line => line.startsWith('POST /auth/v1/token?grant_type=refresh_token'))).toBe(true);
   });

@@ -172,8 +172,10 @@ vi.mock('../../pwa/js/router.js', () => ({
 const presence = vi.hoisted(() => ({ stored: false }));
 vi.mock('../../pwa/js/sessionPresence.js', () => ({ hasStoredSession: () => presence.stored }));
 // BUG-155: whose session was stored here when app.js started (read at boot).
-const bootSession = vi.hoisted(() => ({ ownerId: null }));
-vi.mock('../../pwa/js/storedSessionOwner.js', () => ({ storedSessionOwnerId: () => bootSession.ownerId }));
+const bootSession = vi.hoisted(() => ({ ownerId: null, accessToken: null }));
+vi.mock('../../pwa/js/storedSessionOwner.js', () => ({
+  storedSessionIdentity: () => ({ ownerId: bootSession.ownerId, accessToken: bootSession.accessToken }),
+}));
 const localSession = vi.hoisted(() => ({ forgetLocalSession: vi.fn() }));
 vi.mock('../../pwa/js/localSession.js', () => localSession);
 const proofLocal = vi.hoisted(() => ({ signOutProofCleanup: vi.fn(), photosNotSurelyUploaded: vi.fn(() => 0) }));
@@ -277,6 +279,7 @@ beforeEach(async () => {
   sessionFlow.badgeUpdater = null;
   presence.stored = false;
   bootSession.ownerId = null;
+  bootSession.accessToken = null;
   localSession.forgetLocalSession.mockReset();
   authFlow.showLoginScreen.mockReset();
   // As dayCycle.js does: the report is an overlay on <body> (BUG-201 looks for one).
@@ -2153,6 +2156,30 @@ describe('BUG-155：存著訪客的資料、又存著某個帳號的 session（�
     expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
   });
 
+  it('兩個事件都沒有送（token 只剩最後 90 秒、更新失敗）：getSession() 回傳開機時存著的同一個 token，照樣結束、不載入', async () => {
+    bootSession.ownerId = 'owner-a';
+    bootSession.accessToken = 'token-owner-a';
+    endingSessionSignsOut();
+    await bootCached('guest-1');
+    auth.sessionResolve(sessionFor('owner-a'));    // access_token: 'token-owner-a'
+    await flush();
+
+    expectGuestKept();
+    expect(sessionStorage.getItem('orbit_sign_in_retry')).toBeNull();
+  });
+
+  it('同一個帳號、但 token 不是開機時存著的（連結帶回、或另一個分頁剛登入）：照舊載入', async () => {
+    bootSession.ownerId = 'owner-a';
+    bootSession.accessToken = 'token-owner-a';
+    await bootCached('guest-1');
+    db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+    auth.sessionResolve({ user: { id: 'owner-a' }, access_token: 'token-from-link' });
+    await flush();
+    expect(db.loadFromRemote).toHaveBeenCalledWith('owner-a');
+    expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+    expect(cache.user.id).toBe('owner-a');
+  });
+
   describe('重新整理這個分頁，重試剛才載入失敗的登入（#333 review）', () => {
     const RETRY = 'orbit_sign_in_retry';
     const retryMark = () => sessionStorage.getItem(RETRY);
@@ -2181,6 +2208,23 @@ describe('BUG-155：存著訪客的資料、又存著某個帳號的 session（�
       await auth.callback('SIGNED_IN', sessionFor('owner-a'));          // back to the app (BUG-141)
       await flush();
       expect(cache.user.id).toBe('owner-a');
+      expect(retryMark()).toBeNull();
+    });
+
+    it('還在載入時就記下（載入中重新整理也會重試）；載入完成時清掉', async () => {
+      await bootCached('guest-1');
+      auth.sessionResolve(null);
+      await flush();
+      let finishLoad;
+      db.loadFromRemote.mockImplementationOnce(() => new Promise(resolve => { finishLoad = resolve; }));
+      const signingIn = auth.callback('SIGNED_IN', sessionFor('owner-a'));
+      await flush();
+      expect(retryMark()).toBe('owner-a');
+
+      seedCachedUser('owner-a');
+      finishLoad();
+      await signingIn;
+      await flush();
       expect(retryMark()).toBeNull();
     });
 
