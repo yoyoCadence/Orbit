@@ -43,11 +43,12 @@ npx playwright test --repeat-each=3 <file>                 # 檢查是否穩定
 | `bug128-s-since.test.js` | 任務改成 S 級的那一天跨裝置同步（`tasks.s_since`）：另一台裝置今天改的算進這台的每日上限；伺服器還沒有這個欄位（migration 020 套用前）時照樣存進雲端（BUG-128） |
 | `bug155-stored-session-guest.test.js` | 這台裝置存著訪客的資料、又存著某個帳號的 session：token 有效、已過期、或只剩最後 90 秒而更新失敗，開啟時都保留訪客、在這台裝置結束那個 session，開啟的分頁不讀寫那個帳號；連結再登入同一個帳號（新的 token）照舊載入；以連結登入、載入失敗後，照提示重新整理同一個分頁會載入那個帳號，關掉 app 再開則保留訪客（真的 supabase-js 的事件順序；BUG-155） |
 | `bug206-task-sync-two-devices.test.js` | 同一個帳號、兩台裝置（兩個 browser context、同一個假伺服器）：一台開著沒重新整理、或離線時改了或新增任務，只送出那幾個；另一台刪掉的任務不會回來，另一台改過的其他任務不會被改回去；重新開啟或連線後兩台的清單一致（BUG-206） |
+| `bug208-task-order.test.js` | 任務的拖曳排序（`.task-drag-handle`）：(a) 拖曳後重新開啟，順序不變；(b) 另一台新增的任務接在這台排好的之後（BUG-208） |
 | `bug209-stale-task-list.test.js` | 這個畫面的任務清單比快取舊時儲存：(a) 拉取剛寫完快取、Pro 檢查還沒回來（`net.holdRpc` 讓它等著）時改名；(b) 同一台裝置的另一個分頁拉取過。只送出這裡改的，另一台刪掉的不回來、改過的不被改回去、新增的不被刪掉，快取保留帶進來的（BUG-209） |
 | `bug210-stale-session-list.test.js` | 這個畫面的紀錄比快取舊時完成任務：(a) 拉取剛寫完快取、Pro 檢查還沒回來（`net.holdRpc`）時，另一台撤銷的紀錄不會被重新上傳；(b) 同一台的另一個分頁還沒上傳成功的紀錄（`net.failSessionWrites`）留在快取與待同步清單，下一次拉取送出；(c) 另一個分頁撤銷的紀錄不會被重新上傳（BUG-210） |
 | `bug211-pull-in-flight.test.js` | 拉取已查詢紀錄、回應還沒到時（`net.holdSessionReads`）：(a) 撤銷的紀錄不會被寫回；(b) 還沒上傳就撤銷的不會被送出；(c) 完成、上傳失敗的留在快取與待同步清單，下一次拉取送出；(d) 完成、上傳成功的留在這台裝置（BUG-211） |
 | `support/fakeSupabase.js` | TEST-201／202 共用的 Supabase 假伺服器：PostgREST（profiles、tasks、sessions、energy；欄位取自 `pwa/db/*.sql`；RLS 依 `002_rls_policies.sql`，只能讀寫自己的列，寫入別人的列被拒並記下；一個寫入全有或全無）與 GoTrue（密碼登入、更新，每次給新的 access token；登出撤銷 refresh token）。`missingColumns` 可以模擬還沒套用某個 migration 的伺服器；第二台裝置傳入第一個假伺服器的 `db`，兩台讀寫同一份資料；`net.holdRpc`（一個 promise）讓 RPC 等到它完成（每次拉取之後的 Pro 檢查）；`net.holdSessionReads` 讓 `sessions` 的讀取在查到資料之後等到它完成（拉取的查詢已執行、回應還沒到）。不檢查型別、NOT NULL、CHECK、外鍵，refresh token 不輪替 |
-| `support/taskDevices.js` | 同一個帳號的兩台裝置（各自的 browser context）或同一台的兩個分頁，共用一個假伺服器的資料表：開啟裝置或分頁（快取的使用者開機、等拉取與 Pro 檢查完成），在設定頁刪除、改名、新增任務，讀伺服器與快取的任務（BUG-206、BUG-209）；從首頁完成任務（跳過佐證照片的面板）、撤銷紀錄，讀伺服器、快取與待同步清單的紀錄；`restart()` 重新載入並等拉取與 Pro 檢查完成（BUG-210）；`restartHeld()` 讓拉取停在查詢紀錄之後，`release()` 放行並等它完成，讀刪除紀錄（BUG-211） |
+| `support/taskDevices.js` | 同一個帳號的兩台裝置（各自的 browser context）或同一台的兩個分頁，共用一個假伺服器的資料表：開啟裝置或分頁（快取的使用者開機、等拉取與 Pro 檢查完成），在設定頁刪除、改名、新增任務，讀伺服器與快取的任務（BUG-206、BUG-209）；從首頁完成任務（跳過佐證照片的面板）、撤銷紀錄，讀伺服器、快取與待同步清單的紀錄；`restart()` 重新載入並等拉取與 Pro 檢查完成（BUG-210）；`restartHeld()` 讓拉取停在查詢紀錄之後，`release()` 放行並等它完成，讀刪除紀錄（BUG-211）；`restartHoldingProCheck()` 讓拉取之後的 Pro 檢查停住（拉取已寫入快取、app 還沒讀），`release()` 放行並等同步橫幅隱藏（經過登入的開機成功時不顯示橫幅，所以這不代表 app 已讀取快取，測試另外檢查畫面）；開啟、重新開啟時的等待上限 20 秒（`SLOW`），用它的檔案每個測試 30 秒、`test.slow()` 後 90 秒（`DEVICE_TEST_TIMEOUT`，TEST-203：CI 上同時開幾個頁面時會慢） |
 
 `support/`：
 

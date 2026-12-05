@@ -13,12 +13,14 @@
 import { test, expect } from '@playwright/test';
 import {
   X, Y, openDevice, restart, restartHeld, completeTask, undoSession,
-  serverSessions, localSessions, pendingSessions, loggedDeletions, sessionWrites,
+  serverSessions, localSessions, pendingSessions, loggedDeletions, sessionWrites, DEVICE_TEST_TIMEOUT,
 } from './support/taskDevices.js';
 
 const shown = (page, sessionId) => page.locator(`.session-del-btn[data-session-id="${sessionId}"]`);
 
 test.describe('BUG-211 a session undone or completed while a pull runs', () => {
+  test.describe.configure({ timeout: DEVICE_TEST_TIMEOUT });   // TEST-203
+
   test('(a) undone while the pull runs: it does not come back', async ({ browser, baseURL }) => {
     test.slow();
     const one = await openDevice(browser, baseURL);
