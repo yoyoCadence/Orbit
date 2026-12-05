@@ -6,13 +6,19 @@
 
 import { supabase } from './supabase.js';
 
-/** @returns {string|null} the stored session's user id, or null (none, or unreadable) */
+/**
+ * The stored session's user id, as supabase-js 2 writes it (the session, its
+ * user included, under the client's storage key; no separate user storage is
+ * configured). Anything else, the 1.x format among it, is not a session the
+ * client will announce: it removes such a value as it starts.
+ * @returns {string|null} that id, or null (none, or unreadable)
+ */
 export function storedSessionOwnerId() {
   try {
     const raw = localStorage.getItem(supabase.auth.storageKey);
     if (!raw) return null;
-    const stored = JSON.parse(raw);
-    return stored?.user?.id ?? stored?.currentSession?.user?.id ?? null;
+    const id = JSON.parse(raw)?.user?.id;
+    return typeof id === 'string' && id ? id : null;
   } catch {
     return null;
   }

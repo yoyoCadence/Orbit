@@ -566,12 +566,14 @@ async function loadAndStart(session) {
     // reconnect must not sync it behind the login screen (or under a guest),
     // and signing in again must load it (its SIGNED_IN was ignored while
     // _currentSession still held it). Its stored session stays, so a reload
-    // retries; the guest path ends it. A cached boot of another owner may have
+    // of this tab retries (_setSignInRetry: over a guest's data, a later
+    // launch ends it, BUG-155); the guest path ends it. A cached boot of another owner may have
     // left its daily report or morning modal up, over the login screen and its
     // guest button (#313 review; its proof photos closed at the top). Only
     // those: clearDayCycleModals() takes every overlay, the password-reset
     // form of a recovery link among them (#313 re-review).
     _forgetCurrentAccount();
+    _setSignInRetry(session.user.id);
     const dayCycleOverlays = [...document.querySelectorAll(DAY_CYCLE_OVERLAYS)];
     const report = dayCycleOverlays.find(overlay => overlay.id === 'daily-report-modal');
     const morning = dayCycleOverlays.find(overlay => overlay.id === 'morning-modal');
@@ -585,6 +587,7 @@ async function loadAndStart(session) {
     showToast('無法載入雲端資料，請檢查連線後重新整理。');
     return;
   }
+  _clearSignInRetry();   // shown: the sign-in is done
 
   // Start the Pro trial for new authenticated users. PRO-014C: the server
   // grants it, and `start_trial()` is idempotent, so a repeat call is a normal
@@ -665,12 +668,31 @@ const DAY_CYCLE_OVERLAYS = [
   '#daily-report-modal', '#morning-modal', '#streak-unlock-modal', 'body > .shield-confirm-overlay',
 ].join(', ');
 
+// BUG-155 (#333 review): an account whose sign-in in this tab failed to load
+// (loadAndStart's fail-closed return). Its session stays stored and the toast
+// says to reload: init() takes that session, on a reload of this tab, as this
+// sign-in tried again, not as one left behind over a guest's data. Kept in
+// sessionStorage, so it survives a reload and goes when the app is closed (a
+// later launch keeps the guest and ends the session). Cleared once an account
+// is shown, or the account is forgotten, signed out or left for a guest.
+const SIGN_IN_RETRY_KEY = 'orbit_sign_in_retry';
+function _setSignInRetry(ownerId) {
+  try { sessionStorage.setItem(SIGN_IN_RETRY_KEY, ownerId); } catch { /* a reload then keeps the guest */ }
+}
+function _signInRetryOwner() {
+  try { return sessionStorage.getItem(SIGN_IN_RETRY_KEY); } catch { return null; }
+}
+function _clearSignInRetry() {
+  try { sessionStorage.removeItem(SIGN_IN_RETRY_KEY); } catch { /* nothing kept */ }
+}
+
 // BUG-141: stops treating the current session as the account shown here,
 // without signing it out (loadAndStart's fail-closed return, the guest path).
 function _forgetCurrentAccount() {
   authOperationGuard.invalidate();
   _currentSession = null;
   _clearSyncStatus();
+  _clearSignInRetry();
 }
 
 // Set while the guest path ends the account's session: the SIGNED_OUT it
@@ -701,6 +723,7 @@ function handleSignOut() {
   clearDayCycleModals();
   _closeProofOverlays();
   _clearSyncStatus();
+  _clearSignInRetry();
   if (!_currentSession && !storage.getUser()) return; // already signed out
   // HW-112C2a/b: this account's downloaded proof photos leave with it, and so
   // do its local photos that are surely in the cloud (§5.5, §9.5 B); photos
@@ -1034,9 +1057,15 @@ async function init() {
   // when its token was still valid. supabase-js announces it as it starts
   // (before getSession() resolves). Over a guest's data (no copy in the cloud)
   // it is held for getSession() below, which ends it on this device as it does
-  // a refreshed one (BUG-200): one stored session, one outcome, whatever the
-  // token's age. A sign-in made meanwhile (another tab's) is not that session.
+  // a refreshed one (BUG-200): one stored session, one outcome, valid or
+  // expired. A sign-in made meanwhile (another tab's) is not that session, and
+  // neither is a sign-in this tab is trying again: a reload after its load
+  // failed (the toast asks for one; _setSignInRetry) loads it, as before.
+  // Not covered: a token in its last 90 s whose refresh fails is announced by
+  // neither event and getSession() still returns it; it loads (as before).
   const sessionOwnerAtBoot = storedSessionOwnerId();
+  const retryingSignIn = sessionOwnerAtBoot !== null && _signInRetryOwner() === sessionOwnerAtBoot;
+  if (!retryingSignIn) _clearSignInRetry();   // that session is gone
   let storedAtStart = null;
   let startSettled = false;
   const overGuestData = session => {
@@ -1066,7 +1095,7 @@ async function init() {
       && session
       && _currentSession?.user?.id !== session.user.id
     ) {
-      if (!startSettled && session.user.id === sessionOwnerAtBoot && overGuestData(session)) {
+      if (!startSettled && !retryingSignIn && session.user.id === sessionOwnerAtBoot && overGuestData(session)) {
         storedAtStart = session.user.id;
         return;
       }
@@ -1117,7 +1146,8 @@ async function init() {
         // that was only refreshed at start (an old session left stored) is
         // not taken up over a guest's data (no copy in the cloud): as when a
         // guest is chosen (BUG-141), it ends on this device and the guest
-        // goes on. Any other is a sign-in — stored and still valid (its
+        // goes on, unless this tab is retrying its sign-in (BUG-155). Any
+        // other is a sign-in — stored and still valid (its
         // SIGNED_IN came first: loadAndStart() has it by now), or back from a
         // link (its SIGNED_IN comes later and finds it loading) — and goes
         // through loadAndStart(), which fails closed if it cannot load.
@@ -1126,7 +1156,7 @@ async function init() {
           // A sign-in or sign-out since boot (still loading, or failed back to
           // the login screen) has the last word: no second load, nothing ended.
           if (!authOperationGuard.isCurrent(cachedResolution)) return;
-          if (storedId && !_isSyncedAccount(storedId)
+          if (storedId && !_isSyncedAccount(storedId) && !retryingSignIn
             && (refreshedAtStart === session.user.id || storedAtStart === session.user.id)) {
             _endAccountSessionForGuest();
             loadStateFromStorage({ finalizeMigration: true });

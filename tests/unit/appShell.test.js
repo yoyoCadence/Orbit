@@ -2140,6 +2140,147 @@ describe('BUG-155：存著訪客的資料、又存著某個帳號的 session（�
     expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
     expect(cache.user.id).toBe('owner-a');
   });
+
+  it('getSession() 失敗之後才到的 SIGNED_IN（啟動已結束）：不再等，照舊載入', async () => {
+    bootSession.ownerId = 'owner-a';
+    await bootCached('guest-1');
+    auth.sessionReject(new Error('offline'));
+    await flush();
+    db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+    await auth.callback('SIGNED_IN', sessionFor('owner-a'));
+    await flush();
+    expect(db.loadFromRemote).toHaveBeenCalledWith('owner-a');
+    expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+  });
+
+  describe('重新整理這個分頁，重試剛才載入失敗的登入（#333 review）', () => {
+    const RETRY = 'orbit_sign_in_retry';
+    const retryMark = () => sessionStorage.getItem(RETRY);
+
+    /** As authFlow.js does: the login screen takes the place of the app. */
+    function realLoginScreen() {
+      authFlow.showLoginScreen.mockImplementation(() => {
+        document.getElementById('main-app').classList.add('hidden');
+        document.getElementById('login-screen').classList.remove('hidden');
+      });
+    }
+
+    it('載入失敗回到登入畫面時記下那個帳號；之後在這個分頁載入成功時清掉', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      realLoginScreen();
+      await bootCached('guest-1');
+      auth.sessionResolve(null);
+      await flush();
+      db.loadFromRemote.mockRejectedValueOnce(new Error('500'));
+      await auth.callback('SIGNED_IN', sessionFor('owner-a'));          // back from a link
+      await flush();
+      expect(authFlow.showLoginScreen).toHaveBeenCalled();
+      expect(retryMark()).toBe('owner-a');
+
+      db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+      await auth.callback('SIGNED_IN', sessionFor('owner-a'));          // back to the app (BUG-141)
+      await flush();
+      expect(cache.user.id).toBe('owner-a');
+      expect(retryMark()).toBeNull();
+    });
+
+    it('載入失敗後選擇訪客：清掉（那個 session 也結束了）', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      realLoginScreen();
+      await bootCached('guest-1');
+      auth.sessionResolve(null);
+      await flush();
+      db.loadFromRemote.mockRejectedValueOnce(new Error('500'));
+      await auth.callback('SIGNED_IN', sessionFor('owner-a'));
+      await flush();
+      expect(retryMark()).toBe('owner-a');
+
+      presence.stored = true;
+      window.continueAsGuest();
+      await flush();
+      expect(localSession.forgetLocalSession).toHaveBeenCalledTimes(1);
+      expect(retryMark()).toBeNull();
+    });
+
+    it('重新整理後（token 有效，啟動時 SIGNED_IN 先到）：照舊載入那個帳號，不結束它', async () => {
+      sessionStorage.setItem(RETRY, 'owner-a');
+      bootSession.ownerId = 'owner-a';
+      await bootCached('guest-1');
+      db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+      await auth.callback('SIGNED_IN', sessionFor('owner-a'));
+      await flush();
+      expect(db.loadFromRemote).toHaveBeenCalledWith('owner-a');
+      auth.sessionResolve(sessionFor('owner-a'));
+      await flush();
+
+      expect(db.loadFromRemote).toHaveBeenCalledTimes(1);
+      expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+      expect(cache.user.id).toBe('owner-a');
+      expect(retryMark()).toBeNull();
+    });
+
+    it('重新整理後（token 在啟動時更新過）：getSession() 之後照舊載入，不結束它', async () => {
+      sessionStorage.setItem(RETRY, 'owner-a');
+      bootSession.ownerId = 'owner-a';
+      await bootCached('guest-1');
+      await auth.callback('TOKEN_REFRESHED', sessionFor('owner-a'));
+      db.loadFromRemote.mockImplementationOnce(async () => { seedCachedUser('owner-a'); });
+      auth.sessionResolve(sessionFor('owner-a'));
+      await flush();
+
+      expect(db.loadFromRemote).toHaveBeenCalledWith('owner-a');
+      expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+      expect(cache.user.id).toBe('owner-a');
+    });
+
+    it('重試又失敗：回到登入畫面，再記下一次（下次重新整理還會重試）', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      realLoginScreen();
+      sessionStorage.setItem(RETRY, 'owner-a');
+      bootSession.ownerId = 'owner-a';
+      await bootCached('guest-1');
+      db.loadFromRemote.mockRejectedValueOnce(new Error('500'));
+      await auth.callback('SIGNED_IN', sessionFor('owner-a'));
+      auth.sessionResolve(sessionFor('owner-a'));
+      await flush();
+
+      expect(authFlow.showLoginScreen).toHaveBeenCalled();
+      expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+      expect(retryMark()).toBe('owner-a');
+      expect(cache.user.id).toBe('guest-1');
+    });
+
+    it('記下的是別的帳號（那個 session 已經不在）：照舊結束存著的 session，並清掉記號', async () => {
+      sessionStorage.setItem(RETRY, 'owner-b');
+      bootSession.ownerId = 'owner-a';
+      endingSessionSignsOut();
+      await bootCached('guest-1');
+      await auth.callback('SIGNED_IN', sessionFor('owner-a'));
+      auth.sessionResolve(sessionFor('owner-a'));
+      await flush();
+
+      expectGuestKept();
+      expect(retryMark()).toBeNull();
+    });
+
+    it('開機時已經沒有存著的 session（記下的登入已經不在）：清掉記號，什麼都不結束', async () => {
+      sessionStorage.setItem(RETRY, 'owner-a');
+      await bootCached('guest-1');
+      expect(retryMark()).toBeNull();
+      auth.sessionResolve(null);
+      await flush();
+      expect(localSession.forgetLocalSession).not.toHaveBeenCalled();
+      expect(cache.user.id).toBe('guest-1');
+    });
+
+    it('登出時清掉', async () => {
+      await bootSignedIn('owner-a');
+      sessionStorage.setItem(RETRY, 'owner-a');
+      await auth.callback('SIGNED_OUT', null);
+      await flush();
+      expect(retryMark()).toBeNull();
+    });
+  });
 });
 
 describe('BUG-200：快取開機時，getSession() 拿到的是另一個帳號的 session', () => {
