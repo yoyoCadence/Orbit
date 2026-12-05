@@ -81,7 +81,7 @@ describe('the effective day', () => {
     expect(build({ now: new Date(2026, 6, 20, 6) }).timeBand).toBe('morning');
     expect(getTimeBand(new Date(2026, 6, 20, 18))).toBe('evening');
     expect(getTimeBand('2026-07-20T12:00:00')).toBe('day');
-    expect(getTimeBand(22)).toBe('night');
+    expect(getTimeBand(12)).toBe('day'); // an hour, not a timestamp (12 ms is midnight UTC)
   });
 });
 
@@ -237,6 +237,8 @@ describe('the recent world change', () => {
     reward('e1', { createdAt: `${DATE}T09:00:00.000Z` }),
     reward('e2', { createdAt: `${DATE}T10:00:00.000Z`, rewardType: 'gold', rewardKey: 'daily-main-quest', amount: 100 }),
     reward('e3', { createdAt: `${DATE}T10:00:00.000Z`, rewardType: undefined, type: 'legacy', rewardKey: undefined, key: 'k' }),
+    // The largest id, but older: real ids (reward:<ruleset>:<source>:…) do not sort by time.
+    reward('e9', { createdAt: `${DATE}T08:00:00.000Z` }),
   ];
 
   it('the stored one, else the pending reveal\'s, else the remembered reward, else the newest reward', () => {
