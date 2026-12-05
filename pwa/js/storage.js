@@ -225,12 +225,64 @@ function syncableTask(task) {
  * or deleted them since, so sending them too (the whole list, as before) put
  * those edits back and brought those tasks back.
  */
-function changedTasks(list, prev) {
+function changedTasks(list, view) {
   const rowOf = task => JSON.stringify(toRow(TASK_FIELDS, task));
-  const before = new Map((Array.isArray(prev) ? prev : [])
-    .filter(task => task?.id)
-    .map(task => [task.id, rowOf(task)]));
-  return list.filter(task => task?.id && before.get(task.id) !== rowOf(task));
+  return list.filter(task => task?.id && view.get(task.id)?.row !== rowOf(task));
+}
+
+/** A task list as `changedTasks` and `mergeTasksIntoCache` compare it: id → the task and its row, as JSON. */
+function taskView(list) {
+  const view = new Map();
+  for (const task of Array.isArray(list) ? list : []) {
+    if (task?.id) view.set(task.id, { json: JSON.stringify(task), row: JSON.stringify(toRow(TASK_FIELDS, task)) });
+  }
+  return view;
+}
+
+/**
+ * BUG-209: the task list this page last read from the cache (`getTasks`) or
+ * saved, and whose it is. The app keeps that list in memory and saves from
+ * it, but the cache can be newer: a pull writes it before the app reads it
+ * again (the app first waits for the Pro check), and another tab of the same
+ * account writes the same cache. Compared with the cache, an old list made
+ * what another device deleted look added here, what it changed look changed
+ * here and what it added look deleted here. A save compares with this
+ * instead, and folds its changes into the cache.
+ */
+let _pageTasks = null;
+
+function rememberPageTasks(ownerId, list) {
+  _pageTasks = { ownerId: ownerId ?? null, view: taskView(list) };
+}
+
+/** What this page holds for this owner; the cache when it has read nothing of theirs. */
+function pageTaskView(ownerId, cached) {
+  return _pageTasks?.ownerId === (ownerId ?? null) ? _pageTasks.view : taskView(cached);
+}
+
+/**
+ * BUG-209: the cache after a save. The saved list, in its order: the task as
+ * saved where this page added or changed it; where it left a task as it had
+ * it, the cache's version (a pull or another tab may have changed it since),
+ * or none when the cache has none (deleted elsewhere since). Then what the
+ * cache has and this page never had (added elsewhere since). What this page
+ * removed goes.
+ */
+function mergeTasksIntoCache(list, view, cached) {
+  const cachedById = new Map(cached.filter(task => task?.id).map(task => [task.id, task]));
+  const merged = [];
+  const listed = new Set();
+  for (const task of list) {
+    if (!task?.id) { merged.push(task); continue; }
+    listed.add(task.id);
+    const had = view.get(task.id);
+    if (!had || had.json !== JSON.stringify(task)) merged.push(task);
+    else if (cachedById.has(task.id)) merged.push(cachedById.get(task.id));
+  }
+  for (const [id, task] of cachedById) {
+    if (!listed.has(id) && !view.has(id)) merged.push(task);
+  }
+  return merged;
 }
 
 /**
@@ -1264,7 +1316,11 @@ export const storage = {
   },
 
   // ── Tasks ────────────────────────────────────────────────────────────────────
-  getTasks:   ()  => get('tasks') ?? [],
+  getTasks:   ()  => {
+    const tasks = get('tasks') ?? [];
+    rememberPageTasks(get('user')?.id, tasks);      // what this page now holds (BUG-209)
+    return tasks;
+  },
   /**
    * @param {string|null} [expectedOwnerId] the account the tasks in memory belong to
    * @returns {boolean} false only when refused: the stored account is another one.
@@ -1281,9 +1337,16 @@ export const storage = {
     // would store it and send its 'tour-task' id: the pending upload would
     // fail before every pull from then on.
     const list = tasks.filter(task => !isTourTask(task));
-    const prev = get('tasks') ?? [];
-    set('tasks', list);
     const ownerId = get('user')?.id;
+    const cache = get('tasks');
+    const cached = Array.isArray(cache) ? cache : [];
+    // BUG-209: compared with what this page had, not with the cache, which a
+    // pull or another tab may have written since; their changes are kept.
+    const view = pageTaskView(ownerId, cached);
+    const merged = mergeTasksIntoCache(list, view, cached);
+    // Not stored (storage full): what this page changed is not in the cache,
+    // so the next save must still see it as changed here.
+    if (set('tasks', merged)) rememberPageTasks(ownerId, list);
     if (!ownerId) return true;
     // Treat the list as unsynced until Supabase confirms it. loadFromRemote
     // overwrites the local task cache wholesale, so without this sidecar any
@@ -1292,31 +1355,33 @@ export const storage = {
     // silently undone. The snapshot carries both halves and is only cleared
     // once the upsert AND the delete come back confirmed.
     const pendingKey = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
-    const before = Array.isArray(prev) ? prev : [];
     // BUG-206: only what this save adds, changes or removes; never the tasks
     // it left as they were.
-    const changedHere = changedTasks(list, before);
+    const changedHere = changedTasks(list, view);
     // Changes an earlier save could not record (storage full) and the server
     // has not confirmed: sent again, in their current version.
     const unstored = _unstoredTaskChanges.get(ownerId);
     const changedIds = new Set(changedHere.map(task => task.id));
     const changed = [
       ...changedHere,
-      ...list.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)),
+      ...merged.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)),
     ];
+    // Tasks this page had (with an id: one without has no row) and removed.
     const removedIds = [...new Set([
-      ...before.filter(p => !list.find(n => n.id === p.id)).map(p => p.id),
+      ...[...view.keys()].filter(id => !list.some(task => task?.id === id)),
       // An unstored change of a task deleted since: the cache may never have
       // held it (its write failed too), and the next pull would bring it back.
       ...[...(unstored?.keys() ?? [])].filter(id => !list.some(task => task?.id === id)),
-    ])].filter(Boolean);    // a task without an id (none is made so) has no row to delete
+    ])];
     // Nothing added, changed or removed (a drag only orders this device's
     // list), and nothing from an earlier save still waiting: nothing to send.
     if (!changed.length && !removedIds.length
       && loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId).snapshot?.ownerId !== ownerId) {
       return true;
     }
-    const pendingSnapshot = saveOwnerPendingTasks(ownerId, list, changed, removedIds);
+    // The device's list now: what waits is sent in its latest version, and a
+    // task deleted elsewhere since is not a live one.
+    const pendingSnapshot = saveOwnerPendingTasks(ownerId, merged, changed, removedIds);
     // The stored snapshot now holds every unstored change; otherwise this
     // page keeps them until the server confirms them.
     if (pendingSnapshot || !changed.length) _unstoredTaskChanges.delete(ownerId);

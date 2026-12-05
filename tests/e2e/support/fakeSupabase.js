@@ -137,7 +137,8 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
   const log = [];          // requests the server received
   const attempts = [];     // requests sent while offline (they fail)
   const violations = [];   // writes RLS refused
-  const net = { offline: false, fail: false, failSessionWrites: false, sessionWriteDelayMs: 0 };
+  // holdRpc: a promise RPCs wait for (the Pro check that follows each pull).
+  const net = { offline: false, fail: false, failSessionWrites: false, sessionWriteDelayMs: 0, holdRpc: null };
   const validTokens = new Map(Object.entries(tokens));
   const revokedRefresh = new Set();
   // The token sessionFor() gives by default, for a session a test stores itself.
@@ -231,6 +232,7 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
     const uid = userOf(request);
     if (uid === undefined) return error(route, 401, 'PGRST301', 'JWT could not be decoded');
     if (url.pathname.startsWith('/rest/v1/rpc/')) {
+      if (net.holdRpc) await net.holdRpc;
       return uid ? json(route, 200, []) : error(route, 401, '42501', 'permission denied for function');
     }
 
