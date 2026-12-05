@@ -6,6 +6,8 @@
  * storage.test.js ('a session undone or completed while a pull runs') hold the
  * answer only; these also act before the queries, when the cache was not this
  * account's at the start, and when the pull stops before it writes.
+ * BUG-212: a session only the cache marks as waiting (its pending list could
+ * not be written), at the end.
  * Real storage.js; the Supabase client is faked.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -439,5 +441,137 @@ describe('a pull that stops before it writes (the account changed)', () => {
     expect(server.inserts).toEqual(['legacy']);
     expect(server.rows.has('legacy')).toBe(true);
     expect(ids(lsGet('sessions'))).toEqual(['legacy']);
+  });
+});
+
+describe('BUG-212: a session only the cache marks as waiting (the pending list could not be written)', () => {
+  /** The pending list cannot be written (storage full) while `run` runs. */
+  async function pendingListFull(run) {
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}${PENDING}`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    try {
+      return await run();
+    } finally {
+      full.mockRestore();
+    }
+  }
+
+  it('completed while the pending list could not be written, its upload failing: the next pull sends it and keeps it', async () => {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'fail';
+    await pendingListFull(async () => {
+      storage.saveSessions([makeSession({ id: 'new' }), ...memory], OWNER);
+      await flush();
+    });
+    expect(lsGet('sessions').map(session => [session.id, session._syncPending])).toEqual([['new', true]]);
+    expect(lsGet(PENDING)).toBeNull();
+
+    server.insertMode = 'ok';
+    await (await db.loadFromRemote(OWNER)).backfilled;
+    await flush();
+
+    expect(server.inserts).toEqual(['new', 'new']);
+    expect(server.rows.has('new')).toBe(true);
+    expect(lsGet('sessions').map(session => [session.id, session._syncPending])).toEqual([['new', undefined]]);
+    expect(lsGet(PENDING)).toBeNull();
+  });
+
+  it('…its upload confirmed while the pull waits for the answer: kept, not sent again', async () => {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'hold';
+    await pendingListFull(async () => {
+      storage.saveSessions([makeSession({ id: 'new' }), ...memory], OWNER);
+      await flush();
+    });
+    server.insertMode = 'ok';
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    server.heldInserts.shift()();                                      // confirmed: the mark is cleared
+    await flush();
+    server.holdAnswer.resolve();
+    await (await pull).backfilled;
+    await flush();
+
+    expect(server.inserts).toEqual(['new']);
+    expect(lsGet('sessions').map(session => [session.id, session._syncPending])).toEqual([['new', undefined]]);
+    expect(lsGet(PENDING)).toBeNull();
+  });
+
+  it('a waiting one taken out of the cache meanwhile (still in the pending list): not taken for uploaded, still sent', async () => {
+    const waiting = makeSession({ id: 'p1', _syncPending: true });
+    lsSet('sessions', [waiting]);
+    lsSet(PENDING, { ownerId: OWNER, value: [waiting] });
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    lsSet('sessions', []);                                             // a writer that does not keep it
+    server.holdAnswer.resolve();
+    await (await pull).backfilled;
+    await flush();
+
+    expect(server.inserts).toEqual(['p1']);
+    expect(server.rows.has('p1')).toBe(true);
+    expect(lsGet(PENDING)).toBeNull();
+  });
+
+  it('its upload failing again: kept, and queued in the pending list', async () => {
+    lsSet('sessions', [makeSession({ id: 'cached', _syncPending: true })]);
+    server.insertMode = 'fail';
+    await (await db.loadFromRemote(OWNER)).backfilled;
+    await flush();
+
+    expect(server.inserts).toEqual(['cached']);
+    expect(lsGet('sessions').map(session => [session.id, session._syncPending])).toEqual([['cached', true]]);
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['cached']);
+  });
+
+  it('the pending list still cannot be written, its upload failing: still kept, still marked in the cache', async () => {
+    lsSet('sessions', [makeSession({ id: 'cached', _syncPending: true })]);
+    server.insertMode = 'fail';
+    await pendingListFull(async () => {
+      await (await db.loadFromRemote(OWNER)).backfilled;
+      await flush();
+    });
+
+    expect(server.inserts).toEqual(['cached']);
+    expect(lsGet('sessions').map(session => [session.id, session._syncPending])).toEqual([['cached', true]]);
+  });
+
+  it('the server has it (its upload was confirmed, the mark not cleared): kept as the server has it, not sent', async () => {
+    lsSet('sessions', [makeSession({ id: 'cached', _syncPending: true })]);
+    server.rows.set('cached', serverRow('cached'));
+    await (await db.loadFromRemote(OWNER)).backfilled;
+    await flush();
+
+    expect(server.inserts).toEqual([]);
+    expect(lsGet('sessions').map(session => [session.id, session._syncPending])).toEqual([['cached', undefined]]);
+    expect(lsGet(PENDING)).toBeNull();
+  });
+
+  it('undone (its delete still to confirm): neither sent nor kept', async () => {
+    lsSet('sessions', [makeSession({ id: 'cached', _syncPending: true })]);
+    recordSessionDeletion(OWNER, 'cached', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    await (await db.loadFromRemote(OWNER)).backfilled;
+    await flush();
+
+    expect(server.inserts).toEqual([]);
+    expect(ids(lsGet('sessions'))).toEqual([]);
+    expect(lsGet(PENDING)).toBeNull();
+  });
+
+  it('another account\'s cache: not taken', async () => {
+    lsSet('user', { id: 'someone-else' });
+    lsSet('sessions', [makeSession({ id: 'theirs', _syncPending: true })]);
+    await (await db.loadFromRemote(OWNER)).backfilled;
+    await flush();
+
+    expect(server.inserts).toEqual([]);
+    expect(lsGet(PENDING)).toBeNull();
   });
 });
