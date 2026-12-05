@@ -142,7 +142,7 @@
 
 ## Next
 
-> 2026-12-04 擁有者（`gallant-wozniak` 工作階段，在 agent 列出 BUG-155（auth 流程）與 BUG-128（schema）待核准之後）：「請持續完成任務 開PR並merge 持續循環 不用停下來問我」→ agent 視為兩項都依建議做的核准，照常以 CI、Codex、獨立 review 把關，並在 PR 說明風險。production 的寫入（套用 migration）agent 做不到，仍由擁有者執行（見 BUG-128A）。範圍照舊：`gallant-wozniak` 做同步（BUG-128），BUG-155 是 `zen-edison` 處理過的 BUG-200 的延續，留給它；它沒有接手時再做。
+> 2026-12-04 擁有者（`gallant-wozniak` 工作階段，在 agent 列出 BUG-155（auth 流程）與 BUG-128（schema）待核准之後）：「請持續完成任務 開PR並merge 持續循環 不用停下來問我」→ agent 視為兩項都依建議做的核准，照常以 CI、Codex、獨立 review 把關，並在 PR 說明風險。production 的寫入（套用 migration）agent 做不到，仍由擁有者執行（見 BUG-128A）。範圍照舊：`gallant-wozniak` 做同步（BUG-128），BUG-155 是 `zen-edison` 處理過的 BUG-200 的延續，留給它；它沒有接手時再做（12-05 由 `gallant-wozniak` 做完，見 Done）。
 
 > 2026-12-03 擁有者：「好 繼續」「可以修 BUG-120」「BUG-200」→ 核准 BUG-120（auth UI）與 BUG-200（auth 流程）的建議，由 `zen-edison` 工作階段處理（擁有者在這個工作階段核准）。
 
@@ -155,11 +155,6 @@
 - [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
   - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
   - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
-
-- [ ] **BUG-155** 存著訪客的資料、又存著某個帳號的 session 時，下次開啟的結果依 token 的新舊而不同（#328 獨立 review 的 P3，2026-12-03，main 上原本就有；需核准：auth 流程）
-  - BUG-200 修正後：啟動時 token 已過期（SDK 先送出 `TOKEN_REFRESHED`）→ 結束那個 session，保留訪客；token 還有效（約一小時內再開）→ 啟動時的 `SIGNED_IN` 照舊載入那個帳號、取代訪客的資料。
-  - 離線開啟也會留下這個 session：token 過期時 `getSession()` 約 25 秒後放棄、回傳沒有 session，訪客照常使用，session 仍存著；連上線後 SDK 的自動更新約 60～90 秒後換新 token（失敗後 60 秒的冷卻，加上最多一次 30 秒的檢查；只在頁面顯示時更新；`TOKEN_REFRESHED`，review 以真的 supabase-js 確認），執行期間持續更新，下次開啟就成了 token 有效的情況。
-  - 建議（待評估）：訪客畫面顯示時收到存著的帳號 session 的 `TOKEN_REFRESHED`，比照 BUG-200 在這台裝置結束它；啟動時存著、token 還有效的 session（`SIGNED_IN` 在 `getSession()` 之前）落在訪客的資料上時，也先結束，或讓使用者選擇要用訪客還是登入那個帳號。屬 auth 流程，核准後再做。
 
 - [ ] **HW-112D** 佐證照片：擁有者驗收與後續評估（HW-112C1／C2a／C2b 已完成，見 Done）
   - 留下的 P3（#257 審查，不急）：(1) ~~永遠上傳不了的照片會讓「檢查同步」一直說還有照片沒上傳~~ 已於 #261 完成（v1.41.26，擁有者 2026-11-19 同意，見 Done 的 HW-112D (a)）；(2) ~~`storage.saveSessions()` 不檢查擁有者~~ 已於 #262 完成（v1.41.27，見 Done 的 HW-112D (b)）。
@@ -300,6 +295,24 @@
 ---
 
 ## Done
+
+- [x] **BUG-155** 存著訪客的資料、又存著某個帳號的 session 時，下次開啟的結果依 token 的新舊而不同（#328 獨立 review 的 P3，2026-12-03，main 上原本就有；auth 流程，擁有者 2026-12-04 以「持續完成任務 不用停下來問我」核准，見 Next 開頭；`zen-edison` 到 12-05 沒有接手，由 `gallant-wozniak` 做）
+  - BUG-200 之後：token 已過期時結束那個 session、保留訪客；token 還有效（約一小時內再開）時，啟動時的 `SIGNED_IN` 照舊載入那個帳號、取代訪客的資料（沒有雲端副本，等於遺失）。離線開啟時 session 也會留下，之後由 SDK 自動更新成有效的 token。
+  - 這個狀態怎麼來的：設定頁的「登出」會清掉訪客的資料，所以正常不會同時存在；只在帳號載入失敗回到登入畫面後直接關掉 app、1.42.21 之前的版本留下的、或離線開啟時留下。
+  - 完成（v1.42.30，照建議中保守的一種）：
+    - 啟動時：開機時存著的那個 session（新模組 `storedSessionOwner.js` 在開機時讀出它屬於哪個帳號；INFRA-105：新的 export 放在新模組，加入 SHELL）在 `getSession()` 之前送出的 `SIGNED_IN`，若落在訪客的資料上，先不載入，交給 `getSession()`：比照 BUG-200 在這台裝置結束它、訪客照常使用、完成遷移；`getSession()` 失敗時也結束。兩個事件都沒有送的情況（token 只剩最後 90 秒、更新失敗：離線，或 refresh token 已被撤銷；supabase-js 留著還有效的 session，`getSession()` 原樣回傳）也一樣結束：以開機時存著的 access token 認出它（連結帶回、更新過、另一個分頁剛登入的，token 都是新的）。
+    - 不受影響：別的帳號的 `SIGNED_IN`（例如另一個分頁剛登入，不是開機時存著的）、快取是同步過的帳號（照舊換成存著的帳號）、`getSession()` 之後才到的 `SIGNED_IN`（連結帶回、或在登入畫面登入），都照舊載入。
+    - 執行中：訪客使用中（主畫面顯示、沒有帳號顯示或載入中）收到存著的 session 的 `TOKEN_REFRESHED`，在這台裝置結束它。在登入畫面時不結束（BUG-141 在那裡回到 app 時重新載入要用它）。
+    - 例外：這個分頁正在重試的登入（#333 review 的 P2）。帳號載入失敗回到登入畫面時，畫面請使用者「重新整理」；BUG-141 也說「存著的 session 留著，重新整理就會重試」。只依上面的規則，重新整理會把那個 session 當成留下的舊 session 結束、回到訪客，沒有任何說明。改為：`loadAndStart()` 一開始就在 `sessionStorage`（`orbit_sign_in_retry`）記下那個帳號（載入中重新整理也算重試，review 的 P3），失敗時留著；開機時存著的 session 正是它時，照舊載入（token 有效或啟動時更新過都一樣），重試又失敗就再記一次。會走到 `loadAndStart()` 而落在訪客資料上的，只有有人做的登入（連結、登入畫面、另一個分頁、重試）：開機時留下的 session 在那之前就結束了，所以記號不會記到它（re-review 的 P2，下面）。`sessionStorage` 重新整理還在、關掉 app 通常就沒有，所以關掉再開照上面保留訪客；會連同 `sessionStorage` 一起恢復分頁的瀏覽器（桌面 Chrome 的「從上次中斷的地方繼續」、Safari 恢復的分頁），重新開啟時會重試那個登入（仍是使用者自己做的登入）。帳號顯示後、選擇訪客、登出、或那個帳號在這個分頁被放下（`_forgetCurrentAccount`）時清掉；開機時存著的不是它（那個 session 已經不在）也清掉。
+  - 測試：
+    - 單元（`appShell`，9 個新的，#333 review 後再加 12 個，共 133）：token 有效時保留訪客、只結束一次、不清資料、不顯示橫幅、完成遷移；`getSession()` 失敗也結束；別的帳號、同步過的帳號（含 `getSession()` 失敗）、啟動後才到的 `SIGNED_IN` 照舊載入；訪客使用中的更新結束；登入畫面上、帳號載入中、顯示中的帳號自己的更新不結束。BUG-200 的兩個測試改名為「不是開機時存著的 session」（行為不變）。mutation：12 個全部被擋下。#333 review 後：重試的記號（失敗時記下、成功／選擇訪客／登出時清掉、開機時不是它就清掉）；重新整理後 token 有效與更新過兩種都照舊載入、不結束；重試又失敗再記一次；記號是別的帳號時照舊結束；`getSession()` 失敗後才到的 `SIGNED_IN` 不再等（review 指出這行沒有測試）；載入中就記下、完成時清掉；兩個事件都沒有送、`getSession()` 回傳開機時的 token 時結束，同一個帳號但 token 是新的（連結）照舊載入。mutation：13 個全部被擋下。`storedSessionOwner.js`（export 改為 `storedSessionIdentity()`：擁有者與 access token）有自己的單元測試（11 個）；只認 supabase-js 2 的格式，拿掉 1.x 格式的分支（client 開始時會刪掉那種值，不會送出它的事件）。
+    - e2e（`tests/e2e/bug155-stored-session-guest.test.js`，真的 supabase-js）：訪客的資料加上存著的帳號 session，token 有效與已過期兩種，都保留訪客、session 從這台裝置移除、沒有任何對那個帳號的讀寫。token 有效的那個在 main 上失敗（確認了真的 client 在 `getSession()` 之前送出 `SIGNED_IN`）。#333 review 後加兩個：訪客的資料上以連結登入、伺服器讓載入失敗（登入畫面與「請重新整理」的提示）後，重新整理同一個分頁會載入那個帳號（在 312fce0 上失敗）；改為關掉 app 再開，保留訪客、結束那個 session。re-review 後再加一個：token 只剩 60 秒、refresh token 已被撤銷（兩個事件都沒有送），保留訪客、結束 session、沒有讀寫那個帳號（在 d20cb77 上失敗）。
+  - 已知的極端情況：
+    - 開機的那幾毫秒內，另一個分頁剛好登入「開機時存著的同一個帳號」，會被當成舊的 session 結束（需要同一個帳號、同一瞬間）。
+    - 一個分頁停在載入失敗的登入畫面時，開新的分頁：新分頁沒有那個記號，會結束那個 session，原來的分頁回到 app 時就不會重試（要重新登入）。
+    - `getSession()` 本身失敗（reject）、而開機時沒有收到 `SIGNED_IN` 時，存著的 session 不會在這次結束；之後 SDK 更新它時，執行中的規則結束它。
+  - 審查（#333）：Codex 沒有問題。獨立 review 以真的 supabase-js 確認事件順序、儲存格式、INFRA-105、bump、e2e 在 main 上失敗、執行中的更新（離線開啟、約 60 秒後連上線）；P2：載入失敗後照提示重新整理，312fce0 會結束那個登入、回到訪客（上面的「例外」）。P3：「不論 token 新舊」在最後 90 秒且更新失敗時不成立（改了說明，記在上面）；`.catch` 裡的 `startSettled = true` 沒有測試（已補）；`storedSessionOwner.js` 沒有單元測試、1.x 格式的分支用不到（已補、已拿掉）；單元測試預設的 `showLoginScreen` mock 不會藏起主畫面（只有需要的測試換成真的行為，沒有改預設）；開新分頁的情況（記在上面）。Codex 重看 d20cb77 沒有問題。
+  - 重看（d20cb77）：原本的 P2 修好了（重試又失敗、載入中再重新整理、選擇訪客、登出、另一個帳號、複製分頁、重設密碼的連結都照預期）；新的 P2：最後 90 秒且更新失敗的情況，開機時留下的 session 被 `getSession()` 交給 `loadAndStart()`，離線時載入失敗，記號記到它，之後重新整理（連上線、token 啟動時更新過）就略過結束、以那個帳號取代訪客的資料（main 與 312fce0 都保留訪客）。改為直接補上這個缺口（上面的「啟動時」：以開機時的 access token 認出它、結束它），它就不會走到 `loadAndStart()`。P3：記號只在失敗時才記，第一次載入中重新整理會結束那個登入（改為一開始就記）；「關掉 app 就沒有」在會恢復分頁的瀏覽器不成立（改了說明，記在上面）。
 
 - [x] **BUG-128** 把任務改成 S 級的日期跨裝置保留（BUG-127 留下的部分；schema，擁有者 2026-12-04 以「持續完成任務 不用停下來問我」核准，見 Next 開頭）
   - BUG-127 以這台裝置的 `sSince` 記錄任務改成 S 級的那一天（S 級每天最多新增 2 個，改成 S 也算），但 `tasks` 沒有這個欄位：另一台裝置看不到，同一天在另一台裝置可以再改兩個。
