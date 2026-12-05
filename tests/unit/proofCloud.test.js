@@ -8,7 +8,7 @@
  * achievement photo.
  */
 
-/* global Blob, indexedDB, IDBDatabase -- jsdom and fake-indexeddb provide them */
+/* global Blob, indexedDB, IDBDatabase, IDBObjectStore -- jsdom and fake-indexeddb provide them */
 
 import 'fake-indexeddb/auto';
 import { forceCloseDatabase } from 'fake-indexeddb';
@@ -996,5 +996,562 @@ describe('TEST-026：舊連線晚一步失敗時，不清掉新的連線', () =>
     expect(await cloud.loadCloudProof(OWNER, sid(1))).toBe('blob:orbit/1');  // read fails, write reopens
     expect(connections.length).toBe(2);
     expect(connections.filter(c => c.open)).toHaveLength(1);
+  });
+});
+
+// ─── TEST-039: the paths the tests above do not reach ──────────────────────
+
+describe('TEST-039：其餘的下載、快取、列表與成就照片路徑', () => {
+  const sessions = [{ id: sid(1), taskName: 'Deep work', completedAt: '2026-11-18T08:00:00.000Z' }];
+  const unavailable = { status: 'unavailable', sessionId: sid(1), src: null, taskName: 'Deep work', completedAt: sessions[0].completedAt };
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  let observed;
+  let observerCallback;
+
+  /** A stand-in IntersectionObserver: `observed` is what it watches. */
+  function fakeObserver() {
+    observed = [];
+    globalThis.IntersectionObserver = class {
+      constructor(callback) { observerCallback = callback; }
+      observe(element) { observed.push(element); }
+      unobserve(element) { observed = observed.filter(entry => entry !== element); }
+      disconnect() { observed = []; }
+    };
+  }
+
+  function rows(...ids) {
+    const container = document.createElement('div');
+    container.innerHTML = ids.map(id => `
+      <div class="log-item"><span data-proof-cloud-session-id="${id}" hidden></span></div>`).join('');
+    document.body.appendChild(container);
+    return container;
+  }
+
+  /** Holds back the long "look again" timers (about 11 minutes) and returns them. */
+  function holdLongTimers() {
+    const held = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, delay, ...args) => {
+      if (delay > 60 * 1000) {
+        held.push(fn);
+        return 1e9 + held.length; // a real timer id is never 0
+      }
+      return realSetTimeout(fn, delay, ...args);
+    });
+    return held;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    delete globalThis.IntersectionObserver;
+    document.body.innerHTML = '';
+  });
+
+  describe('下載', () => {
+    it.each([
+      ['NoSuchKey', { code: 'NoSuchKey' }],
+      ['not_found 代碼', { code: 'not_found' }],
+      ['只有 404 status', { status: 404 }],
+      ['數字的 statusCode 404', { statusCode: 404 }],
+      ['沒有 message、只有 error 文字 "Not Found"', { error: 'Not Found' }],
+    ])('%s 算是「沒有這張照片」', async (_label, error) => {
+      signIn();
+      mockDownload.mockResolvedValueOnce({ data: null, error });
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBeNull();
+      expect(cloud.wantsCloudProof(OWNER, sid(1))).toBe(false);
+    });
+
+    it.each([
+      ['什麼都讀不到的錯誤', {}],
+      ['沒有說明的 400', { status: 400, statusCode: '400' }],
+    ])('%s 不算「沒有這張照片」：下次再試', async (_label, error) => {
+      signIn();
+      mockDownload.mockResolvedValueOnce({ data: null, error });
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBeNull();
+      expect(cloud.wantsCloudProof(OWNER, sid(1))).toBe(true);
+    });
+
+    it('Storage 回空的答覆：不顯示，也不記成沒有', async () => {
+      signIn();
+      mockDownload.mockResolvedValueOnce(undefined);
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBeNull();
+      expect(cloud.wantsCloudProof(OWNER, sid(1))).toBe(true);
+    });
+
+    it('下載以意料外的方式出錯時讓出位子，後面的照片照樣下載', async () => {
+      signIn();
+      const broken = { get data() { throw new Error('unreadable answer'); } };
+      mockDownload
+        .mockResolvedValueOnce(broken)
+        .mockResolvedValueOnce(broken)
+        .mockResolvedValueOnce(broken);
+      const loads = [1, 2, 3, 4].map(n => cloud.loadCloudProof(OWNER, sid(n)));
+      expect(await Promise.all(loads)).toEqual([null, null, null, expect.stringMatching(/^blob:/)]);
+      expect(mockDownload).toHaveBeenCalledTimes(4);
+      expect(cloud.wantsCloudProof(OWNER, sid(1))).toBe(true); // not remembered as missing
+    });
+
+    it('瀏覽器做不出 blob: 網址時回 null，不丟例外', async () => {
+      signIn();
+      URL.createObjectURL = vi.fn(() => { throw new Error('out of memory'); });
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBeNull();
+      expect(cloud.cloudProofUrl(OWNER, sid(1))).toBeNull();
+    });
+
+    it('沒有標類型的照片當作 JPEG 顯示', async () => {
+      signIn();
+      mockDownload.mockResolvedValueOnce({ data: new Blob([new Uint8Array(8).fill(0xff)]), error: null });
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBe('blob:orbit/1');
+      expect(URL.createObjectURL.mock.calls[0][0].type).toBe('image/jpeg');
+    });
+
+    it('SDK 已經沒有登入、這台裝置還記著帳號：不下載，也不記成沒有', async () => {
+      signIn();
+      auth.userId = null; // the token is gone (another tab signed out)
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBeNull();
+      expect(mockDownload).not.toHaveBeenCalled();
+      expect(cloud.wantsCloudProof(OWNER, sid(1))).toBe(true);
+    });
+
+    it('切到背景不會忘掉「沒有這張照片」', async () => {
+      signIn();
+      mockDownload.mockResolvedValueOnce(notFound());
+      await cloud.loadCloudProof(OWNER, sid(1));
+      try {
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        expect(cloud.wantsCloudProof(OWNER, sid(1))).toBe(false);
+      } finally {
+        delete document.visibilityState;
+      }
+    });
+  });
+
+  describe('這台裝置的快取', () => {
+    it('讀快取時帳號登出了：不顯示，也不下載', async () => {
+      signIn();
+      await cloud.loadCloudProof(OWNER, sid(1));
+      await freshModule();
+      mockDownload.mockClear();
+      const reading = cloud.loadCloudProof(OWNER, sid(1));
+      auth.stored = false; // signed out while the cache is read
+      expect(await reading).toBeNull();
+      expect(cloud.cloudProofUrl(OWNER, sid(1))).toBeNull();
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(1); // only the first run's
+      expect(mockDownload).not.toHaveBeenCalled();
+    });
+
+    it('讀快取的請求失敗：不會卡住，照樣下載並顯示', async () => {
+      vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(() => {
+        const request = {};
+        setTimeout(() => request.onerror?.(), 0);
+        return request;
+      });
+      signIn();
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBe('blob:orbit/1');
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      // A request that fails (here the same key added twice): error, then abort.
+      ['請求失敗', 'error'],
+      // The browser aborts the transaction with no request left (quota): abort only.
+      ['交易被中止', 'abort'],
+    ])('寫入快取時%s：不會卡住，照樣顯示，什麼都沒存', async (_label, outcome) => {
+      const realPut = IDBObjectStore.prototype.put;
+      const realAdd = IDBObjectStore.prototype.add;
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (value) {
+        if (outcome === 'abort') {
+          if (this.name === 'meta') this.transaction.abort();
+          return {};
+        }
+        if (this.name !== 'photos') return realPut.call(this, value);
+        realAdd.call(this, value);
+        return realAdd.call(this, value); // ConstraintError
+      });
+      signIn();
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBe('blob:orbit/1');
+
+      vi.restoreAllMocks();
+      await freshModule();
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBe('blob:orbit/2'); // downloaded again
+      expect(mockDownload).toHaveBeenCalledTimes(2);
+    });
+
+    it('連線無聲無息斷掉後馬上登出：換一個新連線再刪一次，照片照樣刪掉', async () => {
+      const realOpen = indexedDB.open.bind(indexedDB);
+      let opened = null;
+      const open = vi.spyOn(indexedDB, 'open').mockImplementation((...args) => {
+        const request = realOpen(...args);
+        request.addEventListener('success', () => { opened = request.result; });
+        return request;
+      });
+      signIn();
+      await cloud.loadCloudProof(OWNER, sid(1));
+      opened.close(); // no close event: the handle just stops working
+      await cloud.clearCloudProofs(OWNER);
+      expect(open).toHaveBeenCalledTimes(2);
+
+      vi.restoreAllMocks();
+      await freshModule();
+      mockDownload.mockClear();
+      mockDownload.mockResolvedValue(notFound());
+      expect(await cloud.loadCloudProof(OWNER, sid(1))).toBeNull(); // not in the cache
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+    });
+
+    it('沒有帳號 id 的登出什麼都不清，也不打開快取', async () => {
+      signIn();
+      const url = await cloud.loadCloudProof(OWNER, sid(1));
+      await expect(cloud.clearCloudProofs(null)).resolves.toBeUndefined();
+      expect(cloud.cloudProofUrl(OWNER, sid(1))).toBe(url);
+
+      await freshModule();
+      const open = vi.spyOn(indexedDB, 'open');
+      await expect(cloud.clearCloudProofs('')).resolves.toBeUndefined();
+      expect(open).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('列表', () => {
+    it('沒有 IntersectionObserver：每列馬上載入，找不到的列之後直接再找', async () => {
+      signIn();
+      const held = holdLongTimers();
+      const missing = new Set([sid(1)]);
+      mockDownload.mockImplementation(async path => (
+        [...missing].some(id => path.includes(id)) ? notFound() : { data: jpeg(), error: null }
+      ));
+      const container = rows(sid(1), sid(2));
+      const onLoaded = vi.fn();
+      cloud.observeCloudProofs(container, OWNER, onLoaded);
+      await vi.waitFor(() => expect(onLoaded).toHaveBeenCalledTimes(1));
+      expect(onLoaded.mock.calls[0][0].dataset.proofCloudSessionId).toBe(sid(2));
+      await vi.waitFor(() => expect(held).toHaveLength(1)); // sid(1): look again later
+      expect(mockDownload).toHaveBeenCalledTimes(2);
+
+      missing.clear(); // uploaded from the other device since
+      cloud.forgetCloudProofMisses();
+      await vi.waitFor(() => expect(onLoaded).toHaveBeenCalledTimes(2));
+      expect(onLoaded.mock.calls[1][0].dataset.proofCloudSessionId).toBe(sid(1));
+      expect(mockDownload).toHaveBeenCalledTimes(3);
+    });
+
+    it('不在畫面裡的項目、不是監看中的列，都不理', async () => {
+      fakeObserver();
+      signIn();
+      const container = rows(sid(1));
+      const [row] = container.querySelectorAll('.log-item');
+      cloud.observeCloudProofs(container, OWNER, vi.fn());
+      observerCallback([
+        { target: row, isIntersecting: false },
+        { target: document.createElement('div'), isIntersecting: true },
+      ]);
+      await tick();
+      expect(mockDownload).not.toHaveBeenCalled();
+      expect(observed).toEqual([row]); // still watched
+    });
+
+    it('照片標記不在 .log-item 裡：監看它的上一層', () => {
+      fakeObserver();
+      signIn();
+      const container = document.createElement('div');
+      container.innerHTML = `<p class="card"><span data-proof-cloud-session-id="${sid(1)}" hidden></span></p>`;
+      document.body.appendChild(container);
+      cloud.observeCloudProofs(container, OWNER, vi.fn());
+      expect(observed).toEqual([container.querySelector('p')]);
+    });
+
+    /** Downloads that wait to be released, by session number. */
+    function heldDownloads() {
+      const releases = new Map();
+      mockDownload.mockImplementation(path => new Promise(resolve => {
+        const n = [1, 2].find(m => path.includes(sid(m)));
+        releases.set(n, () => resolve({ data: jpeg(), error: null }));
+      }));
+      return releases;
+    }
+
+    it('照片下載中列離開畫面：不通知那一列，其他列照常', async () => {
+      fakeObserver();
+      signIn();
+      const releases = heldDownloads();
+      const container = rows(sid(1), sid(2));
+      const onLoaded = vi.fn();
+      cloud.observeCloudProofs(container, OWNER, onLoaded);
+      const [first, second] = container.querySelectorAll('.log-item');
+      observerCallback([{ target: first, isIntersecting: true }, { target: second, isIntersecting: true }]);
+      await vi.waitFor(() => expect(releases.size).toBe(2));
+      const firstLoad = cloud.loadCloudProof(OWNER, sid(1)); // the row's own load (joined)
+      const secondLoad = cloud.loadCloudProof(OWNER, sid(2));
+
+      first.remove();
+      releases.get(1)();
+      expect(await firstLoad).toMatch(/^blob:/);
+      expect(onLoaded).not.toHaveBeenCalled();
+
+      releases.get(2)();
+      await secondLoad;
+      expect(onLoaded).toHaveBeenCalledTimes(1);
+      expect(onLoaded.mock.calls[0][0].dataset.proofCloudSessionId).toBe(sid(2));
+    });
+
+    it('照片下載中列表重畫：舊的通知不會用，新的監看照樣拿到照片', async () => {
+      fakeObserver();
+      signIn();
+      const releases = heldDownloads();
+      const container = rows(sid(1));
+      const before = vi.fn();
+      cloud.observeCloudProofs(container, OWNER, before);
+      const [row] = container.querySelectorAll('.log-item');
+      observerCallback([{ target: row, isIntersecting: true }]);
+      await vi.waitFor(() => expect(releases.size).toBe(1));
+      const load = cloud.loadCloudProof(OWNER, sid(1));
+
+      const after = vi.fn();
+      cloud.observeCloudProofs(container, OWNER, after); // drawn again
+      releases.get(1)();
+      await load;
+      expect(before).not.toHaveBeenCalled();
+
+      observerCallback([{ target: row, isIntersecting: true }]);
+      await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(1));
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['列表離開畫面', container => container.remove(), container => document.body.appendChild(container)],
+      ['帳號登出', () => { auth.stored = false; }, () => signIn()],
+    ])('%s後不再重找，回來後也不會（下一次畫列表才重新監看）', async (_label, leave, back) => {
+      fakeObserver();
+      signIn();
+      holdLongTimers();
+      mockDownload.mockResolvedValueOnce(notFound());
+      const container = rows(sid(1), sid(2));
+      cloud.observeCloudProofs(container, OWNER, vi.fn());
+      const [row, unseen] = container.querySelectorAll('.log-item');
+      observerCallback([{ target: row, isIntersecting: true }]);
+      await vi.waitFor(() => expect(mockDownload).toHaveBeenCalledTimes(1));
+      await tick();
+      expect(observed).toEqual([unseen]); // not scrolled into view yet
+
+      leave(container);
+      cloud.forgetCloudProofMisses();
+      expect(observed).toHaveLength(0); // the observer is let go
+      back(container);
+      cloud.forgetCloudProofMisses(); // that watcher is gone
+      expect(observed).toHaveLength(0);
+    });
+
+    it('離開畫面的列不再重找；同一個列表裡還在的列照常重找', async () => {
+      fakeObserver();
+      signIn();
+      holdLongTimers();
+      mockDownload.mockResolvedValue(notFound());
+      const container = rows(sid(1), sid(2));
+      cloud.observeCloudProofs(container, OWNER, vi.fn());
+      const [first, second] = container.querySelectorAll('.log-item');
+      observerCallback([{ target: first, isIntersecting: true }, { target: second, isIntersecting: true }]);
+      await vi.waitFor(() => expect(mockDownload).toHaveBeenCalledTimes(2));
+      await tick();
+
+      first.remove();
+      cloud.forgetCloudProofMisses();
+      expect(observed).toEqual([second]);
+      container.prepend(first); // back in the same list: no longer one to look at again
+      cloud.forgetCloudProofMisses();
+      expect(observed).toEqual([second]);
+    });
+  });
+
+  describe('成就照片', () => {
+    it.each([
+      ['讀取失敗', class { readAsDataURL() { setTimeout(() => this.onerror(), 0); } }],
+      ['無法開始', class { constructor() { throw new Error('no FileReader'); } }],
+      ['給的不是文字', class { readAsDataURL() { this.result = new ArrayBuffer(1); setTimeout(() => this.onload(), 0); } }],
+      ['給的不是圖片', class { readAsDataURL() { this.result = 'data:text/html;base64,PGI+'; setTimeout(() => this.onload(), 0); } }],
+    ])('瀏覽器把照片轉成 data URL 時%s：先不顯示，下次同步時從記憶體再轉（不再下載）', async (_label, Reader) => {
+      signIn();
+      const held = holdLongTimers();
+      vi.stubGlobal('FileReader', Reader);
+      const onLoaded = vi.fn();
+      cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, onLoaded);
+      await vi.waitFor(() => expect(held).toHaveLength(1)); // to try again later
+      expect(onLoaded).not.toHaveBeenCalled();
+      expect(cloud.cloudProofUrl(OWNER, sid(1))).toMatch(/^blob:/);
+
+      vi.unstubAllGlobals();
+      cloud.forgetCloudProofMisses();
+      await vi.waitFor(() => expect(onLoaded).toHaveBeenCalledTimes(1));
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+      expect(cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, vi.fn()).src).toMatch(/^data:image\/jpeg;base64,/);
+    });
+
+    it('同步時再轉一次還是失敗：先不顯示，頁面下次重畫時再轉', async () => {
+      signIn();
+      const held = holdLongTimers();
+      vi.stubGlobal('FileReader', class { readAsDataURL() { setTimeout(() => this.onerror(), 0); } });
+      const onLoaded = vi.fn();
+      cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, onLoaded);
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      cloud.forgetCloudProofMisses(); // converted again from memory: fails again
+      await tick();
+      await tick();
+      expect(onLoaded).not.toHaveBeenCalled();
+
+      vi.unstubAllGlobals();
+      const later = vi.fn();
+      expect(cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, later).status).toBe('unavailable');
+      await vi.waitFor(() => expect(later).toHaveBeenCalledTimes(1));
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+    });
+
+    it('紀錄清單不是陣列、或項目沒有 id：照常判斷', async () => {
+      signIn();
+      expect(cloud.withCloudAchievementPhoto(OWNER, null, unavailable, vi.fn())).toBe(unavailable);
+      expect(mockDownload).not.toHaveBeenCalled();
+      const onLoaded = vi.fn();
+      cloud.withCloudAchievementPhoto(OWNER, [null, {}, ...sessions], unavailable, onLoaded);
+      await vi.waitFor(() => expect(onLoaded).toHaveBeenCalledTimes(1));
+    });
+
+    it('下載中帳號登出了（沒經過登出流程）：不通知，也不排下一次', async () => {
+      signIn();
+      const held = holdLongTimers();
+      mockDownload.mockImplementationOnce(async () => {
+        auth.stored = false; // the session ended in another tab
+        return { data: jpeg(), error: null };
+      });
+      const onLoaded = vi.fn();
+      cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, onLoaded);
+      await vi.waitFor(() => expect(mockDownload).toHaveBeenCalledTimes(1));
+      await tick();
+      expect(held).toHaveLength(0);
+
+      signIn();
+      cloud.forgetCloudProofMisses();
+      await tick();
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+      expect(onLoaded).not.toHaveBeenCalled();
+    });
+
+    it('頁面的更新丟出例外：不留下未處理的錯誤，照片下次照常顯示', async () => {
+      signIn();
+      const onLoaded = vi.fn(() => { throw new Error('page gone'); });
+      cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, onLoaded);
+      await vi.waitFor(() => expect(onLoaded).toHaveBeenCalledTimes(1));
+      await tick();
+      expect(cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, vi.fn()).status).toBe('selected');
+    });
+
+    it('登出又登入同一個帳號：登出前的下載晚到，不會搶走新頁面的通知', async () => {
+      signIn();
+      holdLongTimers();
+      const releases = [];
+      mockDownload.mockImplementation(() => new Promise(resolve => {
+        releases.push(() => resolve({ data: jpeg(), error: null }));
+      }));
+      const before = vi.fn();
+      cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, before);
+      await vi.waitFor(() => expect(releases).toHaveLength(1));
+      await cloud.clearCloudProofs(OWNER); // sign-out, then the same account again
+      const after = vi.fn();
+      cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, after);
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+
+      releases[0](); // the download from before the sign-out arrives first
+      await tick();
+      releases[1]();
+      await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(1));
+      expect(before).not.toHaveBeenCalled();
+    });
+
+    it('「沒有這張照片」到期時再試一次，還沒到期時繼續等', async () => {
+      signIn();
+      const held = holdLongTimers();
+      mockDownload.mockResolvedValueOnce(notFound());
+      const onLoaded = vi.fn();
+      cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, onLoaded);
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      expect(held).toHaveLength(1);
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      held[0](); // too early: still "not found"
+      expect(held).toHaveLength(2); // waits again
+      await tick();
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(Date.now() + cloud.MISS_TTL_MS + 1);
+      held[1]();
+      await vi.waitFor(() => expect(onLoaded).toHaveBeenCalledTimes(1));
+      expect(mockDownload).toHaveBeenCalledTimes(2);
+    });
+
+    it('登出時取消那個帳號的下一次嘗試（同一個帳號再登入也不會再試）', async () => {
+      signIn();
+      holdLongTimers();
+      mockDownload.mockResolvedValueOnce(notFound());
+      const onLoaded = vi.fn();
+      cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, onLoaded);
+      await vi.waitFor(() => expect(mockDownload).toHaveBeenCalledTimes(1));
+      await tick();
+      await cloud.clearCloudProofs(OWNER); // sign-out, then the same account again
+      cloud.forgetCloudProofMisses();
+      await tick();
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+      expect(onLoaded).not.toHaveBeenCalled();
+    });
+
+    it('帳號登出後，那張照片的下一次嘗試就取消', async () => {
+      signIn();
+      const held = holdLongTimers();
+      mockDownload.mockResolvedValueOnce(notFound());
+      cloud.withCloudAchievementPhoto(OWNER, sessions, unavailable, vi.fn());
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+
+      auth.stored = false;            // the session ended (expired, another tab)
+      cloud.forgetCloudProofMisses(); // the next try is dropped here
+      signIn();
+      cloud.forgetCloudProofMisses();
+      await tick();
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('清掉一個帳號時，另一個帳號的不動（切換帳號）', () => {
+    const otherSessions = [{ id: sid(9) }];
+    const otherPhoto = { status: 'unavailable', sessionId: sid(9), src: null };
+
+    it('另一個帳號的「沒有這張照片」和下一次嘗試都留著', async () => {
+      const held = holdLongTimers();
+      signIn(OTHER);
+      mockDownload.mockResolvedValueOnce(notFound());
+      const onOther = vi.fn();
+      cloud.withCloudAchievementPhoto(OTHER, otherSessions, otherPhoto, onOther);
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+
+      signIn();
+      await cloud.clearCloudProofs(OWNER);
+      signIn(OTHER);
+      expect(cloud.wantsCloudProof(OTHER, sid(9))).toBe(false); // its "not found" stays
+      cloud.forgetCloudProofMisses();
+      await vi.waitFor(() => expect(onOther).toHaveBeenCalledTimes(1)); // its next try too
+      expect(mockDownload).toHaveBeenCalledTimes(2);
+    });
+
+    it('另一個帳號正在等的頁面照樣收到通知', async () => {
+      signIn(OTHER);
+      let release;
+      mockDownload.mockImplementationOnce(() => new Promise(resolve => {
+        release = () => resolve({ data: jpeg(), error: null });
+      }));
+      const onOther = vi.fn();
+      cloud.withCloudAchievementPhoto(OTHER, otherSessions, otherPhoto, onOther);
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      await cloud.clearCloudProofs(OWNER);
+      release();
+      await vi.waitFor(() => expect(onOther).toHaveBeenCalledTimes(1));
+    });
   });
 });

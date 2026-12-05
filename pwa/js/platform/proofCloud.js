@@ -606,9 +606,13 @@ export function withCloudAchievementPhoto(ownerId, sessions, photo, onLoaded) {
 
 function awaitAchievementPhoto(ownerId, sessionId) {
   const key = entryKey(ownerId, sessionId);
+  const generation = generationOf(ownerId);
   void loadCloudProof(ownerId, sessionId)
     .then(url => (url ? loadedDataUrl(ownerId, sessionId) : null))
     .then(dataUrl => {
+      // A load from before a sign-out (BUG-156): the waiter now belongs to the
+      // page drawn after it, whose own load tells it.
+      if (generationOf(ownerId) !== generation) return;
       const waiter = achievementWaiters.get(key);
       achievementWaiters.delete(key);
       if (!signedInHere(ownerId)) return;

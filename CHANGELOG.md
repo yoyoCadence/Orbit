@@ -3,6 +3,13 @@
 所有版本記錄於此。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.0.0/)。
 版本號遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.42.34] - 2026-12-05
+
+### Fixed
+- 成就照片（BUG-156）：登出後馬上以同一個帳號登入，而登出前那張照片的下載還沒結束時，新的頁面在照片下載好後就會顯示；不再停在「無法顯示」，直到下一次同步、回到 App 或約 11 分鐘後。
+
+---
+
 ## [1.42.33] - 2026-12-05
 
 ### Fixed
