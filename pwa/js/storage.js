@@ -1496,11 +1496,15 @@ export const storage = {
     if (set('sessions', merged)) rememberPageSessions(ownerId, s);
     // Only INSERT the newly added sessions (not the whole array)
     if (!ownerId) return true;
-    // The pending list is shared with the other tabs: keep theirs (#336 review).
+    // The pending list is shared with the other tabs: keep theirs (#336 review),
+    // but none this account undid on this device. A session added while the
+    // cache could not be written was never this page's (not in removedIds), and
+    // could wait there after its undo (#337 review).
+    const deleted = loadSessionDeletionLog(ownerId);
     saveOwnerPendingSessions(ownerId, [
       ...loadOwnerPendingSessions(ownerId).filter(session => !removedIds.has(session.id)),
       ...merged.filter(session => session?._syncPending === true),
-    ]);
+    ].filter(session => !deleted[session?.id]));
     s.filter(ns => newIds.has(ns.id))
      .forEach(ns => db.insertSession(ns, ownerId)
        .then(inserted => {

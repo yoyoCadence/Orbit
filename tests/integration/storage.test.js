@@ -898,6 +898,13 @@ describe('a session list older than the cache (BUG-210)', () => {
     expect(inserted()).toEqual(['sA']);                      // theirs is sent by its own tab, or the next pull
     expect(ids(lsGet('sessionSyncPending:user-abc').value)).toEqual(['sB']);
     expect(lsGet('sessions').find(session => session.id === 'sB')._syncPending).toBe(true);
+
+    // This page saves again: what it remembers is what it holds, not the cache
+    // it wrote, so theirs is still not this page's to remove (#337 review).
+    storage.saveSessions([...memory, makeSession({ id: 'sA' }), makeSession({ id: 'sC' })], 'user-abc');
+    await flushPromises();
+    expect(ids(lsGet('sessions'))).toEqual(['sA', 'sB', 'sC']);
+    expect(ids(lsGet('sessionSyncPending:user-abc').value)).toEqual(['sB']);
   });
 
   it('a session waiting only in the pending list (its tab could not write the cache) stays waiting', async () => {
@@ -1003,12 +1010,39 @@ describe('a session list older than the cache (BUG-210)', () => {
     expect(ids(lsGet('sessions'))).toEqual(['s1', 's2']);
   });
 
+  it('a session added while the cache could not be written, then undone here, leaves the pending list', async () => {
+    // Its cache write fails, the pending list's does not, and its upload fails:
+    // it waits in the pending list only, and this page never remembered it.
+    const memory = readIntoPage();
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}sessions`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    chain.insert = vi.fn(() => Promise.resolve({ data: null, error: new Error('offline') }));
+    storage.saveSessions([...memory, makeSession({ id: 's1' })], 'user-abc');
+    await flushPromises();
+    expect(ids(lsGet('sessionSyncPending:user-abc').value)).toEqual(['s1']);
+
+    // Undone here, as sessionFlow.js does: the deletion log first, then the save.
+    recordSessionDeletion('user-abc', 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    storage.saveSessions([...memory], 'user-abc');
+    await flushPromises();
+    spy.mockRestore();
+    console.error.mockRestore();
+
+    expect(lsGet('sessionSyncPending:user-abc')).toBeNull();
+  });
+
   it('a guest: the same merge, with nothing sent', async () => {
-    localStorage.removeItem(`${PREFIX}user`);
+    // A guest has a local id (app.js setup) and no signed-in session.
+    lsSet('user', { id: 'guest-local' });
+    mockGetSession.mockResolvedValue({ data: { session: null } });
     const memory = readIntoPage();
     lsSet('sessions', [makeSession({ id: 'g1' })]);          // another guest tab
 
-    storage.saveSessions([...memory, makeSession({ id: 'g2' })], null);
+    storage.saveSessions([...memory, makeSession({ id: 'g2' })], 'guest-local');
     await flushPromises();
 
     expect(ids(lsGet('sessions'))).toEqual(['g1', 'g2']);
