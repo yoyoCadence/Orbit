@@ -672,13 +672,23 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
     });
 
     it('what another tab still has waiting is carried in its latest version', async () => {
-      lsSet('taskSyncPending:user-abc', { ownerId: 'user-abc', value: [T4], deletedIds: ['t1'] });
+      // That tab added t4 and renamed it since (the cache holds '冥想').
+      lsSet('taskSyncPending:user-abc', { ownerId: 'user-abc', value: [{ ...T4, name: '冥想（舊）' }], deletedIds: ['t1'] });
       storage.saveTasks([T1, { ...T2, name: '寫作 B' }, T3]);
       expect(names(waiting().value)).toEqual([['t2', '寫作 B'], ['t4', '冥想']]);
       expect(waiting().deletedIds).toEqual(['t1']);
       await flushPromises();
       expect(upserted()).toEqual([{ t2: '寫作 B', t4: '冥想' }]);
       expect(chain.in).toHaveBeenCalledWith('id', ['t1']);
+    });
+
+    it('a task saved as it was, in an object rebuilt with other fields (the settings form): the newer version stays', async () => {
+      const { name, value, ...rest } = T3;
+      storage.saveTasks([T1, T2, { requiresReasonIfS: false, value, ...rest, name, hasDeliverable: false }]);
+      expect(names(lsGet('tasks'))).toEqual([['t2', '寫作'], ['t3', '運動 B'], ['t4', '冥想']]);
+      expect(waiting()).toBeNull();
+      await flushPromises();
+      expect(mockFrom).not.toHaveBeenCalledWith('tasks');
     });
 
     it('once the page reads the cache again, a save compares with that', async () => {

@@ -393,6 +393,13 @@ function showSetup(ownerId = null) {
     };
     storage.saveUser(state.user);
 
+    // Another tab of this account may have finished setup meanwhile (#336
+    // review): its tasks are this account's already, not seeded a second time
+    // (a save keeps what this page never had, BUG-209). A guest never reads
+    // them: the cache may still hold another account's.
+    if (ownerId && state.tasks.length === 0 && storage.getUser()?.id === ownerId) {
+      state.tasks = storage.getTasks();
+    }
     if (state.tasks.length === 0) {
       state.tasks = createDefaultTasks();
       storage.saveTasks(state.tasks, state.user?.id ?? null);

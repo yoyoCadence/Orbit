@@ -219,22 +219,33 @@ function syncableTask(task) {
 }
 
 /**
- * BUG-206: the tasks a save adds or changes: those the cache did not have, or
- * whose row (what `upsertTasks` writes) differs from the cached one. The rest
- * are only as this device last pulled them; another device may have changed
- * or deleted them since, so sending them too (the whole list, as before) put
- * those edits back and brought those tasks back.
+ * BUG-206: the tasks a save adds or changes: those the page did not have
+ * (`view`: what it last read or saved, BUG-209), or whose row (what
+ * `upsertTasks` writes) differs from the one it had. The rest are only as
+ * this device last pulled them; another device may have changed or deleted
+ * them since, so sending them too (the whole list, as before) put those edits
+ * back and brought those tasks back.
  */
 function changedTasks(list, view) {
-  const rowOf = task => JSON.stringify(toRow(TASK_FIELDS, task));
-  return list.filter(task => task?.id && view.get(task.id)?.row !== rowOf(task));
+  return list.filter(task => task?.id && view.get(task.id)?.row !== taskRow(task));
 }
 
-/** A task list as `changedTasks` and `mergeTasksIntoCache` compare it: id → the task and its row, as JSON. */
+const taskRow = task => JSON.stringify(toRow(TASK_FIELDS, task));
+/**
+ * What a task holds that this device keeps: its row, and the icon only this
+ * device has (`withDeviceTaskFields`). Other fields a task object carries
+ * (the defaults' fixed hints, the key order a form rebuilds it in) are not a
+ * change: the next pull drops them.
+ */
+const taskKept = (task, row = taskRow(task)) => JSON.stringify([row, task?.iconImg ?? null]);
+
+/** A task list as `changedTasks` and `mergeTasksIntoCache` compare it: id → its row and what this device keeps, as JSON. */
 function taskView(list) {
   const view = new Map();
   for (const task of Array.isArray(list) ? list : []) {
-    if (task?.id) view.set(task.id, { json: JSON.stringify(task), row: JSON.stringify(toRow(TASK_FIELDS, task)) });
+    if (!task?.id) continue;
+    const row = taskRow(task);
+    view.set(task.id, { row, kept: taskKept(task, row) });
   }
   return view;
 }
@@ -262,8 +273,8 @@ function pageTaskView(ownerId, cached) {
 
 /**
  * BUG-209: the cache after a save. The saved list, in its order: the task as
- * saved where this page added or changed it; where it left a task as it had
- * it, the cache's version (a pull or another tab may have changed it since),
+ * saved where this page added or changed it (its row, or its icon); where it
+ * left a task as it had it, the cache's version (a pull or another tab may have changed it since),
  * or none when the cache has none (deleted elsewhere since). Then what the
  * cache has and this page never had (added elsewhere since). What this page
  * removed goes.
@@ -276,7 +287,7 @@ function mergeTasksIntoCache(list, view, cached) {
     if (!task?.id) { merged.push(task); continue; }
     listed.add(task.id);
     const had = view.get(task.id);
-    if (!had || had.json !== JSON.stringify(task)) merged.push(task);
+    if (!had || had.kept !== taskKept(task)) merged.push(task);
     else if (cachedById.has(task.id)) merged.push(cachedById.get(task.id));
   }
   for (const [id, task] of cachedById) {
@@ -288,8 +299,8 @@ function mergeTasksIntoCache(list, view, cached) {
 /**
  * Changes a save could not record in its snapshot (storage full) and whose
  * upload has not been confirmed, per owner: task id → the task as last sent.
- * The cache already holds them, so the next save's diff would not see them
- * again; they are kept here, in this page's memory, and sent with every save
+ * What the page last saved already holds them, so the next save's diff would
+ * not see them again; they are kept here, in this page's memory, and sent with every save
  * and before every pull until the server confirms them, or a snapshot that
  * holds them is stored (#335 review). Lost with the page, as the change would
  * have been before the snapshot existed.

@@ -11,6 +11,8 @@
 // before, renames Y. Helpers: support/taskDevices.js.
 
 import { test, expect } from '@playwright/test';
+import { TODAY } from './support/seed.js';
+import { SESSION_KEY, fakeSupabase, profileRow, energyRow, sessionFor } from './support/fakeSupabase.js';
 import {
   X, Y, Z, openDevice, openTab, deleteTask, renameTask, addTask, serverTasks, localTasks,
 } from './support/taskDevices.js';
@@ -90,5 +92,46 @@ test.describe('BUG-209 a save from a list older than the cache', () => {
     expect(two.server.violations).toEqual([]);
     await one.context.close();
     await two.context.close();
+  });
+
+  // Setup seeds the default tasks when the list is empty. A save now keeps
+  // what this page never had, so a second setup of the same account must not
+  // seed again: it would keep both sets (#336 review).
+  test('(c) an account with no tasks, open in two tabs: setup finished in both keeps one set of default tasks', async ({ browser, baseURL }) => {
+    test.slow();
+    const B = { id: '00000000-0000-4000-8000-0000020900b1', email: 'b209@example.test' };
+    const tokens = { [`access-${B.id}`]: B.id };
+    const context = await browser.newContext({ baseURL });
+    const openSetup = async shared => {
+      const page = await context.newPage();
+      const server = await fakeSupabase(page, shared
+        ? { db: shared.db, tokens }
+        : { rows: { profiles: [profileRow(B.id, 'Bob')], energy: [energyRow(B.id, TODAY)] }, tokens });
+      await page.addInitScript(({ key, session }) => {
+        if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(session));
+      }, { key: SESSION_KEY, session: sessionFor(B) });
+      await page.goto('/');
+      await expect(page.locator('#setup-screen')).toBeVisible();
+      return { page, server };
+    };
+    const finishSetup = async (page, name) => {
+      await page.bringToFront();
+      await page.locator('#setup-name').fill(name);
+      await page.locator('#setup-form button[type="submit"]').click();
+      await expect(page.locator('#main-app')).toBeVisible();
+    };
+    const one = await openSetup(null);
+    const two = await openSetup(one.server);
+
+    await finishSetup(one.page, 'Bob');
+    await expect.poll(() => one.server.db.tasks.length).toBeGreaterThan(0);
+    const first = serverTasks(one.server);
+    await finishSetup(two.page, 'Bob');
+    await expect.poll(() => localTasks(two.page)).toEqual(first);
+    await two.page.waitForTimeout(500);                         // anything the second setup would send
+    expect(serverTasks(one.server)).toEqual(first);
+    expect(one.server.violations).toEqual([]);
+    expect(two.server.violations).toEqual([]);
+    await context.close();
   });
 });
