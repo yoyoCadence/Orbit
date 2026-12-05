@@ -234,6 +234,29 @@ function changedTasks(list, prev) {
 }
 
 /**
+ * Changes a save could not record in its snapshot (storage full) and whose
+ * upload has not been confirmed, per owner: task id → the task as last sent.
+ * The cache already holds them, so the next save's diff would not see them
+ * again; they are kept here, in this page's memory, and sent with every save
+ * and before every pull until the server confirms them, or a snapshot that
+ * holds them is stored (#335 review). Lost with the page, as the change would
+ * have been before the snapshot existed.
+ */
+const _unstoredTaskChanges = new Map();
+
+/** Forgets the unstored changes the server has now confirmed in this version. */
+function forgetConfirmedTaskChanges(ownerId, sent) {
+  const unstored = _unstoredTaskChanges.get(ownerId);
+  if (!unstored) return;
+  const rowOf = task => JSON.stringify(toRow(TASK_FIELDS, task));
+  for (const task of sent) {
+    const kept = unstored.get(task?.id);
+    if (kept && rowOf(kept) === rowOf(task)) unstored.delete(task.id);
+  }
+  if (!unstored.size) _unstoredTaskChanges.delete(ownerId);
+}
+
+/**
  * Records what this device has not yet had confirmed by the server and
  * returns the stored snapshot (re-read so `clearPendingSnapshot` compares like
  * for like). Returns null when there is no owner or the write did not land.
@@ -765,6 +788,19 @@ export const db = {
         throw err;
       }
     }
+    // Changes a save could not record in its snapshot (storage full): the
+    // pull below would overwrite them in the cache (#335 review).
+    const unstoredTasks = [...(_unstoredTaskChanges.get(userId)?.values() ?? [])];
+    if (unstoredTasks.length) {
+      try {
+        const upserted = await this.upsertTasks(unstoredTasks, userId);
+        if (!upserted) throw new Error('No authenticated task sync session');
+        forgetConfirmedTaskChanges(userId, unstoredTasks);
+      } catch (err) {
+        console.warn('Could not push unstored local tasks before remote load:', err);
+        throw err;
+      }
+    }
 
     const [profileRes, tasksRes, sessionsRes, energyRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('user_id', userId).single(),
@@ -1258,8 +1294,17 @@ export const storage = {
     const before = Array.isArray(prev) ? prev : [];
     // BUG-206: only what this save adds, changes or removes; never the tasks
     // it left as they were.
-    const changed = changedTasks(list, before);
-    const removedIds = before.filter(p => !list.find(n => n.id === p.id)).map(p => p.id);
+    const changedHere = changedTasks(list, before);
+    // Changes an earlier save could not record (storage full) and the server
+    // has not confirmed: sent again, in their current version.
+    const unstored = _unstoredTaskChanges.get(ownerId);
+    const changedIds = new Set(changedHere.map(task => task.id));
+    const changed = [
+      ...changedHere,
+      ...list.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)),
+    ];
+    // A task without an id (none is made so) has no row to delete.
+    const removedIds = before.filter(p => !list.find(n => n.id === p.id)).map(p => p.id).filter(Boolean);
     // Nothing added, changed or removed (a drag only orders this device's
     // list), and nothing from an earlier save still waiting: nothing to send.
     if (!changed.length && !removedIds.length
@@ -1267,18 +1312,20 @@ export const storage = {
       return true;
     }
     const pendingSnapshot = saveOwnerPendingTasks(ownerId, list, changed, removedIds);
+    // The stored snapshot now holds every unstored change; otherwise this
+    // page keeps them until the server confirms them.
+    if (pendingSnapshot || !changed.length) _unstoredTaskChanges.delete(ownerId);
+    else _unstoredTaskChanges.set(ownerId, new Map(changed.map(task => [task.id, syncableTask(task)])));
     // Retries the whole backlog (earlier saves' changes and tombstones), not
-    // just this save's. When the snapshot cannot be stored (storage full),
-    // nothing remembers a change whose upload fails, and the cache already
-    // holds it: the whole list is sent then, as before BUG-206, so a later
-    // save still carries it (#335 review).
-    const upserts = pendingSnapshot?.value ?? list;
+    // just this save's.
+    const upserts = pendingSnapshot?.value ?? changed;
     const deletedIds = pendingSnapshot?.deletedIds ?? removedIds;
     Promise.all([
       db.upsertTasks(upserts, ownerId),
       db.deleteTasks(deletedIds, ownerId),
     ])
       .then(([upserted, deleted]) => {
+        if (upserted && !pendingSnapshot) forgetConfirmedTaskChanges(ownerId, upserts);
         if (upserted && deleted && pendingKey && pendingSnapshot) {
           clearPendingSnapshot(pendingKey, pendingSnapshot);
         }

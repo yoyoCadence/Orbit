@@ -432,27 +432,112 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
     expect(upserted()).toEqual([{ t2: '寫作 B' }]);
   });
 
-  it('the snapshot cannot be stored (storage full): the whole list is sent, as before, so a failed upload is carried by the next save', async () => {
-    const setItem = Storage.prototype.setItem;
-    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
-      if (String(key).startsWith('yoyo_taskSyncPending')) throw new globalThis.DOMException('full', 'QuotaExceededError');
-      return setItem.call(this, key, value);
+  describe('the snapshot cannot be stored (storage full)', () => {
+    let quota;
+    let setItemSpy;
+    /** The row the server holds for a task. */
+    const toDbTask = t => ({
+      id: t.id, user_id: 'user-abc', name: t.name, category: t.category, impact_type: t.impactType,
+      task_nature: t.taskNature, value: t.value, difficulty: t.difficulty, resistance: t.resistance,
+      emoji: t.emoji, daily_xp_cap: t.dailyXpCap, cooldown_minutes: t.cooldownMinutes,
+      min_effective_minutes: t.minEffectiveMinutes, is_default: t.isDefault,
+      value_confidence: t.valueConfidence, reason: null, success_criteria: null,
     });
-    try {
+    beforeEach(() => {
+      const setItem = Storage.prototype.setItem;
+      quota = { full: true };
+      setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+        if (quota.full && String(key).startsWith('yoyo_taskSyncPending')) {
+          throw new globalThis.DOMException('full', 'QuotaExceededError');
+        }
+        return setItem.call(this, key, value);
+      });
+    });
+    afterEach(() => setItemSpy.mockRestore());
+
+    /** T1 changed, its snapshot not stored, its upload failed: only the cache has it. */
+    async function lostUpload() {
       failUpserts();
       // A task without an id (none is made so) has no row to write.
       storage.saveTasks([{ ...T1, name: '讀書 B' }, T2, T3, { name: '沒有 id' }]);
       await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 B' }]);
       expect(waiting()).toBeNull();
-      expect(lsGet('tasks')[0].name).toBe('讀書 B');      // the cache has it: nothing else does
+      expect(lsGet('tasks')[0].name).toBe('讀書 B');
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+    }
+
+    it('the change is sent again by a save that changes nothing (a drag), until confirmed', async () => {
+      await lostUpload();
+      storage.saveTasks([T2, { ...T1, name: '讀書 B' }, T3]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 B' }]);
+
+      storage.saveTasks([{ ...T1, name: '讀書 B' }, T2, T3]);    // confirmed: nothing left
+      await flushPromises();
+      expect(chain.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('once there is room, the next save stores it in the snapshot with its own change', async () => {
+      await lostUpload();
+      quota.full = false;
+      failUpserts();
+      storage.saveTasks([{ ...T1, name: '讀書 B' }, { ...T2, name: '寫作 B' }, T3]);
+      expect(waiting().value.map(t => [t.id, t.name])).toEqual([['t1', '讀書 B'], ['t2', '寫作 B']]);
+      await flushPromises();
 
       chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
       storage.saveTasks([{ ...T1, name: '讀書 B' }, { ...T2, name: '寫作 B' }, T3]);
       await flushPromises();
-    } finally {
-      spy.mockRestore();
-    }
-    expect(upserted()).toEqual([{ t1: '讀書 B', t2: '寫作 B', t3: '運動' }]);
+      expect(upserted()).toEqual([{ t1: '讀書 B', t2: '寫作 B' }]);
+      expect(waiting()).toBeNull();
+    });
+
+    it('an older version confirmed after a newer one failed: the newer one is still sent', async () => {
+      await lostUpload();
+      let confirmOlder;
+      chain.upsert = vi.fn()
+        .mockImplementationOnce(() => new Promise(resolve => {
+          confirmOlder = () => resolve({ data: null, error: null });
+        }))
+        .mockImplementationOnce(() => Promise.resolve({ data: null, error: { message: 'offline' } }));
+      storage.saveTasks([T2, { ...T1, name: '讀書 B' }, T3]);       // a drag: sends 讀書 B, not yet answered
+      storage.saveTasks([T2, { ...T1, name: '讀書 C' }, T3]);       // sends 讀書 C: refused
+      await flushPromises();
+      confirmOlder();
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 B' }, { t1: '讀書 C' }]);
+
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+      storage.saveTasks([{ ...T1, name: '讀書 C' }, T2, T3]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 C' }]);
+    });
+
+    it('deleted before it was sent: only its delete goes', async () => {
+      await lostUpload();
+      storage.saveTasks([T2, T3]);
+      await flushPromises();
+      expect(chain.upsert).not.toHaveBeenCalled();
+      expect(chain.in).toHaveBeenCalledWith('id', ['t1']);
+    });
+
+    it('the next pull sends it first, so the pull does not overwrite it', async () => {
+      await lostUpload();
+      // What the server holds once the push landed.
+      const tasksChain = makeChain([{ ...toDbTask(T1), name: '讀書 B' }, toDbTask(T2), toDbTask(T3)]);
+      mockFrom.mockImplementation(table => (table === 'tasks' ? tasksChain : makeChain(null)));
+      await db.loadFromRemote('user-abc');
+
+      expect(tasksChain.upsert).toHaveBeenCalledTimes(1);
+      expect(tasksChain.upsert.mock.calls[0][0].map(r => [r.id, r.name])).toEqual([['t1', '讀書 B']]);
+      // Confirmed: a later save that changes nothing sends nothing.
+      mockFrom.mockClear();
+      mockFrom.mockImplementation(() => chain);
+      storage.saveTasks(lsGet('tasks'));
+      await flushPromises();
+      expect(mockFrom).not.toHaveBeenCalledWith('tasks');
+    });
   });
 
   it('not a list: nothing stored, nothing sent, nothing deleted', async () => {
