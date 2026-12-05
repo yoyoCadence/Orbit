@@ -219,27 +219,76 @@ function syncableTask(task) {
 }
 
 /**
- * Records the task list as not-yet-confirmed-remote and returns the stored
- * snapshot (re-read so `clearPendingSnapshot` compares like for like).
- * Returns null when there is no owner or the write did not land.
+ * BUG-206: the tasks a save adds or changes: those the cache did not have, or
+ * whose row (what `upsertTasks` writes) differs from the cached one. The rest
+ * are only as this device last pulled them; another device may have changed
+ * or deleted them since, so sending them too (the whole list, as before) put
+ * those edits back and brought those tasks back.
+ */
+function changedTasks(list, prev) {
+  const rowOf = task => JSON.stringify(toRow(TASK_FIELDS, task));
+  const before = new Map((Array.isArray(prev) ? prev : [])
+    .filter(task => task?.id)
+    .map(task => [task.id, rowOf(task)]));
+  return list.filter(task => task?.id && before.get(task.id) !== rowOf(task));
+}
+
+/**
+ * Changes a save could not record in its snapshot (storage full) and whose
+ * upload has not been confirmed, per owner: task id → the task as last sent.
+ * The cache already holds them, so the next save's diff would not see them
+ * again; they are kept here, in this page's memory, and sent with every save
+ * and before every pull until the server confirms them, or a snapshot that
+ * holds them is stored (#335 review). Lost with the page, as the change would
+ * have been before the snapshot existed.
+ */
+const _unstoredTaskChanges = new Map();
+
+/** Forgets the unstored changes the server has now confirmed in this version. */
+function forgetConfirmedTaskChanges(ownerId, sent) {
+  const unstored = _unstoredTaskChanges.get(ownerId);
+  if (!unstored) return;
+  const rowOf = task => JSON.stringify(toRow(TASK_FIELDS, task));
+  for (const task of sent) {
+    const kept = unstored.get(task?.id);
+    if (kept && rowOf(kept) === rowOf(task)) unstored.delete(task.id);
+  }
+  if (!unstored.size) _unstoredTaskChanges.delete(ownerId);
+}
+
+/**
+ * Records what this device has not yet had confirmed by the server and
+ * returns the stored snapshot (re-read so `clearPendingSnapshot` compares like
+ * for like). Returns null when there is no owner or the write did not land.
+ *
+ * `value` holds the tasks added or changed here (BUG-206), in their latest
+ * version: those of this save and of earlier saves still unconfirmed. A
+ * snapshot written before 1.42.31 holds the whole list; it is carried the same
+ * way (each task in its current version, less those deleted since), so the
+ * whole list is sent with every save until one is confirmed; after that, only
+ * what changes.
  *
  * `deletedIds` are tombstones: a task list alone cannot express "delete this
  * remotely", so an offline delete would be undone by the next canonical pull
  * (and `saveTasks([])` — delete everything — would resurrect the whole list).
  * Tombstones accumulate across saves until the remote delete is confirmed.
  */
-function saveOwnerPendingTasks(ownerId, tasks, removedIds = []) {
+function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = []) {
   const key = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
   if (!key) return null;
   const list = Array.isArray(tasks) ? tasks : [];
   const liveIds = new Set(list.map(task => task?.id).filter(Boolean));
   const { snapshot: previous } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
-  const carried = previous?.ownerId === ownerId && Array.isArray(previous.deletedIds)
-    ? previous.deletedIds
-    : [];
+  const own = previous?.ownerId === ownerId;
+  const carried = own && Array.isArray(previous.deletedIds) ? previous.deletedIds : [];
+  const waitingIds = new Set([
+    ...(own && Array.isArray(previous.value) ? previous.value : []),
+    ...changed,
+  ].map(task => task?.id).filter(Boolean));
   const snapshot = {
     ownerId,
-    value: list.map(syncableTask),
+    // A task deleted here since is no longer sent: its tombstone is.
+    value: list.filter(task => waitingIds.has(task?.id)).map(syncableTask),
     // A task present locally again is no longer a tombstone.
     deletedIds: [...new Set([...carried, ...(removedIds ?? [])])]
       .filter(id => id && !liveIds.has(id)),
@@ -332,7 +381,8 @@ export function getPendingSyncSummary(ownerId) {
   const sessions = loadOwnerPendingSessions(ownerId).length;
   const deletions = Object.values(loadSessionDeletionLog(ownerId))
     .filter(entry => !entry.remoteConfirmedAt).length;
-  const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY);
+  // Also changes kept in this page's memory, their snapshot not stored (BUG-206).
+  const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY) || _unstoredTaskChanges.has(ownerId);
   const profile = hasSnapshot(PROFILE_SYNC_PENDING_KEY);
   const energy = hasSnapshot(ENERGY_SYNC_PENDING_KEY);
   return {
@@ -736,6 +786,19 @@ export const db = {
         clearPendingSnapshot(pendingTasksKey, pendingTasks);
       } catch (err) {
         console.warn('Could not push pending local tasks before remote load:', err);
+        throw err;
+      }
+    }
+    // Changes a save could not record in its snapshot (storage full): the
+    // pull below would overwrite them in the cache (#335 review).
+    const unstoredTasks = [...(_unstoredTaskChanges.get(userId)?.values() ?? [])];
+    if (unstoredTasks.length) {
+      try {
+        const upserted = await this.upsertTasks(unstoredTasks, userId);
+        if (!upserted) throw new Error('No authenticated task sync session');
+        forgetConfirmedTaskChanges(userId, unstoredTasks);
+      } catch (err) {
+        console.warn('Could not push unstored local tasks before remote load:', err);
         throw err;
       }
     }
@@ -1208,12 +1271,18 @@ export const storage = {
    */
   saveTasks:  (tasks, expectedOwnerId) => {
     if (refusesStoredOwner(expectedOwnerId, 'tasks')) return false;
+    // Not a list: nothing to store, and above all nothing to delete (read as
+    // an empty list, every cached task would be deleted on the server).
+    if (!Array.isArray(tasks)) {
+      console.warn('saveTasks: not a task list; nothing saved');
+      return true;
+    }
     // BUG-150: a save while the tour shows its task (a drag on Home, an edit)
     // would store it and send its 'tour-task' id: the pending upload would
     // fail before every pull from then on.
-    const t = Array.isArray(tasks) ? tasks.filter(task => !isTourTask(task)) : tasks;
+    const list = tasks.filter(task => !isTourTask(task));
     const prev = get('tasks') ?? [];
-    set('tasks', t);
+    set('tasks', list);
     const ownerId = get('user')?.id;
     if (!ownerId) return true;
     // Treat the list as unsynced until Supabase confirms it. loadFromRemote
@@ -1223,15 +1292,45 @@ export const storage = {
     // silently undone. The snapshot carries both halves and is only cleared
     // once the upsert AND the delete come back confirmed.
     const pendingKey = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
-    const removedIds = prev.filter(p => !t.find(n => n.id === p.id)).map(p => p.id);
-    const pendingSnapshot = saveOwnerPendingTasks(ownerId, t, removedIds);
-    // Retries the whole tombstone backlog, not just this save's removals.
+    const before = Array.isArray(prev) ? prev : [];
+    // BUG-206: only what this save adds, changes or removes; never the tasks
+    // it left as they were.
+    const changedHere = changedTasks(list, before);
+    // Changes an earlier save could not record (storage full) and the server
+    // has not confirmed: sent again, in their current version.
+    const unstored = _unstoredTaskChanges.get(ownerId);
+    const changedIds = new Set(changedHere.map(task => task.id));
+    const changed = [
+      ...changedHere,
+      ...list.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)),
+    ];
+    const removedIds = [...new Set([
+      ...before.filter(p => !list.find(n => n.id === p.id)).map(p => p.id),
+      // An unstored change of a task deleted since: the cache may never have
+      // held it (its write failed too), and the next pull would bring it back.
+      ...[...(unstored?.keys() ?? [])].filter(id => !list.some(task => task?.id === id)),
+    ])].filter(Boolean);    // a task without an id (none is made so) has no row to delete
+    // Nothing added, changed or removed (a drag only orders this device's
+    // list), and nothing from an earlier save still waiting: nothing to send.
+    if (!changed.length && !removedIds.length
+      && loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId).snapshot?.ownerId !== ownerId) {
+      return true;
+    }
+    const pendingSnapshot = saveOwnerPendingTasks(ownerId, list, changed, removedIds);
+    // The stored snapshot now holds every unstored change; otherwise this
+    // page keeps them until the server confirms them.
+    if (pendingSnapshot || !changed.length) _unstoredTaskChanges.delete(ownerId);
+    else _unstoredTaskChanges.set(ownerId, new Map(changed.map(task => [task.id, syncableTask(task)])));
+    // Retries the whole backlog (earlier saves' changes and tombstones), not
+    // just this save's.
+    const upserts = pendingSnapshot?.value ?? changed;
     const deletedIds = pendingSnapshot?.deletedIds ?? removedIds;
     Promise.all([
-      db.upsertTasks(t, ownerId),
+      db.upsertTasks(upserts, ownerId),
       db.deleteTasks(deletedIds, ownerId),
     ])
       .then(([upserted, deleted]) => {
+        if (upserted && !pendingSnapshot) forgetConfirmedTaskChanges(ownerId, upserts);
         if (upserted && deleted && pendingKey && pendingSnapshot) {
           clearPendingSnapshot(pendingKey, pendingSnapshot);
         }

@@ -72,9 +72,15 @@ test.describe('BUG-128 tasks.s_since', () => {
     expect(await makeS(page, T(1))).toEqual([]);                  // 1 from the other device + this one = 2
     await expect.poll(() => taskOnServer(server, T(1))?.value).toBe('S');
     expect(taskOnServer(server, T(1)).s_since).toBe(TODAY);
+    // Only the task that changed was sent (BUG-206): the others' rows were
+    // never written (a written row would carry s_since).
+    expect(taskWrites(server)).toHaveLength(1);
+    expect('s_since' in taskOnServer(server, T(2))).toBe(false);
 
     expect(await makeS(page, T(2))).toEqual(['今日已新增 2 個 S 級任務（每日上限）。']);
-    expect(taskOnServer(server, T(2))).toMatchObject({ value: 'A', s_since: null });   // sent with the list, not S
+    // Refused: not made S, and nothing sent for it.
+    expect(taskOnServer(server, T(2))).toMatchObject({ value: 'A' });
+    expect(taskWrites(server)).toHaveLength(1);
     expect(server.violations).toEqual([]);
   });
 

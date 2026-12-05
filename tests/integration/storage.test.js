@@ -297,6 +297,304 @@ describe('storage.saveTasks()', () => {
   });
 });
 
+// BUG-206: a list this device has not pulled for a while is not the server's.
+// Sending all of it brought back what another device deleted and put back
+// that device's edits of tasks this one never touched.
+describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-206)', () => {
+  const T1 = makeTask({ id: 't1', name: '讀書' });
+  const T2 = makeTask({ id: 't2', name: '寫作' });
+  const T3 = makeTask({ id: 't3', name: '運動' });
+  let chain;
+  /** The rows each upsert sent, by id → name. */
+  const upserted = () => chain.upsert.mock.calls.map(([rows]) => Object.fromEntries(rows.map(r => [r.id, r.name])));
+  const waiting = () => lsGet('taskSyncPending:user-abc');
+  const failUpserts = () => {
+    chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: { message: 'offline' } }));
+  };
+  const failDeletes = () => {
+    chain.then = (resolve, reject) =>
+      Promise.resolve({ data: null, error: { message: 'delete blocked' } }).then(resolve, reject);
+  };
+
+  beforeEach(() => {
+    lsSet('user', { id: 'user-abc' });
+    lsSet('tasks', [T1, T2, T3]);         // as the last pull left them
+    mockGetSession.mockResolvedValue({ data: { session: FAKE_SESSION } });
+    chain = makeChain();
+    mockFrom.mockImplementation(() => chain);
+  });
+
+  it('sends the task changed and the one added, not the ones left as they were', async () => {
+    const T4 = makeTask({ id: 't4', name: '冥想' });
+    storage.saveTasks([T1, { ...T2, name: '寫作 30 分鐘' }, T3, T4]);
+    expect(waiting().value.map(t => t.id)).toEqual(['t2', 't4']);
+    await flushPromises();
+
+    expect(upserted()).toEqual([{ t2: '寫作 30 分鐘', t4: '冥想' }]);
+    expect(chain.delete).not.toHaveBeenCalled();
+    expect(waiting()).toBeNull();
+    expect(lsGet('tasks').map(t => t.id)).toEqual(['t1', 't2', 't3', 't4']);
+  });
+
+  it('a delete sends the delete only', async () => {
+    storage.saveTasks([T1, T3]);
+    await flushPromises();
+
+    expect(chain.upsert).not.toHaveBeenCalled();
+    expect(chain.in).toHaveBeenCalledWith('id', ['t2']);
+    expect(waiting()).toBeNull();
+  });
+
+  it('nothing added, changed or removed (a drag reorders): nothing sent, nothing waiting', async () => {
+    storage.saveTasks([T3, T1, T2]);
+    expect(waiting()).toBeNull();          // not even until the (empty) upload is confirmed
+    await flushPromises();
+
+    expect(mockFrom).not.toHaveBeenCalled();
+    expect(waiting()).toBeNull();
+    expect(lsGet('tasks').map(t => t.id)).toEqual(['t3', 't1', 't2']);   // the order is this device's
+  });
+
+  it('a change only to what the cloud has no column for (an uploaded icon), or to a default written the same: not sent', async () => {
+    storage.saveTasks([
+      { ...T1, iconImg: 'data:image/png;base64,AAAA' },
+      { ...T2, cooldownMinutes: undefined, valueConfidence: undefined },   // written as 0 and 100, as before
+      T3,
+    ]);
+    await flushPromises();
+
+    expect(mockFrom).not.toHaveBeenCalled();
+    expect(waiting()).toBeNull();
+  });
+
+  it('a change still waiting is sent again with the next save, in its latest version, until confirmed', async () => {
+    failUpserts();
+    storage.saveTasks([{ ...T1, name: '讀書 A' }, T2, T3]);
+    await flushPromises();
+    storage.saveTasks([{ ...T1, name: '讀書 B' }, { ...T2, name: '寫作 B' }, T3]);
+    await flushPromises();
+    expect(upserted()).toEqual([{ t1: '讀書 A' }, { t1: '讀書 B', t2: '寫作 B' }]);
+    expect(waiting().value.map(t => [t.id, t.name])).toEqual([['t1', '讀書 B'], ['t2', '寫作 B']]);
+
+    // Online again: a save that changes nothing still sends what waits.
+    chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+    storage.saveTasks([{ ...T1, name: '讀書 B' }, { ...T2, name: '寫作 B' }, T3]);
+    await flushPromises();
+    expect(chain.upsert.mock.calls.map(([rows]) => rows.map(r => r.id))).toEqual([['t1', 't2']]);
+    expect(waiting()).toBeNull();
+  });
+
+  it('a task changed, then deleted before the change was confirmed: only its delete is sent', async () => {
+    failUpserts();
+    storage.saveTasks([{ ...T1, name: '讀書 A' }, T2, T3]);
+    await flushPromises();
+    chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+    storage.saveTasks([T2, T3]);
+    expect(waiting()).toMatchObject({ value: [], deletedIds: ['t1'] });
+    await flushPromises();
+
+    expect(chain.upsert).not.toHaveBeenCalled();
+    expect(chain.in).toHaveBeenCalledWith('id', ['t1']);
+    expect(waiting()).toBeNull();
+  });
+
+  it('a task deleted (the delete not confirmed) and then present again is sent, and is no longer deleted', async () => {
+    failDeletes();
+    storage.saveTasks([T2, T3]);
+    await flushPromises();
+    expect(waiting()).toMatchObject({ value: [], deletedIds: ['t1'] });
+
+    storage.saveTasks([T1, T2, T3]);
+    expect(waiting()).toMatchObject({ deletedIds: [] });
+    expect(waiting().value.map(t => t.id)).toEqual(['t1']);
+    await flushPromises();
+    expect(upserted()).toEqual([{ t1: '讀書' }]);
+  });
+
+  it('a whole list waiting since before this version: sent with each save (current versions) until confirmed, then only what changes', async () => {
+    lsSet('taskSyncPending:user-abc', { ownerId: 'user-abc', value: [T1, T2, T3], deletedIds: [] });
+    storage.saveTasks([T1, { ...T2, name: '寫作 B' }, T3]);
+    await flushPromises();
+    expect(upserted()).toEqual([{ t1: '讀書', t2: '寫作 B', t3: '運動' }]);
+    expect(waiting()).toBeNull();
+
+    storage.saveTasks([T1, { ...T2, name: '寫作 B' }, { ...T3, name: '運動 B' }]);
+    await flushPromises();
+    expect(upserted()[1]).toEqual({ t3: '運動 B' });
+  });
+
+  it('what waits for another account is not carried into this one', async () => {
+    lsSet('taskSyncPending:user-abc', { ownerId: 'someone-else', value: [T1, T2, T3], deletedIds: ['t9'] });
+    storage.saveTasks([T1, { ...T2, name: '寫作 B' }, T3]);
+    expect(waiting()).toMatchObject({ ownerId: 'user-abc', deletedIds: [] });
+    expect(waiting().value.map(t => t.id)).toEqual(['t2']);
+    await flushPromises();
+    expect(upserted()).toEqual([{ t2: '寫作 B' }]);
+  });
+
+  describe('the snapshot cannot be stored (storage full)', () => {
+    let quota;
+    let setItemSpy;
+    /** The row the server holds for a task. */
+    const toDbTask = t => ({
+      id: t.id, user_id: 'user-abc', name: t.name, category: t.category, impact_type: t.impactType,
+      task_nature: t.taskNature, value: t.value, difficulty: t.difficulty, resistance: t.resistance,
+      emoji: t.emoji, daily_xp_cap: t.dailyXpCap, cooldown_minutes: t.cooldownMinutes,
+      min_effective_minutes: t.minEffectiveMinutes, is_default: t.isDefault,
+      value_confidence: t.valueConfidence, reason: null, success_criteria: null,
+    });
+    beforeEach(() => {
+      const setItem = Storage.prototype.setItem;
+      quota = { full: true, cache: false };
+      setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+        if ((quota.full && String(key).startsWith('yoyo_taskSyncPending'))
+          || (quota.cache && key === 'yoyo_tasks')) {
+          throw new globalThis.DOMException('full', 'QuotaExceededError');
+        }
+        return setItem.call(this, key, value);
+      });
+    });
+    // What this page keeps in memory outlives the test: a save once there is
+    // room stores it in a snapshot (localStorage is cleared before each test).
+    afterEach(async () => {
+      setItemSpy.mockRestore();
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+      mockFrom.mockImplementation(() => chain);
+      storage.saveTasks(lsGet('tasks') ?? []);
+      await flushPromises();
+    });
+
+    /** T1 changed, its snapshot not stored, its upload failed: only the cache has it. */
+    async function lostUpload() {
+      failUpserts();
+      // A task without an id (none is made so) has no row to write.
+      storage.saveTasks([{ ...T1, name: '讀書 B' }, T2, T3, { name: '沒有 id' }]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 B' }]);
+      expect(waiting()).toBeNull();
+      expect(lsGet('tasks')[0].name).toBe('讀書 B');
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+    }
+
+    it('the change is sent again by a save that changes nothing (a drag), until confirmed', async () => {
+      await lostUpload();
+      expect(storage.getPendingSyncSummary('user-abc').tasks).toBe(true);
+      storage.saveTasks([T2, { ...T1, name: '讀書 B' }, T3]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 B' }]);
+      expect(storage.getPendingSyncSummary('user-abc').tasks).toBe(false);
+
+      storage.saveTasks([{ ...T1, name: '讀書 B' }, T2, T3]);    // confirmed: nothing left
+      await flushPromises();
+      expect(chain.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('once there is room, the next save stores it in the snapshot with its own change', async () => {
+      await lostUpload();
+      quota.full = false;
+      failUpserts();
+      storage.saveTasks([{ ...T1, name: '讀書 B' }, { ...T2, name: '寫作 B' }, T3]);
+      expect(waiting().value.map(t => [t.id, t.name])).toEqual([['t1', '讀書 B'], ['t2', '寫作 B']]);
+      await flushPromises();
+
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+      storage.saveTasks([{ ...T1, name: '讀書 B' }, { ...T2, name: '寫作 B' }, T3]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 B', t2: '寫作 B' }]);
+      expect(waiting()).toBeNull();
+    });
+
+    it('an older version confirmed after a newer one failed: the newer one is still sent', async () => {
+      await lostUpload();
+      let confirmOlder;
+      chain.upsert = vi.fn()
+        .mockImplementationOnce(() => new Promise(resolve => {
+          confirmOlder = () => resolve({ data: null, error: null });
+        }))
+        .mockImplementationOnce(() => Promise.resolve({ data: null, error: { message: 'offline' } }));
+      storage.saveTasks([T2, { ...T1, name: '讀書 B' }, T3]);       // a drag: sends 讀書 B, not yet answered
+      storage.saveTasks([T2, { ...T1, name: '讀書 C' }, T3]);       // sends 讀書 C: refused
+      await flushPromises();
+      confirmOlder();
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 B' }, { t1: '讀書 C' }]);
+
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+      storage.saveTasks([{ ...T1, name: '讀書 C' }, T2, T3]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ t1: '讀書 C' }]);
+    });
+
+    it('deleted before it was sent: only its delete goes', async () => {
+      await lostUpload();
+      storage.saveTasks([T2, T3]);
+      await flushPromises();
+      expect(chain.upsert).not.toHaveBeenCalled();
+      expect(chain.in).toHaveBeenCalledWith('id', ['t1']);
+    });
+
+    it('added when neither the cache nor the snapshot could be stored, then deleted: its delete goes, and the next pull does not bring it back', async () => {
+      quota.cache = true;
+      failUpserts();
+      const N = makeTask({ id: 'tn', name: '新任務' });
+      storage.saveTasks([T1, T2, T3, N]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ tn: '新任務' }]);
+      expect(lsGet('tasks').map(t => t.id)).toEqual(['t1', 't2', 't3']);
+
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+      storage.saveTasks([T1, T2, T3]);
+      await flushPromises();
+      expect(chain.upsert).not.toHaveBeenCalled();
+      expect(chain.in).toHaveBeenCalledWith('id', ['tn']);
+
+      quota.cache = false;
+      const tasksChain = makeChain([toDbTask(T1), toDbTask(T2), toDbTask(T3)]);
+      mockFrom.mockImplementation(table => (table === 'tasks' ? tasksChain : makeChain(null)));
+      await db.loadFromRemote('user-abc');
+      expect(tasksChain.upsert).not.toHaveBeenCalled();
+    });
+
+    it('the next pull sends it first, so the pull does not overwrite it', async () => {
+      await lostUpload();
+      // What the server holds once the push landed.
+      const tasksChain = makeChain([{ ...toDbTask(T1), name: '讀書 B' }, toDbTask(T2), toDbTask(T3)]);
+      mockFrom.mockImplementation(table => (table === 'tasks' ? tasksChain : makeChain(null)));
+      await db.loadFromRemote('user-abc');
+
+      expect(tasksChain.upsert).toHaveBeenCalledTimes(1);
+      expect(tasksChain.upsert.mock.calls[0][0].map(r => [r.id, r.name])).toEqual([['t1', '讀書 B']]);
+      // Confirmed: a later save that changes nothing sends nothing.
+      mockFrom.mockClear();
+      mockFrom.mockImplementation(() => chain);
+      storage.saveTasks(lsGet('tasks'));
+      await flushPromises();
+      expect(mockFrom).not.toHaveBeenCalledWith('tasks');
+    });
+  });
+
+  it('not a list: nothing stored, nothing sent, nothing deleted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(storage.saveTasks(null)).toBe(true);
+    expect(storage.saveTasks({ id: 't1' })).toBe(true);
+    await flushPromises();
+    warn.mockRestore();
+
+    expect(mockFrom).not.toHaveBeenCalled();
+    expect(waiting()).toBeNull();
+    expect(lsGet('tasks').map(t => t.id)).toEqual(['t1', 't2', 't3']);
+  });
+
+  it('nothing changed and no session (signed out meanwhile): nothing left waiting', async () => {
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    storage.saveTasks([T2, T1, T3]);
+    await flushPromises();
+
+    expect(waiting()).toBeNull();
+    expect(storage.getPendingSyncSummary('user-abc').total).toBe(0);
+  });
+});
+
 describe('storage.getSessions()', () => {
   it('returns empty array when nothing stored', () => {
     expect(storage.getSessions()).toEqual([]);

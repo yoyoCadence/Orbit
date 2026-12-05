@@ -25,6 +25,9 @@
 //     fake issued is unknown to another page's (401), and two pages' fakes may
 //     issue the same one. A test opening a second page uses sessionFor()'s
 //     default token there, or a token it passes in `tokens`.
+//   - Two devices of one account: the second (a page in its own browser
+//     context) passes the first fake's `db`, so both write the same tables;
+//     each keeps its own log, tokens and network switches.
 // What it does not: types, NOT NULL, CHECK, foreign keys, other tables,
 // refresh-token rotation.
 
@@ -123,12 +126,14 @@ export function sessionFor(user, accessToken = `access-${user.id}`) {
  * @param {Record<string, string>} [options.tokens] access tokens already valid (token → user id)
  * @param {Record<string, string[]>} [options.missingColumns] columns this server does not have yet
  *   (a migration not applied in production), e.g. { tasks: ['s_since'] }
+ * @param {object} [options.db] another fake's `db`: this page (a second device, in
+ *   its own browser context) reads and writes the same tables; `rows` is not used
  */
-export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}, missingColumns = {} } = {}) {
+export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}, missingColumns = {}, db: sharedDb = null } = {}) {
   const schema = Object.fromEntries(Object.entries(SCHEMA).map(([table, columns]) => [
     table, new Set([...columns].filter(column => !(missingColumns[table] ?? []).includes(column))),
   ]));
-  const db = Object.fromEntries(TABLES.map(table => [table, (rows[table] ?? []).map(row => ({ ...row }))]));
+  const db = sharedDb ?? Object.fromEntries(TABLES.map(table => [table, (rows[table] ?? []).map(row => ({ ...row }))]));
   const log = [];          // requests the server received
   const attempts = [];     // requests sent while offline (they fail)
   const violations = [];   // writes RLS refused
