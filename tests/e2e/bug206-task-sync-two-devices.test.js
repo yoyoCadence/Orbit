@@ -11,10 +11,12 @@
 
 import { test, expect } from '@playwright/test';
 import {
-  A, X, Y, Z, openDevice, deleteTask, renameTask, addTask, serverTasks, localTasks, taskWrites,
+  A, X, Y, Z, openDevice, deleteTask, renameTask, addTask, serverTasks, localTasks, taskWrites, DEVICE_TEST_TIMEOUT, SLOW,
 } from './support/taskDevices.js';
 
 test.describe('BUG-206 one account, two devices: a device sends the tasks it changed', () => {
+  test.describe.configure({ timeout: DEVICE_TEST_TIMEOUT });   // TEST-203
+
   test('a device left open edits a task: the task the other device deleted stays deleted, its edit of another task stays', async ({ browser, baseURL }) => {
     test.slow();
     const one = await openDevice(browser, baseURL);
@@ -49,7 +51,7 @@ test.describe('BUG-206 one account, two devices: a device sends the tasks it cha
 
     // Offline once the service worker serves the app (the settings page and
     // the task form keep working).
-    await expect.poll(() => two.page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+    await expect.poll(() => two.page.evaluate(() => Boolean(navigator.serviceWorker.controller)), SLOW).toBe(true);
     two.server.net.offline = true;
     await two.context.setOffline(true);
     await expect(two.page.locator('#sync-banner')).toHaveClass('sync-offline');

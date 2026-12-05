@@ -14,7 +14,7 @@ import { test, expect } from '@playwright/test';
 import { TODAY } from './support/seed.js';
 import { SESSION_KEY, fakeSupabase, profileRow, energyRow, sessionFor } from './support/fakeSupabase.js';
 import {
-  X, Y, Z, openDevice, openTab, deleteTask, renameTask, addTask, serverTasks, localTasks,
+  X, Y, Z, openDevice, openTab, deleteTask, renameTask, addTask, serverTasks, localTasks, DEVICE_TEST_TIMEOUT,
 } from './support/taskDevices.js';
 
 /** Device 1's changes, once the server has them. Returns W's id. */
@@ -33,6 +33,8 @@ async function stillListsX(page) {
 }
 
 test.describe('BUG-209 a save from a list older than the cache', () => {
+  test.describe.configure({ timeout: DEVICE_TEST_TIMEOUT });   // TEST-203
+
   test('(a) right after a pull, before the app has read it: only the change made here is sent', async ({ browser, baseURL }) => {
     test.slow();
     const one = await openDevice(browser, baseURL);

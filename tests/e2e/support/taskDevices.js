@@ -27,12 +27,24 @@ const cachedTasks = () => [X, Y, Z].map(id => ({
   isDefault: false, reason: null, successCriteria: null, valueConfidence: 100, createdAt: CREATED[id],
 }));
 
+/**
+ * TEST-203: these tests run two or three pages of the app at once, each
+ * drawing its scene in software, and CI runs two such tests side by side.
+ * Starting up (the pull, then the Pro check) and the service worker taking
+ * over can then outlast expect's 5 s, and a whole test the 45 s of
+ * test.slow(). These limits are not what the tests check. Locally, on an
+ * idle machine, the longest test takes 14 s.
+ */
+export const SLOW = { timeout: 20_000 };
+/** Per test in these files, before test.slow() triples it. */
+export const DEVICE_TEST_TIMEOUT = 30_000;
+
 /** The app is shown, its cached boot's pull has run, and the Pro check that follows it. */
 async function started(page, server) {
   await page.goto('/');
-  await expect(page.locator('#main-app')).toBeVisible();
-  await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/'))).toBe(true);
-  await expect(page.locator('#sync-banner')).toHaveClass('hidden');
+  await expect(page.locator('#main-app')).toBeVisible(SLOW);
+  await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/')), SLOW).toBe(true);
+  await expect(page.locator('#sync-banner')).toHaveClass('hidden', SLOW);
 }
 
 /** A device that has used the account before: its cache, and supabase-js's session. */
@@ -64,9 +76,9 @@ export async function openDevice(browser, baseURL, shared = null) {
 export async function restart({ page, server }) {
   server.log.length = 0;
   await page.reload();
-  await expect(page.locator('#main-app')).toBeVisible();
-  await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/'))).toBe(true);
-  await expect(page.locator('#sync-banner')).toHaveClass('hidden');
+  await expect(page.locator('#main-app')).toBeVisible(SLOW);
+  await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/')), SLOW).toBe(true);
+  await expect(page.locator('#sync-banner')).toHaveClass('hidden', SLOW);
 }
 
 /** Another tab of a device (its storage), on the same tables. */
@@ -171,12 +183,12 @@ export async function restartHeld({ page, server }) {
   server.net.holdSessionReads = new Promise(resolve => { open = resolve; });
   server.log.length = 0;
   await page.reload();
-  await expect(page.locator('#main-app')).toBeVisible();
-  await expect.poll(() => server.log.some(line => line.startsWith('GET /rest/v1/sessions'))).toBe(true);
+  await expect(page.locator('#main-app')).toBeVisible(SLOW);
+  await expect.poll(() => server.log.some(line => line.startsWith('GET /rest/v1/sessions')), SLOW).toBe(true);
   return async (banner = 'hidden') => {
     server.net.holdSessionReads = null;
     open();
-    await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/'))).toBe(true);
-    await expect(page.locator('#sync-banner')).toHaveClass(banner);
+    await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/')), SLOW).toBe(true);
+    await expect(page.locator('#sync-banner')).toHaveClass(banner, SLOW);
   };
 }

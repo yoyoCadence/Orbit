@@ -14,10 +14,12 @@
 import { test, expect } from '@playwright/test';
 import {
   X, Y, Z, openDevice, openTab, restart, completeTask, undoSession,
-  serverSessions, localSessions, pendingSessions, sessionWrites,
+  serverSessions, localSessions, pendingSessions, sessionWrites, DEVICE_TEST_TIMEOUT,
 } from './support/taskDevices.js';
 
 test.describe('BUG-210 a save from a session list older than the cache', () => {
+  test.describe.configure({ timeout: DEVICE_TEST_TIMEOUT });   // TEST-203
+
   test('(a) right after a pull, before the app has read it: a session undone on another device does not come back', async ({ browser, baseURL }) => {
     test.slow();
     const one = await openDevice(browser, baseURL);
