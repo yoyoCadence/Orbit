@@ -41,8 +41,8 @@ npx playwright test --repeat-each=3 <file>                 # 檢查是否穩定
 | `test201-offline-sync.test.js` | 帳號離線時完成任務：排隊、「N 筆待同步」、伺服器收不到；連線後送出一次，上傳完成後才顯示已更新。離線重新開啟（service worker）佇列還在；連線但伺服器失敗、或只有紀錄的上傳失敗時「同步暫停 · N 筆待同步」，下次連線送出。真的 Supabase client 對 `support/fakeSupabase.js`（TEST-201） |
 | `test202-sign-in-switch.test.js` | 登入與同一台裝置換帳號：密碼錯誤的提示；新裝置登入從伺服器載入那個帳號；換帳號時 A 的資料跟著 A 離開、B 只看到自己的、B 名下的列沒有任何 A 的資料（紀錄、名稱、XP、精力）；A 離線完成的紀錄在登出、B 使用之後仍保留，A 回來時送出一次、XP 與精力在 A 名下；伺服器上沒有任務的帳號進入設定、寫入的都是那個帳號的（TEST-202） |
 | `bug128-s-since.test.js` | 任務改成 S 級的那一天跨裝置同步（`tasks.s_since`）：另一台裝置今天改的算進這台的每日上限；伺服器還沒有這個欄位（migration 020 套用前）時照樣存進雲端（BUG-128） |
-| `bug155-stored-session-guest.test.js` | 這台裝置存著訪客的資料、又存著某個帳號的 session：token 有效、已過期、或只剩最後 90 秒而更新失敗，開啟時都保留訪客、在這台裝置結束那個 session，不讀寫那個帳號；以連結登入、載入失敗後，照提示重新整理同一個分頁會載入那個帳號，關掉 app 再開則保留訪客（真的 supabase-js 的事件順序；BUG-155） |
-| `support/fakeSupabase.js` | TEST-201／202 共用的 Supabase 假伺服器：PostgREST（profiles、tasks、sessions、energy；欄位取自 `pwa/db/*.sql`；RLS 依 `002_rls_policies.sql`，只能讀寫自己的列，寫入別人的列被拒並記下；一個寫入全有或全無）與 GoTrue（密碼登入、更新、登出撤銷 refresh token）。`missingColumns` 可以模擬還沒套用某個 migration 的伺服器。不檢查型別、NOT NULL、CHECK、外鍵 |
+| `bug155-stored-session-guest.test.js` | 這台裝置存著訪客的資料、又存著某個帳號的 session：token 有效、已過期、或只剩最後 90 秒而更新失敗，開啟時都保留訪客、在這台裝置結束那個 session，開啟的分頁不讀寫那個帳號；連結再登入同一個帳號（新的 token）照舊載入；以連結登入、載入失敗後，照提示重新整理同一個分頁會載入那個帳號，關掉 app 再開則保留訪客（真的 supabase-js 的事件順序；BUG-155） |
+| `support/fakeSupabase.js` | TEST-201／202 共用的 Supabase 假伺服器：PostgREST（profiles、tasks、sessions、energy；欄位取自 `pwa/db/*.sql`；RLS 依 `002_rls_policies.sql`，只能讀寫自己的列，寫入別人的列被拒並記下；一個寫入全有或全無）與 GoTrue（密碼登入、更新，每次給新的 access token；登出撤銷 refresh token）。`missingColumns` 可以模擬還沒套用某個 migration 的伺服器。不檢查型別、NOT NULL、CHECK、外鍵，refresh token 不輪替 |
 
 `support/`：
 
