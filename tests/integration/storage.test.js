@@ -445,15 +445,24 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
     });
     beforeEach(() => {
       const setItem = Storage.prototype.setItem;
-      quota = { full: true };
+      quota = { full: true, cache: false };
       setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
-        if (quota.full && String(key).startsWith('yoyo_taskSyncPending')) {
+        if ((quota.full && String(key).startsWith('yoyo_taskSyncPending'))
+          || (quota.cache && key === 'yoyo_tasks')) {
           throw new globalThis.DOMException('full', 'QuotaExceededError');
         }
         return setItem.call(this, key, value);
       });
     });
-    afterEach(() => setItemSpy.mockRestore());
+    // What this page keeps in memory outlives the test: a save once there is
+    // room stores it in a snapshot (localStorage is cleared before each test).
+    afterEach(async () => {
+      setItemSpy.mockRestore();
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+      mockFrom.mockImplementation(() => chain);
+      storage.saveTasks(lsGet('tasks') ?? []);
+      await flushPromises();
+    });
 
     /** T1 changed, its snapshot not stored, its upload failed: only the cache has it. */
     async function lostUpload() {
@@ -469,9 +478,11 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
 
     it('the change is sent again by a save that changes nothing (a drag), until confirmed', async () => {
       await lostUpload();
+      expect(storage.getPendingSyncSummary('user-abc').tasks).toBe(true);
       storage.saveTasks([T2, { ...T1, name: '讀書 B' }, T3]);
       await flushPromises();
       expect(upserted()).toEqual([{ t1: '讀書 B' }]);
+      expect(storage.getPendingSyncSummary('user-abc').tasks).toBe(false);
 
       storage.saveTasks([{ ...T1, name: '讀書 B' }, T2, T3]);    // confirmed: nothing left
       await flushPromises();
@@ -520,6 +531,28 @@ describe('storage.saveTasks() sends only what it adds, changes or removes (BUG-2
       await flushPromises();
       expect(chain.upsert).not.toHaveBeenCalled();
       expect(chain.in).toHaveBeenCalledWith('id', ['t1']);
+    });
+
+    it('added when neither the cache nor the snapshot could be stored, then deleted: its delete goes, and the next pull does not bring it back', async () => {
+      quota.cache = true;
+      failUpserts();
+      const N = makeTask({ id: 'tn', name: '新任務' });
+      storage.saveTasks([T1, T2, T3, N]);
+      await flushPromises();
+      expect(upserted()).toEqual([{ tn: '新任務' }]);
+      expect(lsGet('tasks').map(t => t.id)).toEqual(['t1', 't2', 't3']);
+
+      chain.upsert = vi.fn(() => Promise.resolve({ data: null, error: null }));
+      storage.saveTasks([T1, T2, T3]);
+      await flushPromises();
+      expect(chain.upsert).not.toHaveBeenCalled();
+      expect(chain.in).toHaveBeenCalledWith('id', ['tn']);
+
+      quota.cache = false;
+      const tasksChain = makeChain([toDbTask(T1), toDbTask(T2), toDbTask(T3)]);
+      mockFrom.mockImplementation(table => (table === 'tasks' ? tasksChain : makeChain(null)));
+      await db.loadFromRemote('user-abc');
+      expect(tasksChain.upsert).not.toHaveBeenCalled();
     });
 
     it('the next pull sends it first, so the pull does not overwrite it', async () => {

@@ -381,7 +381,8 @@ export function getPendingSyncSummary(ownerId) {
   const sessions = loadOwnerPendingSessions(ownerId).length;
   const deletions = Object.values(loadSessionDeletionLog(ownerId))
     .filter(entry => !entry.remoteConfirmedAt).length;
-  const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY);
+  // Also changes kept in this page's memory, their snapshot not stored (BUG-206).
+  const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY) || _unstoredTaskChanges.has(ownerId);
   const profile = hasSnapshot(PROFILE_SYNC_PENDING_KEY);
   const energy = hasSnapshot(ENERGY_SYNC_PENDING_KEY);
   return {
@@ -1303,8 +1304,12 @@ export const storage = {
       ...changedHere,
       ...list.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)),
     ];
-    // A task without an id (none is made so) has no row to delete.
-    const removedIds = before.filter(p => !list.find(n => n.id === p.id)).map(p => p.id).filter(Boolean);
+    const removedIds = [...new Set([
+      ...before.filter(p => !list.find(n => n.id === p.id)).map(p => p.id),
+      // An unstored change of a task deleted since: the cache may never have
+      // held it (its write failed too), and the next pull would bring it back.
+      ...[...(unstored?.keys() ?? [])].filter(id => !list.some(task => task?.id === id)),
+    ])].filter(Boolean);    // a task without an id (none is made so) has no row to delete
     // Nothing added, changed or removed (a drag only orders this device's
     // list), and nothing from an earlier save still waiting: nothing to send.
     if (!changed.length && !removedIds.length
