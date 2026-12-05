@@ -382,6 +382,65 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
     expect(storage.getTasks()[0]).not.toHaveProperty('iconImg');
   });
 
+  describe('the order of the tasks (BUG-208)', () => {
+    const row = id => ({
+      id, name: id, category: 'focus', impact_type: 'task', task_nature: 'growth', value: 'A',
+      difficulty: 1, resistance: 1, emoji: null, daily_xp_cap: 300, cooldown_minutes: 0, min_effective_minutes: 25,
+      is_default: false, reason: null, success_criteria: null, value_confidence: 100, created_at: '2026-03-01',
+    });
+    const order = () => storage.getTasks().map(t => t.id);
+    afterEach(() => { delete tableData.tasks; });
+
+    it('keeps this device\'s order; tasks it does not list come after, in the server\'s order; deleted ones go', async () => {
+      tableData.tasks = ['a', 'b', 'new-1', 'c', 'new-2'].map(row);       // as created
+      localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+      localStorage.setItem('yoyo_tasks', JSON.stringify(['c', 'gone', 'a', 'b'].map(id => ({ id, value: 'A' }))));
+      await db.loadFromRemote('uid-1');
+      expect(order()).toEqual(['c', 'a', 'b', 'new-1', 'new-2']);
+    });
+
+    it('keeps an order dragged while the pull ran', async () => {
+      let queried = false;
+      Object.defineProperty(tableData, 'tasks', {
+        configurable: true, enumerable: true,
+        get() { queried = true; return ['a', 'b', 'c'].map(row); },
+      });
+      localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+      localStorage.setItem('yoyo_tasks', JSON.stringify(['a', 'b', 'c'].map(id => ({ id, value: 'A' }))));
+      const assertOwner = db._assertOwner;
+      const spy = vi.spyOn(db, '_assertOwner').mockImplementation(async function (...args) {
+        if (queried) localStorage.setItem('yoyo_tasks', JSON.stringify(['b', 'c', 'a'].map(id => ({ id, value: 'A' }))));
+        return assertOwner.apply(this, args);
+      });
+      try {
+        await db.loadFromRemote('uid-1');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(order()).toEqual(['b', 'c', 'a']);
+    });
+
+    it('does not take another owner\'s order', async () => {
+      tableData.tasks = ['a', 'b'].map(row);
+      localStorage.setItem('yoyo_user', JSON.stringify({ id: 'guest-1', name: 'Guest' }));
+      localStorage.setItem('yoyo_tasks', JSON.stringify(['b', 'a'].map(id => ({ id, value: 'A' }))));
+      await db.loadFromRemote('uid-1');
+      expect(order()).toEqual(['a', 'b']);
+    });
+
+    it('a cached list that is not a list, or holds the same task twice: the server\'s order, once each', async () => {
+      tableData.tasks = ['a', 'b', 'c'].map(row);
+      localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+      localStorage.setItem('yoyo_tasks', JSON.stringify({ broken: true }));
+      await db.loadFromRemote('uid-1');
+      expect(order()).toEqual(['a', 'b', 'c']);
+
+      localStorage.setItem('yoyo_tasks', JSON.stringify(['c', null, 'a', 'c'].map(id => (id ? { id, value: 'A' } : null))));
+      await db.loadFromRemote('uid-1');
+      expect(order()).toEqual(['c', 'a', 'b']);
+    });
+  });
+
   it('session row 逐欄映射（本機無資料時 merge 結果＝remote 映射）', async () => {
     tableData.sessions = [{
       id: 's-1', task_id: 't-1', task_name: '深度學習', task_emoji: '📚',
