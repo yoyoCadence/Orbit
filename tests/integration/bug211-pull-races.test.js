@@ -1,0 +1,443 @@
+// @vitest-environment jsdom
+/**
+ * BUG-211 (#339 review): a pull and what this device does while it runs, on a
+ * small sessions table whose query reads the rows when it runs and whose
+ * answer, and the energy push before it, can be held. The cases of
+ * storage.test.js ('a session undone or completed while a pull runs') hold the
+ * answer only; these also act before the queries, when the cache was not this
+ * account's at the start, and when the pull stops before it writes.
+ * Real storage.js; the Supabase client is faked.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const mockGetSession = vi.hoisted(() => vi.fn(() => Promise.resolve({ data: { session: null } })));
+const mockFrom = vi.hoisted(() => vi.fn());
+vi.mock('../../pwa/js/supabase.js', () => ({
+  supabase: { auth: { getSession: mockGetSession }, from: mockFrom, storage: { from: vi.fn() } },
+}));
+
+import { storage, db, OwnerSessionChangedError } from '../../pwa/js/storage.js';
+import { clearSessionDeletion, recordSessionDeletion } from '../../pwa/js/platform/sessionDeletionLog.js';
+
+const PREFIX = 'yoyo_';
+const OWNER = 'user-abc';
+const PENDING = `sessionSyncPending:${OWNER}`;
+const lsGet = key => { try { return JSON.parse(localStorage.getItem(PREFIX + key)); } catch { return null; } };
+const lsSet = (key, val) => localStorage.setItem(PREFIX + key, JSON.stringify(val));
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+const ids = list => (list ?? []).map(session => session.id).sort();
+const makeSession = overrides => ({
+  id: 's1', taskId: 't1', taskName: '讀書', taskEmoji: '📚', date: '2026-04-13', startedAt: '', completedAt: '',
+  durationMinutes: 30, result: 'complete', baseXP: 20, finalXP: 20, energyCost: 5, energyGain: 0,
+  impactType: 'task', taskNature: 'growth', value: 'A', resistance: 1.2, isProductiveXP: true, ...overrides,
+});
+const PROFILE_DB = { user_id: OWNER, name: 'Alice', avatar_url: null, total_xp: 150, created_at: '2026-01-01' };
+const ENERGY_DB = { current_energy: 80, max_energy: 100, last_reset_date: '2026-04-13' };
+const serverRow = id => ({
+  id, user_id: OWNER, task_id: null, task_name: 'x', date: '2026-04-13', duration_minutes: 30,
+  result: 'complete', base_xp: 20, final_xp: 20, energy_cost: 5, energy_gain: 0, impact_type: 'task',
+});
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+/** The sessions table; `holdAnswer` and `holdEnergyPush` are deferreds the test releases. */
+function makeServer() {
+  const rows = new Map();
+  const server = {
+    rows, holdAnswer: null, holdEnergyPush: null, holdDelete: null, deleting: false,
+    insertMode: 'ok', heldInserts: [], inserts: [], queried: false,
+  };
+  const sessions = () => {
+    let op = 'select';
+    const filters = {};
+    const chain = {
+      select: () => chain,
+      in: () => chain,
+      eq: (key, value) => { filters[key] = value; return chain; },
+      delete: () => { op = 'delete'; return chain; },
+      order: () => {
+        server.queried = true;
+        const read = [...rows.values()];
+        return (server.holdAnswer ? server.holdAnswer.promise : Promise.resolve()).then(() => ({ data: read, error: null }));
+      },
+      insert: row => {
+        server.inserts.push(row.id);
+        if (server.insertMode === 'fail') return Promise.resolve({ data: null, error: new Error('offline') });
+        if (server.insertMode === 'hold') {
+          const reply = deferred();
+          server.heldInserts.push(() => { rows.set(row.id, row); reply.resolve({ data: null, error: null }); });
+          return reply.promise;
+        }
+        rows.set(row.id, row);
+        return Promise.resolve({ data: null, error: null });
+      },
+      then: (resolve, reject) => {
+        if (op !== 'delete') return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+        server.deleting = true;
+        return (server.holdDelete ? server.holdDelete.promise : Promise.resolve())
+          .then(() => { rows.delete(filters.id); return { data: null, error: null }; })
+          .then(resolve, reject);
+      },
+    };
+    return chain;
+  };
+  const table = data => {
+    const chain = {
+      select: () => chain,
+      eq: () => chain,
+      single: () => Promise.resolve({ data, error: null }),
+      order: () => Promise.resolve({ data: [], error: null }),
+      upsert: () => (server.holdEnergyPush && data === ENERGY_DB ? server.holdEnergyPush.promise : Promise.resolve())
+        .then(() => ({ data: null, error: null })),
+    };
+    return chain;
+  };
+  mockFrom.mockImplementation(name => {
+    if (name === 'sessions') return sessions();
+    if (name === 'profiles') return table(PROFILE_DB);
+    if (name === 'energy') return table(ENERGY_DB);
+    return table(null);
+  });
+  return server;
+}
+
+/** Undone here, as sessionFlow.js does: the log, the save, the delete confirmed, the log cleared. */
+async function undoHere(memory, sessionId) {
+  recordSessionDeletion(OWNER, sessionId, '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+  storage.saveSessions(memory.filter(session => session.id !== sessionId), OWNER);
+  await db.deleteSession(sessionId, OWNER);
+  clearSessionDeletion(OWNER, sessionId);
+}
+
+/** An energy change waiting: the pull pushes it before its queries. */
+const energyWaiting = () => lsSet(`energySyncPending:${OWNER}`, {
+  ownerId: OWNER, value: { currentEnergy: 50, maxEnergy: 100, lastResetDate: '2026-04-13' },
+});
+
+let server;
+beforeEach(() => {
+  localStorage.clear();
+  storage.getSessions({ forPage: true });
+  vi.clearAllMocks();
+  mockGetSession.mockResolvedValue({ data: { session: { user: { id: OWNER } } } });
+  lsSet('user', { id: OWNER });
+  lsSet(`sessionSyncCutover:v1.21:${OWNER}`, { ownerId: OWNER, completed: true });
+  server = makeServer();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+describe('before the queries: while the pull pushes what was waiting', () => {
+  it('a session completed, uploaded and seen by the query, then undone before the answer: not written back', async () => {
+    lsSet('sessions', []);
+    energyWaiting();
+    const memory = storage.getSessions({ forPage: true });
+    server.holdEnergyPush = deferred();
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await flush();
+
+    storage.saveSessions([...memory, makeSession({ id: 's2' })], OWNER);
+    await flush();
+    server.holdEnergyPush.resolve();
+    await vi.waitFor(() => expect(server.queried).toBe(true));        // the query read s2
+    await undoHere(storage.getSessions({ forPage: true }), 's2');
+    server.holdAnswer.resolve();
+    await pull;
+    await flush();
+
+    expect(ids(lsGet('sessions'))).toEqual([]);
+    expect(server.rows.has('s2')).toBe(false);
+  });
+
+  it('a session waiting when the pull started, undone then: not sent', async () => {
+    lsSet('sessions', [makeSession({ id: 's1', _syncPending: true })]);
+    lsSet(PENDING, { ownerId: OWNER, value: [makeSession({ id: 's1' })] });
+    energyWaiting();
+    const memory = storage.getSessions({ forPage: true });
+    server.holdEnergyPush = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await flush();
+
+    await undoHere(memory, 's1');
+    server.holdEnergyPush.resolve();
+    await pull;
+    await flush();
+
+    expect(server.inserts).toEqual([]);
+    expect(ids(lsGet('sessions'))).toEqual([]);
+    expect(lsGet(PENDING)).toBeNull();
+  });
+
+  it('a session completed, its upload failing: kept, and waiting', async () => {
+    lsSet('sessions', []);
+    energyWaiting();
+    const memory = storage.getSessions({ forPage: true });
+    server.holdEnergyPush = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await flush();
+
+    server.insertMode = 'fail';
+    storage.saveSessions([...memory, makeSession({ id: 's2' })], OWNER);
+    await flush();
+    server.holdEnergyPush.resolve();
+    await pull;
+    await flush();
+
+    expect(ids(lsGet('sessions'))).toEqual(['s2']);
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['s2']);
+  });
+
+  it('a session completed, its upload confirmed only after the query: kept, not sent again', async () => {
+    lsSet('sessions', []);
+    energyWaiting();
+    const memory = storage.getSessions({ forPage: true });
+    server.holdEnergyPush = deferred();
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await flush();
+
+    server.insertMode = 'hold';
+    storage.saveSessions([...memory, makeSession({ id: 's2' })], OWNER);
+    await flush();
+    server.holdEnergyPush.resolve();
+    await vi.waitFor(() => expect(server.queried).toBe(true));        // the query did not see s2
+    server.heldInserts.forEach(confirm => confirm());
+    await flush();
+    expect(lsGet(PENDING)).toBeNull();                                // its upload is confirmed
+    server.holdAnswer.resolve();
+    await pull;
+    await flush();
+
+    expect(ids(lsGet('sessions'))).toEqual(['s2']);
+    expect(server.inserts).toEqual(['s2']);
+  });
+});
+
+describe('the cache was not this account\'s when the pull started (signed out: a sign-in in two tabs)', () => {
+  beforeEach(() => {
+    localStorage.removeItem(`${PREFIX}user`);
+    lsSet(PENDING, { ownerId: OWNER, value: [makeSession({ id: 'x1' })] });
+    server.holdAnswer = deferred();
+  });
+
+  it('a waiting session the other tab\'s pull uploaded meanwhile: kept, not sent again', async () => {
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    // The other tab's load finished first: it wrote the cache, and its upload of x1 was confirmed.
+    server.rows.set('x1', serverRow('x1'));
+    lsSet('user', { id: OWNER });
+    lsSet('sessions', [makeSession({ id: 'x1' })]);
+    localStorage.removeItem(`${PREFIX}${PENDING}`);
+    server.holdAnswer.resolve();
+    await pull;
+    await flush();
+
+    expect(ids(lsGet('sessions'))).toEqual(['x1']);
+    expect(lsGet('sessions')[0]._syncPending).toBeUndefined();
+    expect(lsGet(PENDING)).toBeNull();
+    expect(server.inserts).toEqual([]);
+  });
+
+  it('a waiting session the other tab undid meanwhile: not written back, not sent', async () => {
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    lsSet('user', { id: OWNER });
+    lsSet('sessions', []);
+    localStorage.removeItem(`${PREFIX}${PENDING}`);
+    server.holdAnswer.resolve();
+    await pull;
+    await flush();
+
+    expect(ids(lsGet('sessions'))).toEqual([]);
+    expect(lsGet(PENDING)).toBeNull();
+    expect(server.inserts).toEqual([]);
+  });
+
+  it('the other tab\'s cache: its sessions are not taken for ones added here', async () => {
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    lsSet('user', { id: OWNER });
+    lsSet('sessions', [makeSession({ id: 'x1', _syncPending: true }), makeSession({ id: 'other' })]);
+    server.holdAnswer.resolve();
+    await pull;
+    await flush();
+
+    // As before BUG-211: what the answer and this pull had; 'other' comes with the next pull.
+    expect(ids(lsGet('sessions'))).toEqual(['x1']);
+  });
+});
+
+describe('while the pull waits for the answer', () => {
+  it('a session completed while the cache cannot be written (storage full), its upload failing: kept from the pending list', async () => {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+
+    server.insertMode = 'fail';
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}sessions`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    storage.saveSessions([...memory, makeSession({ id: 's2' })], OWNER);
+    await flush();
+    spy.mockRestore();
+    expect(ids(lsGet('sessions'))).toEqual([]);
+    server.holdAnswer.resolve();
+    await pull;
+    await flush();
+
+    expect(ids(lsGet('sessions'))).toEqual(['s2']);
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['s2']);
+  });
+
+  it('a session marked waiting meanwhile (its upload failed), whatever the cache had: kept waiting', async () => {
+    // In the cache, not waiting, and not on the server when the pull started.
+    lsSet('sessions', [makeSession({ id: 's3' })]);
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    lsSet(PENDING, { ownerId: OWNER, value: [makeSession({ id: 's3' })] });
+    server.holdAnswer.resolve();
+    await pull;
+    await flush();
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['s3']);
+    expect(ids(lsGet('sessions'))).toEqual(['s3']);
+  });
+
+  it('a session completed, its upload still on its way: the sync result waits for it', async () => {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+
+    server.insertMode = 'hold';
+    storage.saveSessions([...memory, makeSession({ id: 's2' })], OWNER);
+    server.holdAnswer.resolve();
+    const loaded = await pull;
+    let settled = false;
+    loaded.backfilled.then(() => { settled = true; });
+    await flush();
+    expect(settled).toBe(false);                                         // what app.js reads after it
+    server.heldInserts.forEach(confirm => confirm());
+    await loaded.backfilled;
+
+    expect(storage.getPendingSyncSummary(OWNER).sessions).toBe(0);
+  });
+});
+
+describe('a pull that stops before it writes (the account changed)', () => {
+  it('a session only the cache marked as waiting (v1.21 cutover) stays in the pending list, after a sign-out too', async () => {
+    localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
+    lsSet('sessions', [makeSession({ id: 'legacy' })]);                // before v1.21: no mark
+    lsSet(PENDING, { ownerId: OWNER, value: [makeSession({ id: 'p1' })] });   // and one waiting
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    mockGetSession.mockResolvedValue({ data: { session: null } });     // signed out in another tab
+    server.holdAnswer.resolve();
+    await expect(pull).rejects.toBeInstanceOf(OwnerSessionChangedError);
+    storage.clearAll();
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['legacy', 'p1']);
+  });
+
+  it('signed out in another tab while the queries run (the cache cleared): one only the cache marked as waiting is still queued', async () => {
+    localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
+    lsSet('sessions', [makeSession({ id: 'legacy' })]);
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    storage.clearAll();
+    server.holdAnswer.resolve();
+    await expect(pull).rejects.toBeInstanceOf(OwnerSessionChangedError);
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['legacy']);
+    expect(server.inserts).toEqual([]);
+  });
+
+  it('…but not one undone before that sign-out, its delete still to confirm', async () => {
+    localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
+    lsSet('sessions', [makeSession({ id: 'legacy' }), makeSession({ id: 'kept' })]);
+    const memory = storage.getSessions({ forPage: true });
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    recordSessionDeletion(OWNER, 'legacy', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    storage.saveSessions(memory.filter(session => session.id !== 'legacy'), OWNER);
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    storage.clearAll();
+    server.holdAnswer.resolve();
+    await expect(pull).rejects.toBeInstanceOf(OwnerSessionChangedError);
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['kept']);
+  });
+
+  it('one it queued that another tab\'s pull uploads before this one writes: not sent again', async () => {
+    localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
+    lsSet('sessions', [makeSession({ id: 'legacy' })]);
+    // An undo still to confirm: the pull retries its delete before it writes.
+    recordSessionDeletion(OWNER, 'undone', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    server.holdDelete = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.deleting).toBe(true));
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['legacy']);              // queued
+    // The other tab's pull sent it, and it was confirmed (clearSessionSyncPending).
+    server.rows.set('legacy', serverRow('legacy'));
+    localStorage.removeItem(`${PREFIX}${PENDING}`);
+    server.holdDelete.resolve();
+    await pull;
+    await flush();
+
+    expect(server.inserts).toEqual([]);
+    expect(ids(lsGet('sessions'))).toEqual(['legacy']);
+    expect(lsGet(PENDING)).toBeNull();
+  });
+
+  it('one undone before the answer is not queued by it', async () => {
+    localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
+    lsSet('sessions', [makeSession({ id: 'legacy' })]);
+    const memory = storage.getSessions({ forPage: true });
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    await undoHere(memory, 'legacy');
+    server.holdAnswer.resolve();
+    await pull;
+    await flush();
+
+    expect(lsGet(PENDING)).toBeNull();
+    expect(ids(lsGet('sessions'))).toEqual([]);
+    expect(server.inserts).toEqual([]);
+  });
+
+  it('the pending list cannot be written (storage full): one only the cache marked as waiting is still sent', async () => {
+    localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
+    lsSet('sessions', [makeSession({ id: 'legacy' })]);
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}${PENDING}`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    try {
+      await (await db.loadFromRemote(OWNER)).backfilled;
+      await flush();
+    } finally {
+      full.mockRestore();
+    }
+
+    expect(server.inserts).toEqual(['legacy']);
+    expect(server.rows.has('legacy')).toBe(true);
+    expect(ids(lsGet('sessions'))).toEqual(['legacy']);
+  });
+});
