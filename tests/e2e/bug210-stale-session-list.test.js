@@ -13,11 +13,13 @@
 
 import { test, expect } from '@playwright/test';
 import {
-  X, Y, Z, openDevice, openTab, restart, completeTask, undoSession,
-  serverSessions, localSessions, pendingSessions, sessionWrites,
+  X, Y, Z, openDevice, openTab, restart, restartHoldingProCheck, completeTask, undoSession,
+  serverSessions, localSessions, pendingSessions, sessionWrites, SLOW, DEVICE_TEST_TIMEOUT,
 } from './support/taskDevices.js';
 
 test.describe('BUG-210 a save from a session list older than the cache', () => {
+  test.describe.configure({ timeout: DEVICE_TEST_TIMEOUT });   // TEST-203
+
   test('(a) right after a pull, before the app has read it: a session undone on another device does not come back', async ({ browser, baseURL }) => {
     test.slow();
     const one = await openDevice(browser, baseURL);
@@ -35,12 +37,7 @@ test.describe('BUG-210 a save from a session list older than the cache', () => {
 
     // Device 2 starts again: its cached boot shows the sessions it had, then
     // pulls. The Pro check after the pull waits until released.
-    let release;
-    two.server.net.holdRpc = new Promise(resolve => { release = resolve; });
-    two.server.log.length = 0;
-    await two.page.reload();
-    await expect(two.page.locator('#main-app')).toBeVisible();
-    await expect.poll(() => two.server.log.some(line => line.startsWith('POST /rest/v1/rpc/'))).toBe(true);
+    const release = await restartHoldingProCheck(two);
     expect(await localSessions(two.page)).toEqual([]);                        // the pull wrote the cache
     await expect(two.page.locator(`.session-del-btn[data-session-id="${s1}"]`)).toHaveCount(1);   // not read yet
 
@@ -50,10 +47,9 @@ test.describe('BUG-210 a save from a session list older than the cache', () => {
     expect(serverSessions(one.server)).toEqual([s2]);
     expect(await localSessions(two.page)).toEqual([s2]);
 
-    release();
-    await expect(two.page.locator('#sync-banner')).toHaveClass('hidden');
+    await release();
     await two.page.reload();
-    await expect.poll(() => localSessions(two.page)).toEqual([s2]);
+    await expect.poll(() => localSessions(two.page), SLOW).toEqual([s2]);
     expect(serverSessions(one.server)).toEqual([s2]);
     expect(one.server.violations).toEqual([]);
     expect(two.server.violations).toEqual([]);
@@ -81,8 +77,8 @@ test.describe('BUG-210 a save from a session list older than the cache', () => {
     // The next pull sends it.
     tab.server.net.failSessionWrites = false;
     await one.page.reload();
-    await expect.poll(() => serverSessions(one.server)).toEqual([sA, sB].sort());
-    await expect.poll(() => pendingSessions(one.page)).toEqual([]);
+    await expect.poll(() => serverSessions(one.server), SLOW).toEqual([sA, sB].sort());
+    await expect.poll(() => pendingSessions(one.page), SLOW).toEqual([]);
     expect(await localSessions(one.page)).toEqual([sA, sB].sort());
     expect(one.server.violations).toEqual([]);
     expect(tab.server.violations).toEqual([]);
@@ -110,7 +106,7 @@ test.describe('BUG-210 a save from a session list older than the cache', () => {
     expect(await localSessions(one.page)).toEqual([s2]);
 
     await one.page.reload();
-    await expect.poll(() => localSessions(one.page)).toEqual([s2]);
+    await expect.poll(() => localSessions(one.page), SLOW).toEqual([s2]);
     expect(serverSessions(one.server)).toEqual([s2]);
     expect(one.server.violations).toEqual([]);
     expect(tab.server.violations).toEqual([]);

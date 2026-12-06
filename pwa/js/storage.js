@@ -175,6 +175,94 @@ function clearOwnerPendingSession(ownerId, sessionId) {
   );
 }
 
+function sessionIdsOf(list) {
+  return new Set((Array.isArray(list) ? list : []).filter(session => session?.id).map(session => session.id));
+}
+
+/** BUG-211: the owner's session ids on this device: its cache (null when it is not theirs) and pending list. */
+function sessionSnapshot(ownerId) {
+  return {
+    cacheIds: get('user')?.id === ownerId ? sessionIdsOf(get('sessions')) : null,
+    pendingIds: sessionIdsOf(loadOwnerPendingSessions(ownerId)),
+  };
+}
+
+/**
+ * The uploads `saveSessions()` has started and not finished, by session id: a
+ * pull waits for those it leaves waiting before its sync result is read (or
+ * the result would report them as not sent: #339 review).
+ */
+const _sessionInserts = new Map();
+
+/**
+ * BUG-211 (#339 review): once the server has answered, and before the pull
+ * checks the account again, adds to the pending list the sessions it will send
+ * that are not in it (those the v1.21 cutover marks), as the pull did before
+ * BUG-211: a pull stopped before it writes (the account changed or was signed
+ * out) leaves them there. Never one the list already has or had, nor one
+ * undone since: in the deletion log, or gone from the cache while it is still
+ * this owner's (signed out, the cache is gone: the deletion log decides).
+ * Returns the ids the list now holds (none when it could not be written,
+ * storage being full: the pull still sends them).
+ */
+function queueCacheMarkedSessions(ownerId, candidates, startedWith) {
+  const cachedIds = get('user')?.id === ownerId ? sessionIdsOf(get('sessions')) : null;
+  const pending = loadOwnerPendingSessions(ownerId);
+  const pendingIds = sessionIdsOf(pending);
+  const deleted = new Set(Object.keys(loadSessionDeletionLog(ownerId)));
+  const queued = candidates.filter(session => (
+    !startedWith.pendingIds.has(session.id) && !pendingIds.has(session.id)
+    && (!cachedIds || cachedIds.has(session.id)) && !deleted.has(session.id)
+  ));
+  if (!queued.length) return new Set();
+  saveOwnerPendingSessions(ownerId, [...pending, ...queued]);
+  const stored = sessionIdsOf(loadOwnerPendingSessions(ownerId));
+  return sessionIdsOf(queued.filter(session => stored.has(session.id)));
+}
+
+/**
+ * BUG-211: the owner's sessions this device undid, uploaded or added while a
+ * pull ran. The pull merges what it had when it started (`startedWith`, a
+ * sessionSnapshot) and writes after the server answers: it would put back a
+ * session undone meanwhile (and send it, when it was waiting), and drop one
+ * added meanwhile (for good, when its upload failed).
+ * - goneIds: held when the pull started or when it sent its queries
+ *   (`queriedWith`), and in neither the cache nor the pending list now
+ *   (undone); or in the deletion log. A cache is compared only when it was the
+ *   owner's then and is now, otherwise the pending list alone. (What the pull
+ *   queued itself, `queuedIds`, came from the cache it started with.)
+ * - uploadedIds: left the pending list (as it was at the start, or as the
+ *   pull queued it), still in the cache: its insert was confirmed while the
+ *   pull ran. Not sent again.
+ * - added: new in the pending list; or, when the cache was the owner's at the
+ *   start and is now, new in the cache. Not in the server's answer.
+ * - addedPending: the ones new in the pending list (their save is sending
+ *   them; the next pull sends any that fail).
+ */
+function sessionsChangedDuringPull(ownerId, { startedWith, queriedWith, queuedIds }, remoteIds) {
+  const deleted = new Set(Object.keys(loadSessionDeletionLog(ownerId)));
+  const cache = get('user')?.id === ownerId ? get('sessions') : null;
+  const cacheList = Array.isArray(cache) ? cache.filter(session => session?.id) : [];
+  const cacheIds = cache ? sessionIdsOf(cacheList) : null;
+  const pending = loadOwnerPendingSessions(ownerId);
+  const pendingIds = sessionIdsOf(pending);
+  const pendingThen = new Set([...startedWith.pendingIds, ...queuedIds]);
+  const idsThen = snapshot => [...(cacheIds && snapshot.cacheIds ? snapshot.cacheIds : []), ...snapshot.pendingIds];
+  const nowIds = new Set([...(cacheIds ?? []), ...pendingIds]);
+  const goneIds = new Set([
+    ...deleted,
+    ...[...idsThen(startedWith), ...idsThen(queriedWith)].filter(id => !nowIds.has(id)),
+  ]);
+  const uploadedIds = new Set([...pendingThen].filter(id => !pendingIds.has(id) && !goneIds.has(id)));
+  const notOnServer = session => !remoteIds.has(session.id) && !deleted.has(session.id);
+  const startIds = new Set(idsThen(startedWith));
+  const addedPending = pending.filter(session => !pendingThen.has(session.id) && notOnServer(session));
+  const addedCached = cacheIds && startedWith.cacheIds
+    ? cacheList.filter(session => !startIds.has(session.id) && notOnServer(session))
+    : [];
+  return { goneIds, uploadedIds, added: [...addedCached, ...addedPending], addedPending };
+}
+
 /**
  * A pulled task with this device's fields carried over for the same owner's
  * tasks: `iconImg` (the cloud has no column for it), and `sSince` (the day it
@@ -193,6 +281,23 @@ function withDeviceTaskFields(task, cached) {
   if (cached.sSince && kept.value === 'S' && !(kept.sSince >= cached.sSince)) kept.sSince = cached.sSince;
   if (cached.iconImg) kept.iconImg = cached.iconImg;
   return kept;
+}
+
+/**
+ * BUG-208: the order the tasks were dragged into on Home is this device's
+ * only (`tasks` has no column for it; the server answers in the order they
+ * were created). A pull keeps it: the tasks this device lists stay in its
+ * order, and those it does not list (added on another device) come after
+ * them, in the server's order.
+ */
+function inDeviceOrder(tasks, cached) {
+  const position = new Map();
+  for (const task of Array.isArray(cached) ? cached : []) {
+    if (task?.id && !position.has(task.id)) position.set(task.id, position.size);
+  }
+  const listed = tasks.filter(task => position.has(task.id))
+    .sort((a, b) => position.get(a.id) - position.get(b.id));
+  return [...listed, ...tasks.filter(task => !position.has(task.id))];
 }
 
 // BUG-128: until 020 is applied in production, `tasks` has no `s_since` and
@@ -821,6 +926,9 @@ export const db = {
     } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, userId);
     const sessionDeletionLog = loadSessionDeletionLog(userId);
     const deletedSessionIds = new Set(Object.keys(sessionDeletionLog));
+    // BUG-211: what this device had when the pull started; compared with what
+    // it has when the pull writes (sessionsChangedDuringPull).
+    const startedWith = sessionSnapshot(userId);
     const cachedSessions = localUser?.id === userId
       ? filterDeletedSessions(get('sessions') ?? [], deletedSessionIds)
       : [];
@@ -913,6 +1021,8 @@ export const db = {
       }
     }
 
+    // BUG-211 (#339 review): what the queries may see, after the pushes above.
+    const queriedWith = sessionSnapshot(userId);
     const [profileRes, tasksRes, sessionsRes, energyRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('user_id', userId).single(),
       supabase.from('tasks').select('*').eq('user_id', userId).order('created_at'),
@@ -967,10 +1077,11 @@ export const db = {
           ? { ...session, _syncPending: true }
           : session
       ));
-    const canonicalSessions = mergeSessionsById(remoteSessions, mergeableLocalSessions);
-    const sessionsToBackfill = mergeableLocalSessions
-      .filter(s => s?.id && s._syncPending === true && !remoteIds.has(s.id));
-    saveOwnerPendingSessions(userId, sessionsToBackfill);
+    const queuedIds = queueCacheMarkedSessions(
+      userId,
+      mergeableLocalSessions.filter(s => s?.id && s._syncPending === true && !remoteIds.has(s.id)),
+      startedWith,
+    );
 
     await Promise.allSettled(Object.entries(sessionDeletionLog).map(async ([sessionId, entry]) => {
       if (entry.remoteConfirmedAt) return;
@@ -994,11 +1105,30 @@ export const db = {
     const cachedTasks = localUser?.id === userId ? get('tasks') : null;
     const cachedTaskById = new Map((Array.isArray(cachedTasks) ? cachedTasks : [])
       .filter(t => t?.id).map(t => [t.id, t]));
-    const canonicalTasks = remoteTasks.map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id)));
+    const canonicalTasks = inDeviceOrder(
+      remoteTasks.map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id))), cachedTasks);
+    // BUG-211: likewise for sessions: one undone while the pull ran is not
+    // written back (nor sent, if it was waiting), one added is kept.
+    const changed = sessionsChangedDuringPull(userId, { startedWith, queriedWith, queuedIds }, remoteIds);
+    const kept = session => !changed.goneIds.has(session.id);
+    const canonicalSessions = mergeSessionsById(remoteSessions.filter(kept), [
+      ...mergeableLocalSessions.filter(kept).map(session => {
+        if (!changed.uploadedIds.has(session.id)) return session;
+        const uploaded = { ...session };
+        delete uploaded._syncPending;
+        return uploaded;
+      }),
+      ...changed.added,
+    ]);
+    const sessionsToBackfill = mergeableLocalSessions
+      .filter(s => s?.id && s._syncPending === true && !remoteIds.has(s.id))
+      .filter(s => kept(s) && !changed.uploadedIds.has(s.id));
     if (canonicalUser) set('user', canonicalUser);
     else if (localUser?.id !== userId) remove('user');
     set('tasks', canonicalTasks);
     set('sessions', canonicalSessions);
+    // Sent below; those added while the pull ran are being sent by their save.
+    saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
     if (canonicalEnergy) set('energy', canonicalEnergy);
     else if (localUser?.id !== userId) remove('energy');
     if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
@@ -1013,7 +1143,9 @@ export const db = {
         console.warn('Could not backfill local session after remote load:', err);
         markSessionSyncPending(s.id, userId);
       }));
-    return { backfilled: Promise.all(backfills) };
+    // Left waiting for their save's upload (#339 review).
+    const uploading = changed.addedPending.map(s => _sessionInserts.get(s.id)).filter(Boolean);
+    return { backfilled: Promise.all([...backfills, ...uploading]) };
   },
 
   async upsertProfile(user, expectedOwnerId = user?.id) {
@@ -1500,20 +1632,25 @@ export const storage = {
     // but none this account undid on this device. A session added while the
     // cache could not be written was never this page's (not in removedIds), and
     // could wait there after its undo (#337 review).
-    const deleted = loadSessionDeletionLog(ownerId);
+    const deleted = new Set(Object.keys(loadSessionDeletionLog(ownerId)));
     saveOwnerPendingSessions(ownerId, [
       ...loadOwnerPendingSessions(ownerId).filter(session => !removedIds.has(session.id)),
       ...merged.filter(session => session?._syncPending === true),
-    ].filter(session => !deleted[session?.id]));
-    s.filter(ns => newIds.has(ns.id))
-     .forEach(ns => db.insertSession(ns, ownerId)
-       .then(inserted => {
-         if (inserted) clearSessionSyncPending(ns.id, ownerId);
-       })
-       .catch(err => {
-         console.error(err);
-         markSessionSyncPending(ns.id, ownerId);
-       }));
+    ].filter(session => !deleted.has(session?.id)));
+    s.filter(ns => newIds.has(ns.id)).forEach(ns => {
+      const upload = db.insertSession(ns, ownerId)
+        .then(inserted => {
+          if (inserted) clearSessionSyncPending(ns.id, ownerId);
+        })
+        .catch(err => {
+          console.error(err);
+          markSessionSyncPending(ns.id, ownerId);
+        })
+        .finally(() => {
+          if (_sessionInserts.get(ns.id) === upload) _sessionInserts.delete(ns.id);
+        });
+      _sessionInserts.set(ns.id, upload);
+    });
     return true;
   },
 

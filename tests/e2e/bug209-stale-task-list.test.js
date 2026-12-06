@@ -14,7 +14,8 @@ import { test, expect } from '@playwright/test';
 import { TODAY } from './support/seed.js';
 import { SESSION_KEY, fakeSupabase, profileRow, energyRow, sessionFor } from './support/fakeSupabase.js';
 import {
-  X, Y, Z, openDevice, openTab, deleteTask, renameTask, addTask, serverTasks, localTasks,
+  X, Y, Z, openDevice, openTab, restartHoldingProCheck, deleteTask, renameTask, addTask, serverTasks, localTasks,
+  SLOW, DEVICE_TEST_TIMEOUT,
 } from './support/taskDevices.js';
 
 /** Device 1's changes, once the server has them. Returns W's id. */
@@ -33,6 +34,8 @@ async function stillListsX(page) {
 }
 
 test.describe('BUG-209 a save from a list older than the cache', () => {
+  test.describe.configure({ timeout: DEVICE_TEST_TIMEOUT });   // TEST-203
+
   test('(a) right after a pull, before the app has read it: only the change made here is sent', async ({ browser, baseURL }) => {
     test.slow();
     const one = await openDevice(browser, baseURL);
@@ -42,12 +45,7 @@ test.describe('BUG-209 a save from a list older than the cache', () => {
 
     // Device 2 starts again: its cached boot shows the list it had, then pulls.
     // The Pro check after the pull waits until released.
-    let release;
-    two.server.net.holdRpc = new Promise(resolve => { release = resolve; });
-    two.server.log.length = 0;
-    await two.page.reload();
-    await expect(two.page.locator('#main-app')).toBeVisible();
-    await expect.poll(() => two.server.log.some(line => line.startsWith('POST /rest/v1/rpc/'))).toBe(true);
+    const release = await restartHoldingProCheck(two);
     expect(await localTasks(two.page)).toEqual(serverTasks(one.server));     // the pull wrote the cache
     await stillListsX(two.page);                                             // the app has not read it
 
@@ -56,10 +54,9 @@ test.describe('BUG-209 a save from a list older than the cache', () => {
     expect(serverTasks(one.server)).toEqual(agreed);
     expect(await localTasks(two.page)).toEqual(agreed);
 
-    release();
-    await expect(two.page.locator('#sync-banner')).toHaveClass('hidden');
+    await release();
     await expect.poll(() => localTasks(two.page)).toEqual(agreed);
-    await expect(two.page.locator(`#tasks-list [data-del="${X}"]`)).toHaveCount(0);
+    await expect(two.page.locator(`#tasks-list [data-del="${X}"]`)).toHaveCount(0, SLOW);   // the app read the cache
     expect(serverTasks(one.server)).toEqual(agreed);
     expect(one.server.violations).toEqual([]);
     expect(two.server.violations).toEqual([]);
@@ -77,7 +74,7 @@ test.describe('BUG-209 a save from a list older than the cache', () => {
 
     // The second tab starts again and pulls; the first has not reloaded.
     await twoTab.page.reload();
-    await expect.poll(() => localTasks(twoTab.page)).toEqual(serverTasks(one.server));
+    await expect.poll(() => localTasks(twoTab.page), SLOW).toEqual(serverTasks(one.server));
     await stillListsX(two.page);
 
     await renameTask(two.page, Y, '讀書 20 頁');
@@ -86,7 +83,7 @@ test.describe('BUG-209 a save from a list older than the cache', () => {
     expect(await localTasks(two.page)).toEqual(agreed);
 
     await two.page.reload();
-    await expect.poll(() => localTasks(two.page)).toEqual(agreed);
+    await expect.poll(() => localTasks(two.page), SLOW).toEqual(agreed);
     await expect(two.page.locator(`#tasks-list [data-del="${X}"]`)).toHaveCount(0);
     expect(one.server.violations).toEqual([]);
     expect(two.server.violations).toEqual([]);
