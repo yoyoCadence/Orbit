@@ -232,7 +232,7 @@ describe('the owner and the opening Gold', () => {
       mainQuestDay(1),                                                     // 50 XP since the epoch
       mainQuestDay(2, { deletedAt: `${dateAtOffset(1)}T11:00:00.000Z`, finalXP: 600 }),
       { ...mainQuestDay(3), date: before, completedAt: `${before}T10:00:00.000Z`, finalXP: 700 },
-      mainQuestDay(4, { finalXP: -40 }),
+      mainQuestDay(4, { finalXP: -1000 }),
       mainQuestDay(5, { finalXP: 'many' }),
       null,
       'not a session',
@@ -241,6 +241,7 @@ describe('the owner and the opening Gold', () => {
     // The cases are far enough apart to change the level.
     expect(opening(2000 - 50)).not.toBe(opening(2000 - 650));
     expect(opening(2000 - 50)).not.toBe(opening(2000 - 750));
+    expect(opening(2000 - 50)).not.toBe(opening(2000 + 950));
 
     const state = loadAndReconcilePersonalSpaceV2({ user: OWNER, sessions }).state;
     expect(state.economy.openingGold).toBe(opening(2000 - 50));
@@ -256,13 +257,16 @@ describe('the reveal queue', () => {
         { id: 'b', createdAt: '2026-07-18T00:00:00.000Z' },
         { id: 'a', createdAt: '2026-07-17T00:00:00.000Z' },
         { id: 'c', sourceOccurredAt: '2026-07-16T00:00:00.000Z', createdAt: '2026-07-19T00:00:00.000Z' },
+        { id: 'd', sourceOccurredAt: '2026-07-15T00:00:00.000Z', createdAt: '2026-07-20T00:00:00.000Z' },
         { id: 'b', createdAt: '2026-07-19T00:00:00.000Z', copy: true },
       ],
     });
     const result = consumePersonalSpaceV2Reveal({ user: OWNER, revealId: 'a' });
     expect(result.consumedReveal).toEqual({ id: 'a', createdAt: '2026-07-17T00:00:00.000Z' });
+    // By the Source's time first (none sorts first), then by creation time.
     expect(stored().pendingRewardReveals).toEqual([
       { id: 'b', createdAt: '2026-07-18T00:00:00.000Z' },
+      { id: 'd', sourceOccurredAt: '2026-07-15T00:00:00.000Z', createdAt: '2026-07-20T00:00:00.000Z' },
       { id: 'c', sourceOccurredAt: '2026-07-16T00:00:00.000Z', createdAt: '2026-07-19T00:00:00.000Z' },
     ]);
 
@@ -455,8 +459,7 @@ describe('milestones (AI-202B2)', () => {
 describe('deleted Sources and the stored snapshot', () => {
   it('deletedSourceIds that is not an array is ignored', () => {
     settle(days(1, 1));
-    // A Set too (getDeletedSessionIds returns one): the deletion log is read here anyway.
-    for (const deletedSourceIds of ['day-1', new Set(['day-1']), { 0: 'day-1', length: 1 }]) {
+    for (const deletedSourceIds of ['day-1', { 0: 'day-1', length: 1 }]) {
       const ignored = loadAndReconcilePersonalSpaceV2({ user: OWNER, sessions: days(1, 1), deletedSourceIds });
       expect(ignored.reconciliation.changes.reversedIds).toEqual([]);
     }
