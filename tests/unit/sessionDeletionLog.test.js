@@ -6,11 +6,20 @@ import {
   clearSessionDeletion,
   filterDeletedSessions,
   getDeletedSessionIds,
+  getSessionDeletionLogKey,
   loadSessionDeletionLog,
   recordSessionDeletion,
   recordSessionDeletionAttempt,
+  recordSessionDeletionLocalSettled,
   recordSessionDeletionRemoteConfirmed,
 } from '../../pwa/js/platform/sessionDeletionLog.js';
+
+const BRIDGE = 'orbit_platform_bridge_v1:';
+const writeRaw = (ownerId, value) => localStorage.setItem(
+  `${BRIDGE}${getSessionDeletionLogKey(ownerId)}`,
+  typeof value === 'string' ? value : JSON.stringify(value),
+);
+const readRaw = ownerId => localStorage.getItem(`${BRIDGE}${getSessionDeletionLogKey(ownerId)}`);
 
 describe('session deletion log', () => {
   beforeEach(() => localStorage.clear());
@@ -73,5 +82,137 @@ describe('session deletion log', () => {
     }
 
     expect(loadSessionDeletionLog('owner-a')).toEqual({});
+  });
+});
+
+// TEST-041: the log as other versions, a damaged store or a careless caller
+// leave it.
+describe('session deletion log: identifiers and stored values', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('needs a non-empty owner and Session id; both are trimmed, and the owner is encoded in the key', () => {
+    for (const bad of [undefined, null, '', '   ', 7]) {
+      expect(() => getSessionDeletionLogKey(bad)).toThrow(new TypeError('ownerId must be a non-empty string'));
+      expect(() => recordSessionDeletion('owner-a', bad, null))
+        .toThrow(new TypeError('sessionId must be a non-empty string'));
+    }
+    expect(getSessionDeletionLogKey(' a/b c ')).toBe('session-deletion-log-v1:a%2Fb%20c');
+
+    recordSessionDeletion(' owner-a ', ' one ', '2026-07-17T01:00:00.000Z');
+    expect(Object.keys(loadSessionDeletionLog('owner-a'))).toEqual(['one']);
+    expect(recordSessionDeletionAttempt('owner-a', ' one ', '2026-07-17T02:00:00.000Z').retryCount).toBe(1);
+    expect(clearSessionDeletion('owner-a', ' one ')).toBe(true);
+  });
+
+  it('a new entry keeps only a usable time and recovery target', () => {
+    const entry = recordSessionDeletion('owner-a', 'one', '', { targetTotalXP: -20, targetEnergyCurrent: 'full' });
+    expect(entry).toEqual({
+      sessionId: 'one',
+      deletedAt: null,
+      retryCount: 0,
+      lastAttemptAt: null,
+      remoteConfirmedAt: null,
+      localSettledAt: null,
+      recovery: { targetTotalXP: 0, targetEnergyCurrent: null },
+    });
+    expect(recordSessionDeletion('owner-a', 'two', 1752710400000, 'not an object').recovery).toBeNull();
+    expect(loadSessionDeletionLog('owner-a').two.deletedAt).toBeNull();
+  });
+
+  it('reads a damaged or foreign store as empty', () => {
+    for (const raw of ['not json', '[{"sessionId":"one"}]', '"text"', '42', 'null']) {
+      writeRaw('owner-a', raw);
+      expect(loadSessionDeletionLog('owner-a')).toEqual({});
+      expect(getDeletedSessionIds('owner-a')).toEqual(new Set());
+    }
+  });
+
+  it('normalizes each stored entry: unusable fields reset, entries without an id dropped', () => {
+    writeRaw('owner-a', {
+      // Named by its key when it has no id of its own; a trimmed id wins.
+      'by-key': { deletedAt: '2026-07-17T01:00:00.000Z' },
+      'old-key': { sessionId: ' renamed ' },
+      junk: 'not an entry',
+      none: null,
+      '': { sessionId: '   ' },
+      odd: {
+        deletedAt: 5,
+        retryCount: 1.5,
+        lastAttemptAt: '',
+        remoteConfirmedAt: {},
+        localSettledAt: false,
+        recovery: { targetTotalXP: Infinity, targetEnergyCurrent: -3 },
+      },
+      counted: { retryCount: 3, recovery: 'none' },
+      negative: { retryCount: -2 },
+    });
+    const log = loadSessionDeletionLog('owner-a');
+    expect(Object.keys(log).sort()).toEqual(['by-key', 'counted', 'negative', 'odd', 'renamed']);
+    expect(log['by-key']).toMatchObject({ sessionId: 'by-key', deletedAt: '2026-07-17T01:00:00.000Z' });
+    expect(log.odd).toEqual({
+      sessionId: 'odd',
+      deletedAt: null,
+      retryCount: 0,
+      lastAttemptAt: null,
+      remoteConfirmedAt: null,
+      localSettledAt: null,
+      recovery: { targetTotalXP: null, targetEnergyCurrent: 0 },
+    });
+    expect(log.counted).toMatchObject({ retryCount: 3, recovery: null });
+    expect(log.negative.retryCount).toBe(0);
+  });
+
+  it('updates to a Session not in the log change nothing; a missing time keeps the one stored', () => {
+    recordSessionDeletion('owner-a', 'one', '2026-07-17T01:00:00.000Z');
+    const before = readRaw('owner-a');
+    expect(recordSessionDeletionAttempt('owner-a', 'missing', '2026-07-17T02:00:00.000Z')).toBeNull();
+    expect(recordSessionDeletionRemoteConfirmed('owner-a', 'missing', '2026-07-17T02:00:00.000Z')).toBeNull();
+    expect(recordSessionDeletionLocalSettled('owner-a', 'missing', '2026-07-17T02:00:00.000Z')).toBeNull();
+    expect(readRaw('owner-a')).toBe(before);
+
+    recordSessionDeletionAttempt('owner-a', 'one', '2026-07-17T02:00:00.000Z');
+    recordSessionDeletionRemoteConfirmed('owner-a', 'one', '2026-07-17T03:00:00.000Z');
+    recordSessionDeletionLocalSettled('owner-a', 'one', '2026-07-17T04:00:00.000Z');
+    expect(recordSessionDeletionAttempt('owner-a', 'one', '')).toMatchObject({
+      retryCount: 2, lastAttemptAt: '2026-07-17T02:00:00.000Z',
+    });
+    expect(recordSessionDeletionRemoteConfirmed('owner-a', 'one', null).remoteConfirmedAt)
+      .toBe('2026-07-17T03:00:00.000Z');
+    expect(recordSessionDeletionLocalSettled('owner-a', 'one', 0).localSettledAt).toBe('2026-07-17T04:00:00.000Z');
+    expect(loadSessionDeletionLog('owner-a').one).toMatchObject({
+      retryCount: 2,
+      lastAttemptAt: '2026-07-17T02:00:00.000Z',
+      remoteConfirmedAt: '2026-07-17T03:00:00.000Z',
+      localSettledAt: '2026-07-17T04:00:00.000Z',
+    });
+  });
+
+  it('clearing the last entry removes the stored log; a refused removal throws', () => {
+    recordSessionDeletion('owner-a', 'one', null);
+    expect(clearSessionDeletion('owner-a', 'one')).toBe(true);
+    expect(readRaw('owner-a')).toBeNull();
+
+    recordSessionDeletion('owner-a', 'one', null);
+    const removeItem = vi.spyOn(globalThis.Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('denied');
+    });
+    try {
+      expect(() => clearSessionDeletion('owner-a', 'one'))
+        .toThrow('Failed to persist Session deletion log for owner "owner-a"');
+    } finally {
+      removeItem.mockRestore();
+    }
+    expect(Object.keys(loadSessionDeletionLog('owner-a'))).toEqual(['one']);
+  });
+
+  it('filters by a Set of ids or by a log; anything else filters only Sessions without an id', () => {
+    recordSessionDeletion('owner-a', 'gone', null);
+    const sessions = [{ id: 'kept' }, { id: 'gone' }, { id: '' }, null, { title: 'no id' }];
+    expect(filterDeletedSessions(sessions, loadSessionDeletionLog('owner-a'))).toEqual([{ id: 'kept' }]);
+    expect(filterDeletedSessions(sessions, new Set(['kept']))).toEqual([{ id: 'gone' }]);
+    for (const nothing of [undefined, null]) {
+      expect(filterDeletedSessions(sessions, nothing)).toEqual([{ id: 'kept' }, { id: 'gone' }]);
+    }
+    expect(filterDeletedSessions('not a list', new Set())).toEqual([]);
   });
 });
