@@ -91,12 +91,21 @@ export function createPixiSceneRuntime(options = {}) {
       bindContextLifecycle();
       await render(model, mountRevision);
       if (mountRevision !== lifecycleRevision || host !== nextHost) return api;
+      if (contextLost) {
+        // BUG-157: the context was lost while the stage loaded, or before this
+        // mount. Nothing usable is drawn: keep the poster, and let the restore
+        // draw the stage and start it, as this mount would have.
+        resumeAfterContextRestore = true;
+        status = 'fallback';
+        host.dataset.runtimeStatus = status;
+        host.closest('[data-orbit-window]')?.classList.add('is-runtime-fallback');
+        return api;
+      }
       // PS-211B: a retained canvas still holds the previous room until the next
       // tick; draw the new stage now, before is-runtime-ready reveals it.
       app.render();
       if (animating) app.start();
       else app.stop();
-      contextLost = false;
       status = 'ready';
       host.dataset.runtimeStatus = status;
       host.closest('[data-orbit-window]')?.classList.add('is-runtime-ready');
