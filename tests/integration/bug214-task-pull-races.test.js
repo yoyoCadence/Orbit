@@ -10,7 +10,7 @@
  * held.
  * Real storage.js; the Supabase client is faked.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockGetSession = vi.hoisted(() => vi.fn(() => Promise.resolve({ data: { session: null } })));
 const mockFrom = vi.hoisted(() => vi.fn());
@@ -125,6 +125,17 @@ beforeEach(() => {
   server = makeServer();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+// What this page keeps for a change it could not store (storage full) is
+// module state: a test failing before its last pull would hand it to the next
+// one. Saving no tasks, with storage working, stores them and forgets it
+// (#351 review).
+afterEach(() => {
+  vi.restoreAllMocks();
+  server.writeMode = 'fail';
+  lsSet('user', { id: OWNER });
+  storage.saveTasks([], OWNER);
 });
 
 /** The server and this device hold these tasks; returns the list the page keeps. */
@@ -464,6 +475,55 @@ describe('what this device did not touch: the server\'s version', () => {
       await db.loadFromRemote(OWNER);                          // sends what this page kept, and forgets it
       expect(serverNames()).toEqual(['renamed']);
       expect(cachedNames()).toEqual(['renamed']);
+    });
+    // #351 review: the page's unstored change is newer than the stored snapshot's copy.
+    it('storage full after a first rename was stored, renamed again here: the latest name', async () => {
+      const memory = both(task(1));
+      const done = await pullAnswerHeld();
+      server.writeMode = 'fail';
+      storage.saveTasks([{ ...memory[0], name: 'first' }], OWNER);
+      await flush();
+      const setItem = Storage.prototype.setItem;
+      const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+        if (key === `${PREFIX}${PENDING}`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+        return setItem.call(this, key, value);
+      });
+      try {
+        storage.saveTasks([{ ...memory[0], name: 'second' }], OWNER);
+        await flush();
+        expect(lsGet(PENDING)?.value.map(t => t.name)).toEqual(['first']);   // the stored copy is older
+        localStorage.removeItem(`${PREFIX}tasks`);
+        await done();
+        expect(cachedNames()).toEqual(['second']);
+      } finally {
+        full.mockRestore();
+      }
+      server.writeMode = 'ok';
+      await db.loadFromRemote(OWNER);                          // sends it, and this page forgets it
+    });
+
+    // #351 review: only what waits now is this device's; one confirmed since the
+    // queries were sent is the server's, not dropped.
+    it('waiting when the queries were sent, confirmed before the pull writes: the server\'s version', async () => {
+      const memory = both(task(1), task(2));
+      lsSet(PENDING, { ownerId: OWNER, value: [], deletedIds: [ID(8)] });
+      server.writeMode = 'hold';
+      server.holdAnswer = deferred();
+      const pull = db.loadFromRemote(OWNER);
+      await vi.waitFor(() => expect(server.heldWrites).toHaveLength(1));    // the pull's delete
+      storage.saveTasks([memory[0], { ...memory[1], name: 'here' }], OWNER);
+      await flush();
+      server.heldWrites.splice(0, 1)[0]();
+      await vi.waitFor(() => expect(server.queried).toBe(true));             // 't2' waiting when they were sent
+      server.writeMode = 'ok';
+      server.heldWrites.forEach(release => release());
+      await vi.waitFor(() => expect(lsGet(PENDING)).toBeNull());             // confirmed
+      localStorage.removeItem(`${PREFIX}tasks`);
+      server.holdAnswer.resolve();
+      await pull;
+
+      // As the answer has it (read before the upload landed); the next pull brings 'here'.
+      expect(cachedNames()).toEqual(['t1', 't2']);
     });
   });
 
