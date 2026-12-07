@@ -39,6 +39,8 @@ const ENERGY_SYNC_PENDING_KEY = 'energySyncPending';
 const ENERGY_SAVED_HERE_KEY = 'energySavedHere';
 const SESSION_SYNC_PENDING_KEY = 'sessionSyncPending';
 const TASK_SYNC_PENDING_KEY = 'taskSyncPending';
+// BUG-220: what a pull writes to the cache for its account.
+const ACCOUNT_CACHE_KEYS = ['user', 'tasks', 'sessions', 'energy'];
 const SESSION_SYNC_CUTOVER_KEY = 'sessionSyncCutover:v1.21';
 
 // Mirrors pro_trial_duration() in pwa/db/011_leaderboard_pro.sql. Only the
@@ -1329,18 +1331,29 @@ export const db = {
     const sessionsToBackfill = mergeableLocalSessions
       .filter(s => s?.id && s._syncPending === true && !remoteIds.has(s.id))
       .filter(s => kept(s) && !changed.uploadedIds.has(s.id));
-    if (canonicalUser) set('user', canonicalUser);
-    else if (!cacheIsOwners) remove('user');
-    set('tasks', canonicalTasks);
-    set('sessions', canonicalSessions);
+    // BUG-220: a failed write was ignored: with storage full, a guest's or
+    // another account's data stayed in the cache under this account's user,
+    // and the next pull uploaded its waiting sessions as this account's.
+    // Theirs goes first (signing in replaces it, BUG-155; it frees the space
+    // too), and if this account's is not all stored, the cache is left with
+    // no one's and the pull fails: the app shows the sign-in again (BUG-141)
+    // rather than part of an account, or setup, under its user.
+    const replacing = !cacheIsOwners;
+    if (replacing) ACCOUNT_CACHE_KEYS.forEach(remove);
+    const stored = [
+      !canonicalUser || set('user', canonicalUser),
+      set('tasks', canonicalTasks),
+      set('sessions', canonicalSessions),
+    ];
     // Sent below; those added while the pull ran are being sent by their save.
     saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
     // BUG-218: energy used here while the pull ran, or still waiting to
     // upload, stays as it is here; its upload brings the server up to date.
     const keepsCachedEnergy = cacheIsOwners && energyChangedDuringPull(userId, queriedEnergy, get('energy'));
-    if (!keepsCachedEnergy) {
-      if (canonicalEnergy) set('energy', canonicalEnergy);
-      else if (!cacheIsOwners) remove('energy');
+    if (!keepsCachedEnergy && canonicalEnergy) stored.push(set('energy', canonicalEnergy));
+    if (replacing && stored.includes(false)) {
+      ACCOUNT_CACHE_KEYS.forEach(remove);
+      throw new Error('Could not store the account\'s data in this device\'s cache');
     }
     if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
 
