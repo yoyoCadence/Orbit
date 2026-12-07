@@ -395,10 +395,10 @@ describe('the cache was not this account\'s when the pull started (signed out: a
         expect(await nextPullSends()).not.toContain('b1');
       });
 
-      // A guest's sessions are never marked (no session to upload them); a
-      // guest cache can still hold a previous account's marked ones.
-      it('a guest\'s (no account) when the pull started: not kept, never sent to this account', async () => {
-        localStorage.removeItem(`${PREFIX}user`);
+      // A guest's user has a local id, and its sessions stay marked: with no
+      // one signed in, their upload never succeeds.
+      it('a guest\'s when the pull started: not kept, never sent to this account', async () => {
+        lsSet('user', { id: 'guest-local-1', name: 'Guest' });
         lsSet('sessions', [{ ...b1, id: 'g1' }]);
         const pull = db.loadFromRemote(OWNER);
         await vi.waitFor(() => expect(server.queried).toBe(true));

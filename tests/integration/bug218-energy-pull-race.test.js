@@ -17,7 +17,7 @@ vi.mock('../../pwa/js/supabase.js', () => ({
 }));
 
 import { storage, db } from '../../pwa/js/storage.js';
-import { recordSessionDeletion } from '../../pwa/js/platform/sessionDeletionLog.js';
+import { recordSessionDeletion, recordSessionDeletionLocalSettled } from '../../pwa/js/platform/sessionDeletionLog.js';
 
 const PREFIX = 'yoyo_';
 const OWNER = 'user-abc';
@@ -183,6 +183,19 @@ describe('BUG-218: an interrupted undo finished here (another tab\'s load) while
     await done();
 
     expect(cachedEnergy()).toBe(95);
+  });
+
+  // Recovery runs on every load: with only settled entries it changes no
+  // energy, and must not count as a save here (#353 review).
+  it('only undos already finished: not a save here, the answer is written', async () => {
+    recordSessionDeletion(OWNER, 's1', '2026-04-13T01:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 95 });
+    recordSessionDeletionLocalSettled(OWNER, 's1', '2026-04-13T02:00:00.000Z');
+    server.energy.current_energy = 50;                       // changed on another device before the pull
+    const done = await pullAnswerHeld();
+    storage.recoverPendingSessionDeletions(OWNER, '2026-04-13T03:00:00.000Z');
+    await done();
+
+    expect(cachedEnergy()).toBe(50);
   });
 });
 
