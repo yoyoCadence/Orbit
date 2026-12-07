@@ -420,6 +420,30 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
       expect(order()).toEqual(['b', 'c', 'a']);
     });
 
+    it('the cache became this owner\'s while the pull ran (another tab signed in): its order is kept', async () => {
+      let queried = false;
+      Object.defineProperty(tableData, 'tasks', {
+        configurable: true, enumerable: true,
+        get() { queried = true; return ['a', 'b', 'c'].map(row); },
+      });
+      localStorage.setItem('yoyo_user', JSON.stringify({ id: 'guest-1', name: 'Guest' }));
+      localStorage.setItem('yoyo_tasks', JSON.stringify(['c', 'a'].map(id => ({ id: `guest-${id}`, value: 'A' }))));
+      const assertOwner = db._assertOwner;
+      const spy = vi.spyOn(db, '_assertOwner').mockImplementation(async function (...args) {
+        if (queried) {
+          localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+          localStorage.setItem('yoyo_tasks', JSON.stringify(['b', 'c', 'a'].map(id => ({ id, value: 'A' }))));
+        }
+        return assertOwner.apply(this, args);
+      });
+      try {
+        await db.loadFromRemote('uid-1');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(order()).toEqual(['b', 'c', 'a']);
+    });
+
     it('does not take another owner\'s order', async () => {
       tableData.tasks = ['a', 'b'].map(row);
       localStorage.setItem('yoyo_user', JSON.stringify({ id: 'guest-1', name: 'Guest' }));
