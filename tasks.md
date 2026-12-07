@@ -166,7 +166,7 @@
 
 > 2026-11-28 擁有者：「好 可以」（回覆 #302 之後的兩個問題）→ (1) 兩個同時跑這份清單的工作階段分開範圍：`claude/gallant-wozniak-*` 做同步、導覽與 e2e，`claude/zen-edison-*` 做單元測試覆蓋率；(2) 核准 BUG-141 的建議 (A)（auth 流程）。編號（agent 的安排，不是擁有者的指示）：`gallant-wozniak` 之後的新項目從 BUG-200、TEST-200 起取（#313 起；之前的照舊），`zen-edison` 照原本往上取，兩邊不再撞號。
 
-> 2026-11-26 擁有者：「好啊 繼續做」「不用停 能做就一直做吧」→ 先做 PS-260F（#275 留下的兩個 P3，#276），之後 Next 只剩需要擁有者的項目，agent 依 2026-11-18 的做法列出新的完善項目：TEST-004～TEST-012（補單元測試，完成，見 Done）；BUG-121～127（review 找到的問題，完成）；BUG-129～132（#287 review 找到的設定頁問題，完成）；BUG-133（同時跑兩次同步，完成）；BUG-134（首頁重畫時累積監聽，完成）；BUG-135（拖曳後吃掉下一次點擊，完成）；BUG-136～137（拖曳的邊界情況，完成）；BUG-138～139（個人頁，完成）；TEST-013＋BUG-140（`app.js`；登出時收起同步橫幅，完成）；BUG-142～143（#296 記下的兩個同步狀態問題，完成）；TEST-014＋BUG-144～145（導覽、DOM 動作、auth 包裝與 utils 的測試；導覽跳過、完成紀錄的有效日，完成）；BUG-146（週回顧、個人頁與首頁的日期改用有效日，完成）；TEST-015（到期就會失敗的測試，完成）；TEST-016（依執行順序才會通過的測試，完成）；TEST-017（#301 的後續，完成）；TEST-020＋BUG-153（專注計時的桌面模式：測試與 4 個修正，完成）；TEST-021（#304 的後續測試，完成）；TEST-022（佐證照片雲端同步的出錯路徑，完成）；TEST-023（#306 的測試整理，完成）；TEST-024（#307 的兩個 P3，完成）；TEST-025（雲端佐證照片的快取打不開時，完成）；BUG-154（快取打不開一次後，登出沒有刪掉雲端照片，完成）；TEST-026（#310 留下的連線競態測試，完成）；TEST-018＋BUG-150～152（導覽在手機上看不到目標、教學任務的紀錄上傳不了、刪掉的任務的紀錄，完成）；TEST-019（e2e 的時序競速，完成）；TEST-027（#312 的 CI：測試留下的計時器在檔案結束後才觸發，完成）；TEST-028（其餘留下的計時器，完成）；TEST-029（打亂順序時才留下的兩個計時器，完成）；TEST-030（完成任務的規則：每天 3 次、B 級上限、能量、時間倍率、撤銷，完成）；TEST-031（#322 review 的 P3：連續天數加成、完整的紀錄欄位，完成）；TEST-032（頁首的動態呼吸稱號與能量條、V2 獎勵帳本的邊界，完成）；TEST-033（匯出 CSV 與成長報告的內容，完成）；TEST-034（#325 review 的 P3：報告明細表的跳脫等，完成）；BUG-120（註冊後自動登入失敗時沒有說明，2026-12-03 核准，完成）；BUG-141（帳號載入失敗後改用訪客，仍以帳號同步，2026-11-28 核准，完成）；BUG-200（快取開機時 token 更新，帳號的同步狀態出現在訪客畫面，2026-12-03 核准，完成）；BUG-201～202（#313 review 的 P3：失敗時收起的日報、被打斷的登入表單，完成）；BUG-203（換日計時器把日報掛在登入畫面上，完成）；BUG-204（#316 re-review 的 P3：前一天留下的晨間視窗被收起時記錯日期，完成）；TEST-200＋BUG-205（新手導覽的 e2e；它找到的佐證視窗擋住導覽、跳過後留下的卡片、計畫留著練習任務、同一天重新開始時自己跳過，完成）；TEST-201（帳號離線再連線的同步 e2e，完成）；TEST-035（個人空間 V2 頁、首頁的 Orbit Window 與週圖長條高度，完成）；TEST-036（V2 獎勵的 session 轉換與對帳，完成）；TEST-037（V2 的畫面快照，完成）；BUG-155（#328 review 的 P3：存著的帳號 session 落在訪客資料上，結果依 token 新舊不同，2026-12-04 核准，`gallant-wozniak` 完成）；TEST-039＋BUG-156（雲端佐證照片其餘的路徑；登出前的成就照片下載拿走下一頁的通知，完成）；TEST-040（個人空間 V2 controller 其餘的路徑，完成）；TEST-041（Session 刪除紀錄與 V2 專案進度其餘的路徑，完成）；TEST-042（Orbit Window 其餘的路徑，完成）；TEST-043（V2 Pixi 場景其餘的路徑，完成）。
+> 2026-11-26 擁有者：「好啊 繼續做」「不用停 能做就一直做吧」→ 先做 PS-260F（#275 留下的兩個 P3，#276），之後 Next 只剩需要擁有者的項目，agent 依 2026-11-18 的做法列出新的完善項目：TEST-004～TEST-012（補單元測試，完成，見 Done）；BUG-121～127（review 找到的問題，完成）；BUG-129～132（#287 review 找到的設定頁問題，完成）；BUG-133（同時跑兩次同步，完成）；BUG-134（首頁重畫時累積監聽，完成）；BUG-135（拖曳後吃掉下一次點擊，完成）；BUG-136～137（拖曳的邊界情況，完成）；BUG-138～139（個人頁，完成）；TEST-013＋BUG-140（`app.js`；登出時收起同步橫幅，完成）；BUG-142～143（#296 記下的兩個同步狀態問題，完成）；TEST-014＋BUG-144～145（導覽、DOM 動作、auth 包裝與 utils 的測試；導覽跳過、完成紀錄的有效日，完成）；BUG-146（週回顧、個人頁與首頁的日期改用有效日，完成）；TEST-015（到期就會失敗的測試，完成）；TEST-016（依執行順序才會通過的測試，完成）；TEST-017（#301 的後續，完成）；TEST-020＋BUG-153（專注計時的桌面模式：測試與 4 個修正，完成）；TEST-021（#304 的後續測試，完成）；TEST-022（佐證照片雲端同步的出錯路徑，完成）；TEST-023（#306 的測試整理，完成）；TEST-024（#307 的兩個 P3，完成）；TEST-025（雲端佐證照片的快取打不開時，完成）；BUG-154（快取打不開一次後，登出沒有刪掉雲端照片，完成）；TEST-026（#310 留下的連線競態測試，完成）；TEST-018＋BUG-150～152（導覽在手機上看不到目標、教學任務的紀錄上傳不了、刪掉的任務的紀錄，完成）；TEST-019（e2e 的時序競速，完成）；TEST-027（#312 的 CI：測試留下的計時器在檔案結束後才觸發，完成）；TEST-028（其餘留下的計時器，完成）；TEST-029（打亂順序時才留下的兩個計時器，完成）；TEST-030（完成任務的規則：每天 3 次、B 級上限、能量、時間倍率、撤銷，完成）；TEST-031（#322 review 的 P3：連續天數加成、完整的紀錄欄位，完成）；TEST-032（頁首的動態呼吸稱號與能量條、V2 獎勵帳本的邊界，完成）；TEST-033（匯出 CSV 與成長報告的內容，完成）；TEST-034（#325 review 的 P3：報告明細表的跳脫等，完成）；BUG-120（註冊後自動登入失敗時沒有說明，2026-12-03 核准，完成）；BUG-141（帳號載入失敗後改用訪客，仍以帳號同步，2026-11-28 核准，完成）；BUG-200（快取開機時 token 更新，帳號的同步狀態出現在訪客畫面，2026-12-03 核准，完成）；BUG-201～202（#313 review 的 P3：失敗時收起的日報、被打斷的登入表單，完成）；BUG-203（換日計時器把日報掛在登入畫面上，完成）；BUG-204（#316 re-review 的 P3：前一天留下的晨間視窗被收起時記錯日期，完成）；TEST-200＋BUG-205（新手導覽的 e2e；它找到的佐證視窗擋住導覽、跳過後留下的卡片、計畫留著練習任務、同一天重新開始時自己跳過，完成）；TEST-201（帳號離線再連線的同步 e2e，完成）；TEST-035（個人空間 V2 頁、首頁的 Orbit Window 與週圖長條高度，完成）；TEST-036（V2 獎勵的 session 轉換與對帳，完成）；TEST-037（V2 的畫面快照，完成）；BUG-155（#328 review 的 P3：存著的帳號 session 落在訪客資料上，結果依 token 新舊不同，2026-12-04 核准，`gallant-wozniak` 完成）；TEST-039＋BUG-156（雲端佐證照片其餘的路徑；登出前的成就照片下載拿走下一頁的通知，完成）；TEST-040（個人空間 V2 controller 其餘的路徑，完成）；TEST-041（Session 刪除紀錄與 V2 專案進度其餘的路徑，完成）；TEST-042（Orbit Window 其餘的路徑，完成）；TEST-043（V2 Pixi 場景其餘的路徑，完成）；BUG-157＋TEST-044（載入期間失去繪圖環境時互動場景一直空白；#346 review 的 P3，完成）。
 
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
@@ -314,7 +314,7 @@
 
 ## Done
 
-- [x] **BUG-214** 拉取期間這台裝置新增、修改或刪除的任務，被伺服器較早的回應蓋掉；新帳號第一次同步時，另一個分頁剛建立的任務也被蓋掉，設定再顯示一次（#347 的獨立 review 以 probe 發現，2026-12-07；main 上原本就有；v1.42.39）
+- [x] **BUG-214** 拉取期間這台裝置新增、修改或刪除的任務，被伺服器較早的回應蓋掉；新帳號第一次同步時，另一個分頁剛建立的任務也被蓋掉，設定再顯示一次（#347 的獨立 review 以 probe 發現，2026-12-07；main 上原本就有；v1.42.40）
   - 情況：`loadFromRemote()` 寫回時以伺服器的回應 `set('tasks', …)`（只帶上這台裝置的 `iconImg`、`sSince`）。回應可能早於拉取期間這台裝置做的事：新增的任務從快取消失、改的名稱變回去、刪掉的任務回來（上傳晚於查詢時）。拉取後 app 從快取重新讀取（`loadStateFromStorage`），畫面跟著變；回來的任務再被編輯，會再上傳到伺服器。第一次登入時，另一個分頁在期間完成設定，它的任務全部被蓋掉：這個分頁再顯示設定，送出後以新的 id 建立第二組預設任務（`app.js` 約 400 行），兩組都上傳。
   - 修正（`storage.js`，與 BUG-211 的紀錄同一類）：
     - 送出查詢時記下 `taskSnapshot()`：快取是這個帳號的時，每個任務的列與圖示（`taskView`）；以及等著上傳的任務（`pendingTaskIds()`：待同步快照裡新增、修改、刪除的，和這個頁面因空間滿暫存的）。
@@ -330,8 +330,62 @@
     - BUG-216、BUG-217（原本就有，記入 Backlog）。
   - 一起改的（#348 INFRA-118 的獨立 review，見 INFRA-118）：`AGENTS.md` 的基準範圍、`bump.mjs` 印出 signal、從 `pwa/` 執行 bump 的測試。
 
+- [x] **BUG-157＋TEST-044** 互動場景在載入期間失去繪圖環境（WebGL context）時一直空白；#346 review 的 P3（2026-12-07）
+  - 問題（#346 的獨立 review 找到）：
+    - 第一次掛載在載入圖片時 context 遺失：遺失的處理把狀態改成 fallback，進行中的繪製也因此過期，什麼都沒畫。但掛載接著照常 `app.render()`、啟動、`contextLost = false`、狀態 ready，再加上 is-runtime-ready（is-runtime-fallback 還在）。
+    - 之後 context 回來的通知因為 `contextLost` 已經是 false 被忽略，畫面一直空白，直到下一次掛載。
+    - context 已經遺失時才掛載（例如首頁 release 之後才遺失，接著進完整世界）也一樣：掛載先清掉兩個 class，最後設成 ready。
+  - 修正（`pixiSceneRuntime.js` 的 `mount`）：
+    - 繪製之後 context 已經遺失的話，保留海報（fallback 的狀態與 class），記下 context 回來時要啟動，然後 return。
+    - 拿掉之後已經多餘的 `contextLost = false`。
+    - context 回來時照原本的流程重畫，並依最後一次的 suspend／resume 決定要不要啟動。
+    - #350 review（Codex 與獨立 review 都找到的 P2）：在兩個頁面之間（沒有容器時）context 遺失又回來，原本回來的通知因為沒有容器被忽略，`contextLost` 一直是 true，下一次掛載就因為上面的修正一直停在海報。現在沒有容器時回來的通知只記下 context 能用了（`contextLost = false`、狀態回到 suspended），下一次掛載照常畫。
+  - 測試（`pixiSceneRuntimeEdges.test.js` 25 → 39 個）：
+    - BUG-157 的 4 個，改之前都失敗：
+      - 載入中遺失：掛載結束時是 fallback，沒有畫也沒有啟動；context 回來後畫出場景、ready、啟動一次。
+      - 同上，但掛載後 suspend：回來後畫好場景、狀態 suspended、不啟動。
+      - 在兩個頁面之間（release 之後）遺失，再掛載到另一個容器：保留海報；回來後 ready 並啟動。
+      - release 之前遺失（release 把狀態改成 suspended），再掛載到另一個容器：狀態改回 fallback，所以這時的 resume 也等 context 回來，不在遺失的 context 上啟動。
+    - #350 review 的 P2：在兩個頁面之間遺失又回來（release 之後、之前遺失各一個），下一次掛載照常畫出、ready、啟動。只有 BUG-157 的修正時 2 個都失敗。
+    - #346 review 的 P3：
+      - 假的 Pixi 改得和 Pixi 8 一樣：
+        - init 之前沒有 canvas，讀取會丟例外；render 與 destroy 需要 renderer。
+        - ticker 與 start／stop 由 init 加上，ticker 自己啟動。
+      - init 還沒完成時 suspend 與 release：沒有 ticker 可停。init 完成後由被取代的掛載停掉 ticker；下一次掛載用同一個 Application 並啟動。
+      - destroy 後換了新的 Application，它的 init 還沒完成：舊的 init 完成時不清掉新的等待，第三次掛載仍然等新的 init（:70 的 `finally`）。
+      - 重畫時拿掉舊的 ticker callback、換新的；減少動態時不加 callback，直接畫一次。
+      - release 已經離開的容器：不做事。
+      - context 回來時重畫失敗，之後 resume：保持 fallback。
+      - context 遺失時停掉 ticker。
+      - 每個 Application 只聽一次 context 的事件：掛載兩次再 destroy 後，遺失與回來都不改變狀態。
+      - 延後的銷毀：有兩個持有時，同一個放開兩次只算一次，兩個都放開才銷毀。
+      - 夥伴 approach／remind 的位置改用確切的值，走到定位後只剩擺動。原本拿掉 `Math.max(0, …)` 的改動會通過，現在會失敗。
+      - 檢視中的主角傾斜 −0.025，並以它為中心擺動。
+      - 掛載前的 suspend；release 之後才遺失（`if (host)` 的另一邊）。
+  - 覆蓋（整個測試套件）：敘述 99.5%（第 11 行看時序，同 TEST-043）、分支 92.0% → 92.7%、函式 100%、行 99.7%。
+  - 25 個改動中 23 個讓測試失敗（#350 review 的修正另外 3 個：拿掉沒有容器的分支、不清 `contextLost`、不改回 suspended，都會失敗）。剩下的 2 個等價：
+    - init 進行中的 release 改成呼叫 `suspend()`：只差在已經 release 的容器上留下的 `data-runtime-status`（'idle' 或 'loading'），那個容器已經不用了。
+    - `disposeApplication` 移除 ticker callback 前不檢查 `application.ticker`：有 callback 就一定畫過，畫過就一定 init 完成、有 ticker。
+  - 記下，沒有改（app 程式不會走到）：
+    - `release()` 不帶容器（或 `release(null)`）會 release 目前的容器，不論是誰掛載的。`orbitWindow.js` 傳自己的容器，而它的 markup 一定有容器，不會傳 null。
+    - 已經 release 之後再 `release()` 不帶容器：`previousHost` 是 null，canvas 也不在任何容器裡，`null === null` 成立，`previousHost.removeChild` 丟出例外。
+    - 掛載時圖片都載不到（fallback）之後 context 遺失又回來：回來時重畫成功的話，畫好場景、加上 is-runtime-ready（蓋住海報）但不啟動（suspended）。`orbitWindow.js` 在掛載失敗後不會再 resume（`runtimeReady` 是 false，`syncRuntimeActivity` 直接 return），所以場景一直不動，說明文字仍是「互動場景暫時無法載入…」（#350 review 更正：原本寫「下一次 resume 才啟動」）。留給 TEST-045 看。
+    - 掛載的圖片還在載入時 context 遺失、回來的重畫也已經開始（#350 review 的 P3，修正前就是這樣）：回來時先清掉 `contextLost`，掛載只看它，所以掛載先標成 ready；兩個繪製都成功時結果正確，但回來的重畫還沒完成時畫面是上一頁的房間，重畫失敗時掛載仍是 ready。建議讓 `render()` 回報有沒有畫，留給 TEST-045。
+    - 遙測：BUG-157 的掛載仍送出 Pixi 的 `orbit_window_viewed`，和原本一樣；context 回來後場景就出現。
+    - init 期間的 context 遺失：監聽在 init 之後才加，看不到。
+  - 沒有測到的（行號是現在的檔案）：
+    - :90（容器裡已經有 canvas）、:124（`render()` 不帶 model）。
+    - :116 的 `if (host)` 永遠成立：release 與 destroy 會讓 revision 不符，先 return。
+    - :367 永遠成立：前面沒有容器時已經 return。
+    - :381（上面記下的 `release()`）。
+    - :431：遺失的監聽只在 init 之後才加，destroy 時移除，所以一定有 ticker。
+    - 其餘同 TEST-043 的防禦與一般的輸入。
+  - 在 `Pacific/Kiritimati`、`America/Los_Angeles`、`Asia/Taipei` 與 3 個亂序種子下都通過，不留計時器。
+  - 審查（#346）：Codex 沒有問題；獨立 review 沒有 P1，P2 是和 main 的衝突（merge main 解決）。P3 都在上面處理，並找到 BUG-157；TEST-043 的覆蓋數字與 :215 的理由已更正。
+  - 審查（#350）：Codex 與獨立 review 都找到上面那個 P2（在頁面之間遺失又回來），已修正並補測試。獨立 review 的 P3：上面兩個「記下」（留給 TEST-045）、TEST-043 的行號註明是當時的檔案、減少動態下 BUG-157 的掛載（`resumeAfterContextRestore = animating` 的改動會通過，留給 TEST-045）。
+
 - [x] **TEST-043** 個人空間 V2 的 Pixi 場景（`personalSpace/v2/runtime/pixiSceneRuntime.js`）其餘還沒有測試的路徑（2026-12-07）
-  - 整個測試套件下，`pixiSceneRuntime.js` 原本敘述 92.0%、分支 82.6%、函式 94.2%、行 93.8%；新的 `pixiSceneRuntimeEdges.test.js`（25 個）之後，敘述 99.8%、分支 92.0%、函式與行 100%：
+  - 整個測試套件下，`pixiSceneRuntime.js` 原本敘述 92.0%、分支 82.6%、函式 94.2%、行 93.8%；新的 `pixiSceneRuntimeEdges.test.js`（25 個）之後，敘述 99.5～99.8%、分支 92.0%、函式 100%、行 99.7～100%（#346 review 更正：原本寫「敘述 99.8%、函式與行 100%」，但第 11 行 `return pixi;` 有沒有算到看時序，見下面「沒有測到的」）：
     - 掛載：
       - 沒有容器時先丟出例外，不載入 Pixi。
       - Pixi 還在載入時又有新的掛載：只載入一次，只建一個 Application，畫在新的容器。
@@ -358,10 +412,14 @@
     - 延後的銷毀：
       - 已排定時不再排一次。
       - `destroyNow()` 取消計時器、只銷毀一次；等待持有的銷毀也立刻執行，放開持有時不再銷毀。
-  - 41 個改動中 40 個讓測試失敗。剩下的等價：繪製檢查的 `expectedLifecycleRevision`。沒有任何地方從外面呼叫 `render()`；release 與 destroy 同時加 `renderRevision`；新的掛載會同步開始自己的繪製，舊的繪製也因此過期。
+  - 41 個改動中 40 個讓測試失敗。剩下的一個看起來等價：繪製檢查的 `expectedLifecycleRevision`（:215）。原因（#346 review 補完；這一項的行號是 TEST-043 時的檔案）：
+    - release 時也加 `renderRevision`（:366），和 :215 互相保護，拿掉其中一個時另一個擋住（和 Orbit Window 的 :322／:388 一樣）。
+    - destroy 換掉 Application，由 `activeApp !== app` 擋住。
+    - 新的掛載如果在等還沒完成的 init（:80-83），這段時間沒有繪製：init 完成前，只有從外面直接呼叫 `render()` 才會畫，而 app 程式沒有地方這樣呼叫；之後新的掛載同步開始自己的繪製，舊的繪製也因此過期。
   - 沒有測到的：
     - 防禦或舊的 manifest：沒有天氣圖、擺放沒有 x／y 或是數字字串、`disposeApplication(null)`、載入結果裡沒有那張圖。
-    - 預設的 `loadVendoredPixi()`（真的 Pixi，`pixiUnsafeEval.test.js` 另外檢查）。
+    - 預設的 `loadVendoredPixi()`：沒有直接的測試（`pixiUnsafeEval.test.js` 另外檢查 add-on）。首頁的測試會用到預設的場景，呼叫它載入真的 Pixi，所以函式算有覆蓋；第 11 行 `return pixi;` 要在那個測試檔結束前載入完才算到，所以行與敘述的數字每次不同。
+    - #346 review 補列（行號是 TEST-043 時的檔案）：容器裡已經有 canvas 時不再加（:90）、`render()` 不帶 model（:115）、`if (host)` 的另一邊（:107、:346、:424）、release 時 canvas 不在容器裡（:372）；resume 的 `if (host)`（:358）永遠成立，因為前面沒有容器時已經 return。
     - 一般的輸入：舊的 `project` 欄位、像素風格只有部分退回預設時哪些圖用 nearest、幾個狀態的擺動幅度（慶祝與休息的速度、夥伴 congratulate 與 work）。
   - 在 `Pacific/Kiritimati`、`America/Los_Angeles`、`Asia/Taipei` 與 3 個亂序種子下都通過，不留計時器。
   - 審查（#345）：Codex 沒有問題；獨立 review 沒有 P1／P2，確認了 TEST-042 的 3 個等價改動。P3 一起處理：

@@ -59,19 +59,29 @@ function createFakePixi(control = {}) {
     }
   }
 
+  // As Pixi 8: the stage exists at once, but the renderer (and with it the
+  // canvas, render and destroy) and the ticker with start and stop come with
+  // init, and the ticker starts itself.
   class Application {
     constructor() {
-      this.canvas = document.createElement('canvas');
+      this.renderer = null;
       this.stage = new Container();
       this.stage.removeChildren = vi.fn(() => this.stage.children.splice(0));
       this.stage.sortChildren = vi.fn();
-      this.ticker = { add: vi.fn(), remove: vi.fn() };
-      this.init = vi.fn(async () => { await control.init?.(); });
-      this.start = vi.fn();
-      this.stop = vi.fn();
-      this.render = vi.fn();
-      this.destroy = vi.fn();
+      this.init = vi.fn(async () => {
+        await control.init?.();
+        this.renderer = { canvas: document.createElement('canvas') };
+        this.ticker = { add: vi.fn(), remove: vi.fn(), started: true };
+        this.start = vi.fn(() => { this.ticker.started = true; });
+        this.stop = vi.fn(() => { this.ticker.started = false; });
+      });
+      this.render = vi.fn(() => { this.renderer.canvas; });
+      this.destroy = vi.fn(() => { this.renderer.canvas; });
       applications.push(this);
+    }
+
+    get canvas() {
+      return this.renderer.canvas;
     }
   }
 
@@ -202,6 +212,66 @@ describe('Pixi scene runtime edges', () => {
       expect(app.stop).toHaveBeenCalledTimes(1);
       expect(app.start).toHaveBeenCalledTimes(1);
       expect(app.start.mock.invocationCallOrder[0]).toBeGreaterThan(app.stop.mock.invocationCallOrder[0]);
+      expect(app.ticker.started).toBe(true);
+    });
+
+    it('lets a release during a pending init stop the ticker that init starts', async () => {
+      const init = deferred();
+      const { fake, runtime } = setup({ init: () => init.promise });
+      const { root, host } = createRuntimeHost();
+
+      const mounting = runtime.mount(host, MODEL);
+      await settle();
+      const [app] = fake.applications;
+      // No ticker before init: nothing to stop yet.
+      runtime.suspend();
+      runtime.release(host);
+      expect(runtime.getStatus()).toBe('suspended');
+
+      init.resolve();
+      await expect(mounting).resolves.toBe(runtime);
+      expect(app.ticker.started).toBe(false);
+      expect(fake.pixi.Assets.load).not.toHaveBeenCalled();
+      expect(host.querySelector('canvas')).toBeNull();
+      expect(root.classList.contains('is-runtime-ready')).toBe(false);
+      expect(runtime.getStatus()).toBe('suspended');
+
+      const world = createRuntimeHost();
+      await runtime.mount(world.host, MODEL);
+      expect(fake.applications).toHaveLength(1);
+      expect(world.host.querySelector('canvas')).toBe(app.canvas);
+      expect(app.ticker.started).toBe(true);
+      expect(runtime.getStatus()).toBe('ready');
+    });
+
+    it('makes a later mount wait for the init of the application that replaced a destroyed one', async () => {
+      const inits = [deferred(), deferred()];
+      let next = 0;
+      const { fake, runtime } = setup({ init: () => inits[next++].promise });
+      const first = runtime.mount(createRuntimeHost().host, MODEL);
+      await settle();
+      runtime.destroy();
+      const second = runtime.mount(createRuntimeHost().host, MODEL);
+      await settle();
+      expect(fake.applications).toHaveLength(2);
+
+      // The destroyed application's init settles first; the second is still
+      // pending, and a third mount has to wait for it.
+      inits[0].resolve();
+      await expect(first).resolves.toBe(runtime);
+      const third = createRuntimeHost();
+      const mounting = runtime.mount(third.host, MODEL);
+      await settle();
+      expect(third.host.querySelector('canvas')).toBeNull();
+      expect(fake.pixi.Assets.load).not.toHaveBeenCalled();
+
+      inits[1].resolve();
+      await expect(second).resolves.toBe(runtime);
+      await expect(mounting).resolves.toBe(runtime);
+      const [destroyed, app] = fake.applications;
+      expect(destroyed.destroy).toHaveBeenCalledTimes(1);
+      expect(third.host.querySelector('canvas')).toBe(app.canvas);
+      expect(runtime.getStatus()).toBe('ready');
     });
 
     it('disposes an application whose init failed, and builds a new one on the next mount', async () => {
@@ -325,8 +395,10 @@ describe('Pixi scene runtime edges', () => {
   });
 
   describe('suspend and resume', () => {
-    it('does nothing on resume before a mount, after a release or after destroy', async () => {
+    it('does nothing on suspend or resume before a mount, and on resume after a release or destroy', async () => {
       const { fake, runtime } = setup();
+      runtime.suspend();
+      expect(runtime.getStatus()).toBe('idle');
       runtime.resume();
       expect(runtime.getStatus()).toBe('idle');
 
@@ -365,11 +437,46 @@ describe('Pixi scene runtime edges', () => {
       expect(app.start).toHaveBeenCalledTimes(2);
     });
 
+    it('ignores a release of a host it has already left', async () => {
+      const { fake, runtime } = setup();
+      const home = createRuntimeHost();
+      const world = createRuntimeHost();
+      await runtime.mount(home.host, MODEL);
+      await runtime.mount(world.host, MODEL);
+      const [app] = fake.applications;
+
+      runtime.release(home.host);
+      expect(runtime.getStatus()).toBe('ready');
+      expect(world.host.dataset.runtimeStatus).toBe('ready');
+      expect(world.host.querySelector('canvas')).toBe(app.canvas);
+      expect(app.ticker.started).toBe(true);
+    });
+
+    it('stays on the poster when resumed after a restore that failed', async () => {
+      const control = {};
+      const { fake, runtime } = setup(control);
+      const { root, host } = createRuntimeHost();
+      await runtime.mount(host, MODEL);
+      const [app] = fake.applications;
+      lose(app);
+      control.load = () => Promise.reject(new Error('offline'));
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('fallback');
+
+      runtime.resume();
+      expect(runtime.getStatus()).toBe('fallback');
+      expect(host.dataset.runtimeStatus).toBe('fallback');
+      expect(app.ticker.started).toBe(false);
+      expect(root.classList.contains('is-runtime-fallback')).toBe(true);
+    });
+
     it('keeps what it was doing before the first loss when the context is lost twice', async () => {
       const { fake, runtime } = setup();
       await runtime.mount(createRuntimeHost().host, MODEL);
       const [app] = fake.applications;
       lose(app);
+      expect(app.ticker.started).toBe(false);
       lose(app);
       restore(app);
       await settle();
@@ -379,7 +486,21 @@ describe('Pixi scene runtime edges', () => {
   });
 
   describe('context restore', () => {
-    it('ignores a restore without a loss, and one after a release', async () => {
+    it('listens once per application, so a loss after destroy changes nothing', async () => {
+      const { fake, runtime } = setup();
+      await runtime.mount(createRuntimeHost().host, MODEL);
+      await runtime.mount(createRuntimeHost().host, MODEL);
+      const [app] = fake.applications;
+      runtime.destroy();
+
+      lose(app);
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('destroyed');
+      expect(app.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('redraws nothing on a restore without a loss, or on one after a release', async () => {
       const { fake, runtime } = setup();
       const { host } = createRuntimeHost();
       await runtime.mount(host, MODEL);
@@ -444,6 +565,141 @@ describe('Pixi scene runtime edges', () => {
     });
   });
 
+  // BUG-157: a mount used to finish as ready over a lost context, and the
+  // restore that followed was ignored, so the window stayed blank until the
+  // next mount.
+  describe('a context lost around a mount', () => {
+    async function mountThroughLoss() {
+      const textures = deferred();
+      const control = { load: () => textures.promise };
+      const { fake, runtime } = setup(control);
+      const { root, host } = createRuntimeHost();
+      const mounting = runtime.mount(host, MODEL);
+      await settle();
+      const [app] = fake.applications;
+      lose(app);
+      control.load = null;
+      textures.resolve();
+      await expect(mounting).resolves.toBe(runtime);
+      return { app, root, host, runtime };
+    }
+
+    it('keeps the poster when the context is lost while the first stage loads, and draws it on the restore', async () => {
+      const { app, root, host, runtime } = await mountThroughLoss();
+      expect(runtime.getStatus()).toBe('fallback');
+      expect(host.dataset.runtimeStatus).toBe('fallback');
+      expect(root.classList.contains('is-runtime-fallback')).toBe(true);
+      expect(root.classList.contains('is-runtime-ready')).toBe(false);
+      expect(app.stage.children).toEqual([]);
+      expect(app.render).not.toHaveBeenCalled();
+      expect(app.start).not.toHaveBeenCalled();
+
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('ready');
+      expect(host.dataset.runtimeStatus).toBe('ready');
+      expect(root.classList.contains('is-runtime-ready')).toBe(true);
+      expect(root.classList.contains('is-runtime-fallback')).toBe(false);
+      expect(app.stage.children.some(child => child.label === 'orbit-protagonist')).toBe(true);
+      expect(app.render).toHaveBeenCalledTimes(1);
+      expect(app.start).toHaveBeenCalledTimes(1);
+    });
+
+    it('draws the stage stopped on the restore when it was suspended after such a mount', async () => {
+      const { app, root, runtime } = await mountThroughLoss();
+      runtime.suspend();
+      expect(runtime.getStatus()).toBe('fallback');
+
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('suspended');
+      expect(app.render).toHaveBeenCalledTimes(1);
+      expect(app.start).not.toHaveBeenCalled();
+      expect(root.classList.contains('is-runtime-fallback')).toBe(false);
+      expect(root.classList.contains('is-runtime-ready')).toBe(true);
+    });
+
+    it('keeps the poster when a stage mounts while the context is lost, and draws it on the restore', async () => {
+      const { fake, runtime } = setup();
+      const home = createRuntimeHost();
+      const world = createRuntimeHost();
+      await runtime.mount(home.host, MODEL);
+      const [app] = fake.applications;
+      // Lost between pages, while no page shows the scene.
+      runtime.release(home.host);
+      lose(app);
+      expect(runtime.getStatus()).toBe('fallback');
+      expect(home.host.dataset.runtimeStatus).toBe('suspended');
+      expect(home.root.classList.contains('is-runtime-fallback')).toBe(false);
+
+      await runtime.mount(world.host, MODEL);
+      expect(world.host.querySelector('canvas')).toBe(app.canvas);
+      expect(runtime.getStatus()).toBe('fallback');
+      expect(world.host.dataset.runtimeStatus).toBe('fallback');
+      expect(world.root.classList.contains('is-runtime-fallback')).toBe(true);
+      expect(world.root.classList.contains('is-runtime-ready')).toBe(false);
+      // Only the first mount drew and started.
+      expect(app.render).toHaveBeenCalledTimes(1);
+      expect(app.start).toHaveBeenCalledTimes(1);
+
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('ready');
+      expect(world.root.classList.contains('is-runtime-ready')).toBe(true);
+      expect(world.root.classList.contains('is-runtime-fallback')).toBe(false);
+      expect(app.render).toHaveBeenCalledTimes(2);
+      expect(app.start).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['lost after the release', (app, release) => { release(); lose(app); }],
+      ['lost before the release', (app, release) => { lose(app); release(); }],
+    ])('draws on the next mount when the context came back between pages (%s)', async (_label, loseAndRelease) => {
+      const { fake, runtime } = setup();
+      const home = createRuntimeHost();
+      const world = createRuntimeHost();
+      await runtime.mount(home.host, MODEL);
+      const [app] = fake.applications;
+      loseAndRelease(app, () => runtime.release(home.host));
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('suspended');
+
+      await runtime.mount(world.host, MODEL);
+      expect(runtime.getStatus()).toBe('ready');
+      expect(world.host.dataset.runtimeStatus).toBe('ready');
+      expect(world.root.classList.contains('is-runtime-ready')).toBe(true);
+      expect(world.root.classList.contains('is-runtime-fallback')).toBe(false);
+      expect(app.render).toHaveBeenCalledTimes(2);
+      expect(app.ticker.started).toBe(true);
+    });
+
+    it('waits for the restore, even when resumed, after a loss the last page released', async () => {
+      const { fake, runtime } = setup();
+      const home = createRuntimeHost();
+      const world = createRuntimeHost();
+      await runtime.mount(home.host, MODEL);
+      const [app] = fake.applications;
+      lose(app);
+      runtime.release(home.host);
+      expect(runtime.getStatus()).toBe('suspended');
+
+      await runtime.mount(world.host, MODEL);
+      expect(runtime.getStatus()).toBe('fallback');
+      expect(world.root.classList.contains('is-runtime-fallback')).toBe(true);
+      // The page shows again, but the context is still lost.
+      runtime.resume();
+      expect(runtime.getStatus()).toBe('fallback');
+      expect(app.start).toHaveBeenCalledTimes(1);
+
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('ready');
+      expect(world.root.classList.contains('is-runtime-ready')).toBe(true);
+      expect(app.start).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('the stage', () => {
     it.each([
       [3, 2],
@@ -493,9 +749,42 @@ describe('Pixi scene runtime edges', () => {
       const { companion, tick } = await characters('idle', state);
       const restX = companion.x;
       tick(45);
-      expect(companion.x - restX).toBeGreaterThan(18);
+      expect(companion.x - restX).toBeCloseTo(19 + 3 * Math.sin(45 / 520));
+      // At its place it only sways: the approach does not overshoot it.
       tick(1000);
-      expect(Math.abs(companion.x - restX)).toBeLessThanOrEqual(3);
+      expect(companion.x - restX).toBeCloseTo(3 * Math.sin(1045 / 520));
+    });
+
+    it('tilts an inspecting protagonist and rocks it about the tilt', async () => {
+      const inspecting = await characters('inspect', 'observe');
+      expect(inspecting.protagonist.rotation).toBe(-0.025);
+      inspecting.tick(260);
+      expect(inspecting.protagonist.rotation).toBeCloseTo(-0.025 + Math.sin(0.5) * 0.025);
+
+      const idle = await characters('idle', 'observe');
+      expect(idle.protagonist.rotation).toBe(0);
+      idle.tick(260);
+      expect(idle.protagonist.rotation).toBe(0);
+    });
+
+    it('swaps the ticker callback when it draws the stage again, and draws a still stage at once', async () => {
+      const { fake, runtime } = setup();
+      await runtime.mount(createRuntimeHost().host, MODEL);
+      const [app] = fake.applications;
+      const [[first]] = app.ticker.add.mock.calls;
+
+      await runtime.render({ activeProject: { progress: 50 } });
+      expect(app.ticker.remove).toHaveBeenCalledWith(first);
+      expect(app.ticker.add).toHaveBeenCalledTimes(2);
+      const [, [second]] = app.ticker.add.mock.calls;
+      expect(second).not.toBe(first);
+      expect(app.render).toHaveBeenCalledTimes(1);
+
+      vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+      await runtime.render({ activeProject: { progress: 100 } });
+      expect(app.ticker.remove).toHaveBeenLastCalledWith(second);
+      expect(app.ticker.add).toHaveBeenCalledTimes(2);
+      expect(app.render).toHaveBeenCalledTimes(2);
     });
 
     it('sways a working protagonist sideways and keeps an idle one in place', async () => {
@@ -580,6 +869,24 @@ describe('Pixi scene runtime edges', () => {
       expect(destroyer.isScheduled()).toBe(false);
       release();
       expect(runtime.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for every hold, counting each one once', () => {
+      const runtime = { destroy: vi.fn() };
+      const clock = timers();
+      const destroyer = createDeferredRuntimeDestroyer(runtime, clock);
+      const releaseFirst = destroyer.hold();
+      const releaseSecond = destroyer.hold();
+      destroyer.schedule();
+      clock.fire();
+
+      releaseFirst();
+      releaseFirst();
+      expect(runtime.destroy).not.toHaveBeenCalled();
+      expect(destroyer.isScheduled()).toBe(true);
+      releaseSecond();
+      expect(runtime.destroy).toHaveBeenCalledTimes(1);
+      expect(destroyer.isScheduled()).toBe(false);
     });
   });
 });
