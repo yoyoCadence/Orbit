@@ -165,6 +165,94 @@ describe('loadFromRemote — profile row → user object', () => {
   });
 });
 
+// The server has no profile or energy row (a new account): what is cached is
+// kept only if it is this owner's when the pull writes, not when it began.
+describe('loadFromRemote — no profile or energy row (BUG-213)', () => {
+  const ENERGY = { currentEnergy: 42, maxEnergy: 100, lastResetDate: '2026-12-07' };
+  const cached = key => JSON.parse(localStorage.getItem(`yoyo_${key}`));
+  afterEach(() => { delete tableData.tasks; });
+
+  it('keeps the user and energy another tab saved for this owner while the pull ran', async () => {
+    let queried = false;
+    Object.defineProperty(tableData, 'tasks', {
+      configurable: true, enumerable: true,
+      get() { queried = true; return []; },
+    });
+    localStorage.setItem('yoyo_user', JSON.stringify({ id: 'guest-1', name: 'Guest' }));
+    localStorage.setItem('yoyo_energy', JSON.stringify({ currentEnergy: 10, maxEnergy: 100, lastResetDate: '' }));
+    // After the queries, before the write: another tab signs in to this
+    // account and finishes setting it up.
+    const assertOwner = db._assertOwner;
+    const spy = vi.spyOn(db, '_assertOwner').mockImplementation(async function (...args) {
+      if (queried) {
+        localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'New' }));
+        localStorage.setItem('yoyo_energy', JSON.stringify(ENERGY));
+      }
+      return assertOwner.apply(this, args);
+    });
+    try {
+      await db.loadFromRemote('uid-1');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(cached('user')).toEqual({ id: 'uid-1', name: 'New' });
+    expect(cached('energy')).toEqual(ENERGY);
+  });
+
+  it('removes another owner\'s user and energy', async () => {
+    localStorage.setItem('yoyo_user', JSON.stringify({ id: 'guest-1', name: 'Guest' }));
+    localStorage.setItem('yoyo_energy', JSON.stringify(ENERGY));
+    await db.loadFromRemote('uid-1');
+    expect(cached('user')).toBeNull();
+    expect(cached('energy')).toBeNull();
+  });
+
+  it('keeps this owner\'s', async () => {
+    localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+    localStorage.setItem('yoyo_energy', JSON.stringify(ENERGY));
+    await db.loadFromRemote('uid-1');
+    expect(cached('user')).toEqual({ id: 'uid-1', name: 'A' });
+    expect(cached('energy')).toEqual(ENERGY);
+  });
+
+  describe('this owner\'s when the pull began, not when it writes (#347 review)', () => {
+    /** Runs the pull; after its queries, `change` rewrites the cache. */
+    async function pullChangingTheCache(change) {
+      let queried = false;
+      Object.defineProperty(tableData, 'tasks', {
+        configurable: true, enumerable: true,
+        get() { queried = true; return []; },
+      });
+      localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+      localStorage.setItem('yoyo_energy', JSON.stringify(ENERGY));
+      const assertOwner = db._assertOwner;
+      const spy = vi.spyOn(db, '_assertOwner').mockImplementation(async function (...args) {
+        if (queried) change();
+        return assertOwner.apply(this, args);
+      });
+      try {
+        await db.loadFromRemote('uid-1');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    it('another owner\'s by then: its user and energy are removed', async () => {
+      await pullChangingTheCache(() => {
+        localStorage.setItem('yoyo_user', JSON.stringify({ id: 'guest-1', name: 'Guest' }));
+      });
+      expect(cached('user')).toBeNull();
+      expect(cached('energy')).toBeNull();
+    });
+
+    it('no user by then (signed out and in again elsewhere): the energy, nobody\'s, is removed', async () => {
+      await pullChangingTheCache(() => localStorage.removeItem('yoyo_user'));
+      expect(cached('user')).toBeNull();
+      expect(cached('energy')).toBeNull();
+    });
+  });
+});
+
 describe('loadFromRemote — leaderboard opt-out left by v1.41.17 or earlier (PRO-014E2)', () => {
   const PENDING_KEY = 'yoyo_profileSyncPending:uid-1';
   const OPT_OUT_KEY = 'yoyo_leaderboardOptOutPending:uid-1';
@@ -410,6 +498,30 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
       const assertOwner = db._assertOwner;
       const spy = vi.spyOn(db, '_assertOwner').mockImplementation(async function (...args) {
         if (queried) localStorage.setItem('yoyo_tasks', JSON.stringify(['b', 'c', 'a'].map(id => ({ id, value: 'A' }))));
+        return assertOwner.apply(this, args);
+      });
+      try {
+        await db.loadFromRemote('uid-1');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(order()).toEqual(['b', 'c', 'a']);
+    });
+
+    it('the cache became this owner\'s while the pull ran (another tab signed in): its order is kept', async () => {
+      let queried = false;
+      Object.defineProperty(tableData, 'tasks', {
+        configurable: true, enumerable: true,
+        get() { queried = true; return ['a', 'b', 'c'].map(row); },
+      });
+      localStorage.setItem('yoyo_user', JSON.stringify({ id: 'guest-1', name: 'Guest' }));
+      localStorage.setItem('yoyo_tasks', JSON.stringify(['c', 'a'].map(id => ({ id: `guest-${id}`, value: 'A' }))));
+      const assertOwner = db._assertOwner;
+      const spy = vi.spyOn(db, '_assertOwner').mockImplementation(async function (...args) {
+        if (queried) {
+          localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+          localStorage.setItem('yoyo_tasks', JSON.stringify(['b', 'c', 'a'].map(id => ({ id, value: 'A' }))));
+        }
         return assertOwner.apply(this, args);
       });
       try {

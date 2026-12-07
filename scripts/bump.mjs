@@ -9,8 +9,13 @@
  * any is written, so if any versioned marker is missing the process exits
  * non-zero with nothing written (a write that fails partway, e.g. a full disk,
  * can still leave some files bumped).
+ *
+ * Then regenerates docs/ps243/asset-baseline.json (`npm run ps243:assets`),
+ * which records the app version (INFRA-118).
+ * If that fails, the version stays bumped and the process exits non-zero.
  */
-import { readFileSync, writeFileSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { changelogWithStub, packageLockWithVersion, replaceMarker, roadmapWithVersion } from './bumpLib.mjs';
@@ -76,4 +81,21 @@ for (const [path, content, change] of files) {
   console.log(`${path.padEnd(17)} ${change}`);
 }
 
-console.log(`\nDone! Next: fill in CHANGELOG.md, then commit & PR.`);
+// ── 3. Regenerate the PS-243 asset baseline (INFRA-118) ───────────────────────
+// It records the version package.json now holds, so it runs after the writes.
+// A copy of this script without it (its tests) skips this step.
+const BASELINE = 'docs/ps243/asset-baseline.json';
+const baselineScript = resolve(ROOT, 'scripts/ps243-asset-baseline.mjs');
+if (existsSync(baselineScript)) {
+  const run = spawnSync(process.execPath, [baselineScript], { cwd: ROOT, encoding: 'utf8' });
+  if (run.status !== 0) {
+    if (run.stderr) process.stderr.write(run.stderr);
+    if (run.error) console.error(run.error.message);
+    console.error(`\nThe version is bumped, but ${BASELINE} was not regenerated.`);
+    console.error('Fix the error above, then run `npm run ps243:assets`.');
+    process.exit(1);
+  }
+  console.log(`${BASELINE} regenerated`);
+}
+
+console.log('\nDone! Next: fill in CHANGELOG.md, then commit & PR.');

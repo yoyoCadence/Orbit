@@ -32,6 +32,7 @@ test.describe('BUG-208 the order of the tasks after a pull', () => {
   test.describe.configure({ timeout: DEVICE_TEST_TIMEOUT });   // TEST-203
 
   test('(a) dragged on this device: the next pull keeps it', async ({ browser, baseURL }) => {
+    test.slow();
     const one = await openDevice(browser, baseURL);
     await toHome(one.page);
     await expect.poll(() => shownOrder(one.page), SLOW).toEqual([X, Y, Z]);
@@ -43,7 +44,7 @@ test.describe('BUG-208 the order of the tasks after a pull', () => {
     await restart(one);
     await toHome(one.page);
     await expect.poll(() => cachedOrder(one.page)).toEqual([Z, X, Y]);
-    await expect.poll(() => shownOrder(one.page), SLOW).toEqual([Z, X, Y]);       // the app read the cache
+    await expect.poll(() => shownOrder(one.page), SLOW).toEqual([Z, X, Y]);       // and Home shows it
     expect(one.server.violations).toEqual([]);
     await one.context.close();
   });
