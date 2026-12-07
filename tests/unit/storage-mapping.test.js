@@ -441,7 +441,8 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
       delete tableData.tasks;
     }
     const [icon, madeS] = storage.getTasks();
-    expect(icon).not.toHaveProperty('iconImg');
+    // Changed here while the pull ran: kept as this device has it (BUG-214).
+    expect(icon.iconImg ?? null).toBeNull();
     expect(madeS).toMatchObject({ id: 'made-s', value: 'S', sSince: '2026-04-11' });
   });
 

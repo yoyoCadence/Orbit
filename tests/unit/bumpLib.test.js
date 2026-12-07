@@ -78,9 +78,9 @@ describe('npm run bump', () => {
       writeFileSync(join(dir, path), content);
     }
   };
-  const bump = () => {
+  const bump = (cwd = dir) => {
     try {
-      execFileSync(process.execPath, [join(dir, 'scripts', 'bump.mjs'), 'patch'], { cwd: dir, stdio: 'pipe' });
+      execFileSync(process.execPath, [join(dir, 'scripts', 'bump.mjs'), 'patch'], { cwd, stdio: 'pipe' });
       return { ok: true };
     } catch (error) {
       return { ok: false, stderr: String(error.stderr) };
@@ -121,9 +121,9 @@ describe('npm run bump', () => {
     ].join('\n');
     const baseline = () => JSON.parse(readFileSync(join(dir, 'docs/ps243/asset-baseline.json'), 'utf8'));
 
-    it('is regenerated after the files are bumped', () => {
+    it('is regenerated after the files are bumped, in the repository wherever the bump is run from', () => {
       setUp({ ...FILES, [BASELINE_SCRIPT]: recordingBaseline });
-      expect(bump().ok).toBe(true);
+      expect(bump(join(dir, 'pwa')).ok).toBe(true);
       expect(baseline()).toEqual({
         appVersion: '1.0.1',
         sw: "const CACHE = 'orbit-v1.0.1';\nconst SHELL = ['./uncommitted.js'];\n",
@@ -137,6 +137,14 @@ describe('npm run bump', () => {
       expect(result.stderr).toContain('baseline broke');
       expect(result.stderr).toContain('npm run ps243:assets');
       expect(JSON.parse(contents()['package.json']).version).toBe('1.0.1');
+    });
+
+    it('stopped by a signal: the bump fails and says so', () => {
+      setUp({ ...FILES, [BASELINE_SCRIPT]: "process.kill(process.pid, 'SIGKILL');" });
+      const result = bump();
+      expect(result.ok).toBe(false);
+      expect(result.stderr).toContain('SIGKILL');
+      expect(result.stderr).toContain('npm run ps243:assets');
     });
 
     it('a marker missing: not regenerated either', () => {
