@@ -51,13 +51,13 @@ function deferred() {
 /**
  * The tasks table; `holdAnswer` and `holdEnergyPush` are deferreds the test
  * releases; `writeMode` 'fail' refuses upserts and deletes, 'hold' keeps them
- * in `heldWrites` until called.
+ * in `heldWrites` until called. `upserted`: the ids of every upsert sent.
  */
 function makeServer() {
   const rows = new Map();
   const server = {
     rows, holdAnswer: null, holdEnergyPush: null, energyPushing: false,
-    writeMode: 'ok', heldWrites: [], queried: false,
+    writeMode: 'ok', heldWrites: [], queried: false, upserted: [],
   };
   const write = apply => {
     if (server.writeMode === 'fail') return Promise.resolve({ data: null, error: new Error('offline') });
@@ -82,7 +82,10 @@ function makeServer() {
         const read = [...rows.values()];
         return (server.holdAnswer ? server.holdAnswer.promise : Promise.resolve()).then(() => ({ data: read, error: null }));
       },
-      upsert: list => write(() => { for (const r of [list].flat()) rows.set(r.id, r); }),
+      upsert: list => {
+        server.upserted.push(...[list].flat().map(r => r.id));
+        return write(() => { for (const r of [list].flat()) rows.set(r.id, r); });
+      },
       then: (resolve, reject) => (op === 'delete'
         ? write(() => { for (const id of ids) rows.delete(id); })
         : Promise.resolve({ data: null, error: null })).then(resolve, reject),
@@ -395,6 +398,51 @@ describe('BUG-217: storage full, a task deleted here, its delete failing, then',
 
     expect(serverNames()).toEqual(['t1', 't2']);
     expect(cachedNames()).toEqual(['t1', 't2']);
+  });
+
+  // #354 second review: the pull kept it, as waiting here, from the cache.
+  it('another tab writes it back while this page\'s pull runs: the pull does not keep it, and the next save sends the delete', async () => {
+    const memory = both(task(1), task(2));
+    const done = await pullAnswerHeld();
+    await storageFull(async () => {
+      server.writeMode = 'fail';
+      storage.saveTasks([memory[0]], OWNER);
+      await flush();
+    });
+    otherTabWritesItBack();
+    await done();
+    expect(cachedNames()).toEqual(['t1']);
+
+    // The app reads the cache again after a pull.
+    server.writeMode = 'ok';
+    storage.saveTasks(storage.getTasks().map(t => ({ ...t, name: 'renamed' })), OWNER);
+    await flush();
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['renamed']);
+    expect(cachedNames()).toEqual(['renamed']);
+  });
+
+  // #354 second review: the save removed only the deletes waiting here, not
+  // every task it sends as one.
+  it('added with storage full, written into the cache by another tab before its upload is confirmed, then deleted here: sent as a delete only', async () => {
+    const memory = both(task(1));
+    server.writeMode = 'hold';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], task(3)], OWNER);                      // the task list not stored either
+      await flush();
+    }, [PENDING, 'tasks']);
+    server.rows.set(ID(3), row(task(3)));                                   // the upload landed, its answer not back yet
+    lsSet('tasks', [task(1), task(3)]);                                     // another tab's pull
+    server.writeMode = 'ok';
+    server.upserted = [];
+    await storageFull(async () => {
+      storage.saveTasks([memory[0]], OWNER);                               // deleted here
+      await flush();
+    });
+
+    expect(server.upserted).not.toContain(ID(3));
+    expect(serverNames()).toEqual(['t1']);
+    expect(cachedNames()).toEqual(['t1']);
   });
 
   it('the task list not stored either, then added back: sent as a task, not deleted by the next pull', async () => {

@@ -1303,10 +1303,15 @@ export const db = {
     const localTaskIds = hasTaskList
       ? tasksChangedDuringPull(userId, queriedTasks, taskView(cachedTasks), new Set(remoteTasks.map(t => t.id)))
       : cacheIsOwners ? pendingTaskIds(userId) : new Set();
+    // BUG-217 (#354 second review): a task whose delete waits in this page
+    // (storage full) is not kept from the cache either: another tab's pull may
+    // have written it back, and kept, the app would show it again and the
+    // next save upload it.
+    const keptHere = _unstoredTaskChanges.get(userId);
     const canonicalTasks = inDeviceOrder([
       ...remoteTasks.filter(t => !localTaskIds.has(t.id))
         .map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id))),
-      ...[...cachedTaskById.values()].filter(t => localTaskIds.has(t.id)),
+      ...[...cachedTaskById.values()].filter(t => localTaskIds.has(t.id) && keptHere?.get(t.id) !== null),
     ], cachedTasks);
     // BUG-211: likewise for sessions: one undone while the pull ran is not
     // written back (nor sent, if it was waiting), one added is kept.
@@ -1739,14 +1744,19 @@ export const storage = {
     // BUG-209: compared with what this page had, not with the cache, which a
     // pull or another tab may have written since; their changes are kept.
     const view = pageTaskView(ownerId, cached);
-    // BUG-217 (#354 review): a task deleted here and not yet confirmed stays
-    // deleted, even if another tab's pull wrote it back into the cache: kept,
-    // the next pull would keep it too, and the snapshot would drop its
-    // tombstone (a live task) or this save would upload it again.
-    const waitingDeletes = [...(_unstoredTaskChanges.get(ownerId) ?? [])]
-      .filter(([id, task]) => task === null && !list.some(listed => listed?.id === id))
-      .map(([id]) => id);
-    const merged = mergeTasksIntoCache(list, view, cached).filter(task => !waitingDeletes.includes(task?.id));
+    // Changes an earlier save could not record (storage full) and the server
+    // has not confirmed (deletes included, BUG-217).
+    const unstored = _unstoredTaskChanges.get(ownerId);
+    // Those of a task deleted since (no longer in the list): sent as deletes
+    // below. The cache may never have held one (its write failed too), and the
+    // next pull would bring it back.
+    const unstoredRemovedIds = [...(unstored?.keys() ?? [])]
+      .filter(id => !list.some(task => task?.id === id));
+    // BUG-217 (#354 review): and they stay deleted, even if another tab's pull
+    // wrote one back into the cache: kept, the next pull would keep it too,
+    // and the snapshot would drop its tombstone (a live task) or this save
+    // would upload it as well.
+    const merged = mergeTasksIntoCache(list, view, cached).filter(task => !unstoredRemovedIds.includes(task?.id));
     // Not stored (storage full): what this page changed is not in the cache,
     // so the next save must still see it as changed here.
     if (set('tasks', merged)) rememberPageTasks(ownerId, list);
@@ -1761,9 +1771,7 @@ export const storage = {
     // BUG-206: only what this save adds, changes or removes; never the tasks
     // it left as they were.
     const changedHere = changedTasks(list, view);
-    // Changes an earlier save could not record (storage full) and the server
-    // has not confirmed: sent again, in their current version.
-    const unstored = _unstoredTaskChanges.get(ownerId);
+    // The unstored changes: sent again, in their current version.
     const changedIds = new Set(changedHere.map(task => task.id));
     const changed = [
       ...changedHere,
@@ -1772,9 +1780,7 @@ export const storage = {
     // Tasks this page had (with an id: one without has no row) and removed.
     const removedIds = [...new Set([
       ...[...view.keys()].filter(id => !list.some(task => task?.id === id)),
-      // An unstored change of a task deleted since: the cache may never have
-      // held it (its write failed too), and the next pull would bring it back.
-      ...[...(unstored?.keys() ?? [])].filter(id => !list.some(task => task?.id === id)),
+      ...unstoredRemovedIds,
     ])];
     // Nothing added, changed or removed (a drag only orders this device's
     // list), and nothing from an earlier save still waiting: nothing to send.
