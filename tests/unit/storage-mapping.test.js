@@ -214,6 +214,43 @@ describe('loadFromRemote — no profile or energy row (BUG-213)', () => {
     expect(cached('user')).toEqual({ id: 'uid-1', name: 'A' });
     expect(cached('energy')).toEqual(ENERGY);
   });
+
+  describe('this owner\'s when the pull began, not when it writes (#347 review)', () => {
+    /** Runs the pull; after its queries, `change` rewrites the cache. */
+    async function pullChangingTheCache(change) {
+      let queried = false;
+      Object.defineProperty(tableData, 'tasks', {
+        configurable: true, enumerable: true,
+        get() { queried = true; return []; },
+      });
+      localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+      localStorage.setItem('yoyo_energy', JSON.stringify(ENERGY));
+      const assertOwner = db._assertOwner;
+      const spy = vi.spyOn(db, '_assertOwner').mockImplementation(async function (...args) {
+        if (queried) change();
+        return assertOwner.apply(this, args);
+      });
+      try {
+        await db.loadFromRemote('uid-1');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    it('another owner\'s by then: its user and energy are removed', async () => {
+      await pullChangingTheCache(() => {
+        localStorage.setItem('yoyo_user', JSON.stringify({ id: 'guest-1', name: 'Guest' }));
+      });
+      expect(cached('user')).toBeNull();
+      expect(cached('energy')).toBeNull();
+    });
+
+    it('no user by then (signed out and in again elsewhere): the energy, nobody\'s, is removed', async () => {
+      await pullChangingTheCache(() => localStorage.removeItem('yoyo_user'));
+      expect(cached('user')).toBeNull();
+      expect(cached('energy')).toBeNull();
+    });
+  });
 });
 
 describe('loadFromRemote — leaderboard opt-out left by v1.41.17 or earlier (PRO-014E2)', () => {
