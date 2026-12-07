@@ -3,6 +3,13 @@
 所有版本記錄於此。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.0.0/)。
 版本號遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.42.44] - 2026-12-07
+
+### Fixed
+- 任務同步（BUG-217）：儲存空間滿時在這台裝置刪除的任務，刪除的上傳失敗或晚於同步時，不會再回來；同步狀態也會顯示它還等著上傳，下一次同步會送出。
+
+---
+
 ## [1.42.43] - 2026-12-07
 
 ### Fixed

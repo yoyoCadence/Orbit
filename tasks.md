@@ -307,16 +307,25 @@
 
 ## In Progress
 
-- [ ] **BUG-217** 空間滿時在拉取送出查詢前刪除任務，刪除的上傳晚於查詢讀取：任務在快取裡回來（#349 的獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
-  - 情況：空間滿時待同步快照寫不進去，刪除不是「改變的任務」，`_unstoredTaskChanges` 也不記它；拉取的 `pendingTaskIds()` 看不到這個刪除，回應裡的任務被寫回（probe P-E：快取 `['t1','t2']`、伺服器 `['t1']`）。下一次拉取才拿掉；期間再編輯會重新上傳。
-  - 方向：空間滿時也在頁面記住等著的刪除（像 `_unstoredTaskChanges`）。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-217** 空間滿時在這裡刪除任務，刪除的上傳失敗或晚於拉取的查詢：沒有東西記住這個刪除，任務回來（#349 的獨立 review 以 probe 確認，2026-12-07；main 上原本就有；v1.42.44）
+  - 情況：空間滿時待同步快照寫不進去，這個頁面只記住改變的任務（`_unstoredTaskChanges`，#335 review），不記刪除。
+    - 拉取不送出這個刪除，寫回較早的回應時把任務放回快取；沒有清單時的退路（BUG-216）也看不到它。
+    - 下一次儲存不再送出它：頁面記得的清單已經沒有這個任務。
+    - 同步狀態顯示沒有等著的。
+  - 修正（`storage.js`）：這個頁面也記住等著的刪除，在 `_unstoredTaskChanges` 裡以 `null` 表示。
+    - 儲存：快照寫不進去時，這次與之前還沒確認的刪除都記住；刪除確認後忘掉（`forgetConfirmedTaskDeletes()`）。之後又加回來的（復原）改記為任務。
+    - 拉取：在查詢前與記住的修改一起送出（只有有的時候才送），確認後忘掉；送不出去時拉取失敗，與修改相同。
+    - 等著的任務（`pendingTaskIds()`）包含它們；沒有清單時的退路（`waitingTasks()`）以頁面的刪除為準，蓋過快照裡較早的版本。
+    - 同步狀態因此也算它們（`getPendingSyncSummary()` 本來就看 `_unstoredTaskChanges`）。
+  - 測試（新的 `tests/integration/bug217-storage-full-delete.test.js`，9 個，7 個在 main 上失敗）：刪除失敗時同步狀態顯示等著、下一次拉取送出、拉取送不出去（期間另一個帳號登入）時拉取失敗且仍等著、拉取送出等著的期間刪除、空間仍滿時再改一次、沒有清單時不寫回、快照存著較早的改名後又刪除；在 main 上就對的 2 個：加回來（復原）、刪除已確認（之後不再送）。
+  - 變異測試：7 種都被抓到（沒有清單時的退路不看刪除、儲存不忘掉已確認的刪除、拉取不送刪除、拉取不忘掉送出的刪除、頁面不記刪除、只有刪除的儲存把等著的忘掉、拉取忽略送不出去的刪除）；最後一種原本存活，加了「拉取送不出去」的測試。
 
 - [x] **BUG-218** 拉取送出查詢後、寫回前這台裝置用了能量：較早的回應把快取的能量蓋回去，下一次儲存再把它上傳（#351 的獨立 review 以 probe 確認，2026-12-07；main 上原本就有；v1.42.43）
   - 情況：`loadFromRemote()` 寫回能量時以伺服器的回應 `set('energy', …)`，不看拉取期間的儲存（任務的對應問題是 BUG-214）。回應早於這台裝置用掉的能量時，快取變回較多的能量；app 從快取重新讀取，下一次能量儲存以它計算並上傳，用掉的能量在伺服器上也被還原，不會自己恢復。上傳失敗時，待同步快照仍是新的，但快取與畫面是舊的。
