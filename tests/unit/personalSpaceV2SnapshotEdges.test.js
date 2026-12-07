@@ -81,7 +81,10 @@ describe('the effective day', () => {
     expect(build({ now: new Date(2026, 6, 20, 6) }).timeBand).toBe('morning');
     expect(getTimeBand(new Date(2026, 6, 20, 18))).toBe('evening');
     expect(getTimeBand('2026-07-20T12:00:00')).toBe('day');
-    expect(getTimeBand(12)).toBe('day'); // an hour, not a timestamp (12 ms is midnight UTC)
+    // Hours, not timestamps: as timestamps 12 ms and 22 ms fall in the same
+    // local hour in every time zone, so they could not give two bands.
+    expect(getTimeBand(12)).toBe('day');
+    expect(getTimeBand(22)).toBe('night');
   });
 });
 

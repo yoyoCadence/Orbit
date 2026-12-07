@@ -1028,7 +1028,7 @@ describe('TEST-039：其餘的下載、快取、列表與成就照片路徑', ()
     return container;
   }
 
-  /** Holds back the long "look again" timers (about 11 minutes) and returns them. */
+  /** Holds back the long "look again" timers (about 10 minutes) and returns them. */
   function holdLongTimers() {
     const held = [];
     const realSetTimeout = globalThis.setTimeout;
