@@ -319,6 +319,25 @@ function inDeviceOrder(tasks, cached) {
   return [...listed, ...tasks.filter(task => !position.has(task.id))];
 }
 
+/**
+ * A cached task list a pull can compare with: a list whose every entry is a
+ * task with an id. Anything else (none, unreadable, corrupt) says nothing of
+ * what this device did (#349 review).
+ */
+const isTaskList = list => Array.isArray(list) && list.every(task => task?.id);
+
+/**
+ * The owner's tasks waiting to upload, as this device saved them: the pending
+ * snapshot's, then those this page kept (storage full).
+ */
+function waitingTasks(ownerId) {
+  const { snapshot } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
+  const saved = snapshot?.ownerId === ownerId && Array.isArray(snapshot.value) ? snapshot.value : [];
+  const byId = new Map(saved.filter(task => task?.id).map(task => [task.id, task]));
+  for (const [id, task] of _unstoredTaskChanges.get(ownerId) ?? []) byId.set(id, task);
+  return [...byId.values()];
+}
+
 /** The owner's tasks waiting to upload: in the pending snapshot (added, changed or deleted), or kept by the page (storage full). */
 function pendingTaskIds(ownerId) {
   const { snapshot } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
@@ -333,11 +352,12 @@ function pendingTaskIds(ownerId) {
 /**
  * BUG-214: what a pull compares the tasks with, taken as it sends its
  * queries: the owner's cached tasks (`taskView`; null when the cache is not
- * theirs), and those waiting to upload.
+ * theirs, or holds no task list: #349 review), and those waiting to upload.
  */
 function taskSnapshot(ownerId) {
+  const cached = get('user')?.id === ownerId ? get('tasks') : null;
   return {
-    view: get('user')?.id === ownerId ? taskView(get('tasks')) : null,
+    view: isTaskList(cached) ? taskView(cached) : null,
     waitingIds: pendingTaskIds(ownerId),
   };
 }
@@ -355,8 +375,9 @@ function taskSnapshot(ownerId) {
  *   its row: a change of icon alone is not uploaded, so it does not outweigh
  *   another device's rename or delete (#349 review); the write keeps the icon
  *   (`withDeviceTaskFields`);
- * - when it was not (another tab signed in to this account meanwhile): those
- *   in the cache that the server's answer lacks.
+ * - when it was not (another tab signed in to this account meanwhile, or the
+ *   cache held no task list): those in the cache that the server's answer
+ *   lacks.
  * `cachedNow` is the owner's cache now (taskView).
  */
 function tasksChangedDuringPull(ownerId, queried, cachedNow, remoteIds) {
@@ -992,14 +1013,6 @@ export const db = {
       key: pendingProfileKey,
       snapshot: pendingProfile,
     } = loadOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, userId);
-    const {
-      key: pendingEnergyKey,
-      snapshot: pendingEnergy,
-    } = loadOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, userId);
-    const {
-      key: pendingTasksKey,
-      snapshot: pendingTasks,
-    } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, userId);
     const sessionDeletionLog = loadSessionDeletionLog(userId);
     const deletedSessionIds = new Set(Object.keys(sessionDeletionLog));
     // BUG-211: what this device had when the pull started; compared with what
@@ -1060,6 +1073,14 @@ export const db = {
       if (!data?.length) throw new Error('Leaderboard opt-out updated no profile row');
       remove(optOutKey);
     }
+    // BUG-216: the energy and task snapshots are read as they are sent, not
+    // when the pull started: a save made while the pushes before them ran
+    // wrote a newer one (and may have sent it), which the older one would undo
+    // on the server.
+    const {
+      key: pendingEnergyKey,
+      snapshot: pendingEnergy,
+    } = loadOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, userId);
     if (pendingEnergy?.ownerId === userId) {
       try {
         const synced = await this.upsertEnergy(pendingEnergy.value, userId);
@@ -1077,6 +1098,10 @@ export const db = {
     // image is just as bad: an unconfirmed delete would let the pull resurrect
     // the task. Replay both halves, and let either failing abort the pull so
     // the local cache stays authoritative.
+    const {
+      key: pendingTasksKey,
+      snapshot: pendingTasks,
+    } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, userId);
     if (pendingTasks?.ownerId === userId) {
       try {
         const upserted = await this.upsertTasks(pendingTasks.value ?? [], userId);
@@ -1188,16 +1213,19 @@ export const db = {
     // is now (another tab may have signed in meanwhile: #341 review, BUG-213).
     const cacheIsOwners = get('user')?.id === userId;
     const cachedTasks = cacheIsOwners ? get('tasks') : null;
-    const cachedTaskById = new Map((Array.isArray(cachedTasks) ? cachedTasks : [])
-      .filter(t => t?.id).map(t => [t.id, t]));
     // BUG-214: what this device did while the pull ran, or still waits to
-    // upload, is kept as it is here. Not when the cache holds no task list
-    // now (cleared in another tab, or unreadable): every task would look
-    // removed here (#349 review). The server's then, as before; what waits to
-    // upload is sent by the next pull.
-    const localTaskIds = cacheIsOwners && Array.isArray(cachedTasks)
+    // upload, is kept as it is here. When the cache holds no task list now
+    // (cleared in another tab, unreadable), only what waits to upload, as it
+    // was saved: compared with nothing, every task would look removed here
+    // (#349 review); and written as the server has it, the next save would
+    // take a waiting task for one deleted here and a waiting delete for a task
+    // present again, and drop them (#349 second review).
+    const hasTaskList = cacheIsOwners && isTaskList(cachedTasks);
+    const deviceTasks = hasTaskList ? cachedTasks : cacheIsOwners ? waitingTasks(userId) : [];
+    const cachedTaskById = new Map(deviceTasks.map(t => [t.id, t]));
+    const localTaskIds = hasTaskList
       ? tasksChangedDuringPull(userId, queriedTasks, taskView(cachedTasks), new Set(remoteTasks.map(t => t.id)))
-      : new Set();
+      : cacheIsOwners ? pendingTaskIds(userId) : new Set();
     const canonicalTasks = inDeviceOrder([
       ...remoteTasks.filter(t => !localTaskIds.has(t.id))
         .map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id))),
