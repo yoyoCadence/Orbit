@@ -315,6 +315,12 @@
 
 ## In Progress
 
+- [ ] **BUG-224** #355 的獨立 review 留下的 P3（BUG-220 的後續，2026-12-07）
+  - 拉取存不下帳號的資料而失敗時，不送出補傳的紀錄：拉取開始時快取是這個帳號的、期間另一個舊分頁寫回自己的使用者，而且移除四個鍵之後待同步清單仍寫不進去，只在快取標記的紀錄會遺失（main 會送出）。
+  - 空間一直滿（不是帳號資料佔的）時每次登入都失敗，提示卻說「請檢查連線後重新整理」。
+  - CHANGELOG 沒說登入失敗時訪客的資料也已移除。
+  - 測試：兩個斷言在 main 上也會過；少了第一次登入（沒有快取）、這個帳號的待同步清單在失敗後由下一次拉取送出、對方的待同步清單不動、沒有個人資料列且寫入失敗、沒有使用者的殘留資料被移除。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
