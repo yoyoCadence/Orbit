@@ -325,7 +325,7 @@
     - 完成前沒有完成的觸發；完成後指向第四天與完成的獎勵。
   - 29 個改動全部讓測試失敗（一開始 3 個沒被抓到：階段的捨去、只有四天時的「第四天」、陣列形式的紀錄，都已補測試）。
   - 在 `Pacific/Kiritimati`、`America/Los_Angeles` 與亂序下都通過，不留計時器。
-  - 記下：`rewardLedger.js` 的 `reverseRewardsForSource()` 沒有任何地方使用（reconciler 自己建立 tombstone），之後可以刪掉；沒有為它寫測試。
+  - 記下：`rewardLedger.js` 的 `reverseRewardsForSource()` 沒有任何地方使用（reconciler 自己建立 tombstone），沒有為它寫測試；同一批沒有用到的 export 見 TEST-032 的紀錄。
 
 - [x] **TEST-040** 個人空間 V2 的 controller（`personalSpace/v2/controller.js`）其餘還沒有測試的路徑（2026-12-05）
   - 整個測試套件下，`controller.js` 原本行 97.2%、分支 85.0%。新的 `personalSpaceV2ControllerEdges.test.js`（20 個）之後，行 100%、分支 92.6%：

@@ -115,8 +115,12 @@ describe('session deletion log: identifiers and stored values', () => {
       localSettledAt: null,
       recovery: { targetTotalXP: 0, targetEnergyCurrent: null },
     });
-    expect(recordSessionDeletion('owner-a', 'two', 1752710400000, 'not an object').recovery).toBeNull();
-    expect(loadSessionDeletionLog('owner-a').two.deletedAt).toBeNull();
+    // Truthy non-strings too: only a non-empty string is a time. The returned
+    // entry is checked (reading the log back would normalize it again).
+    const two = recordSessionDeletion('owner-a', 'two', 1752710400000, 'not an object');
+    expect(two).toMatchObject({ deletedAt: null, recovery: null });
+    expect(recordSessionDeletion('owner-a', 'three', { at: 'now' }, { targetTotalXP: 40, targetEnergyCurrent: -5 }))
+      .toMatchObject({ deletedAt: null, recovery: { targetTotalXP: 40, targetEnergyCurrent: 0 } });
   });
 
   it('reads a damaged or foreign store as empty', () => {
@@ -143,11 +147,18 @@ describe('session deletion log: identifiers and stored values', () => {
         localSettledAt: false,
         recovery: { targetTotalXP: Infinity, targetEnergyCurrent: -3 },
       },
+      // Truthy, but not strings: still no time.
+      truthy: {
+        lastAttemptAt: 7,
+        localSettledAt: { at: 'now' },
+        remoteConfirmedAt: true,
+        recovery: { targetTotalXP: -12, targetEnergyCurrent: 30 },
+      },
       counted: { retryCount: 3, recovery: 'none' },
       negative: { retryCount: -2 },
     });
     const log = loadSessionDeletionLog('owner-a');
-    expect(Object.keys(log).sort()).toEqual(['by-key', 'counted', 'negative', 'odd', 'renamed']);
+    expect(Object.keys(log).sort()).toEqual(['by-key', 'counted', 'negative', 'odd', 'renamed', 'truthy']);
     expect(log['by-key']).toMatchObject({ sessionId: 'by-key', deletedAt: '2026-07-17T01:00:00.000Z' });
     expect(log.odd).toEqual({
       sessionId: 'odd',
@@ -157,6 +168,12 @@ describe('session deletion log: identifiers and stored values', () => {
       remoteConfirmedAt: null,
       localSettledAt: null,
       recovery: { targetTotalXP: null, targetEnergyCurrent: 0 },
+    });
+    expect(log.truthy).toMatchObject({
+      lastAttemptAt: null,
+      localSettledAt: null,
+      remoteConfirmedAt: null,
+      recovery: { targetTotalXP: 0, targetEnergyCurrent: 30 },
     });
     expect(log.counted).toMatchObject({ retryCount: 3, recovery: null });
     expect(log.negative.retryCount).toBe(0);
@@ -179,8 +196,13 @@ describe('session deletion log: identifiers and stored values', () => {
     expect(recordSessionDeletionRemoteConfirmed('owner-a', 'one', null).remoteConfirmedAt)
       .toBe('2026-07-17T03:00:00.000Z');
     expect(recordSessionDeletionLocalSettled('owner-a', 'one', 0).localSettledAt).toBe('2026-07-17T04:00:00.000Z');
+    // Truthy non-strings keep the stored time as well.
+    expect(recordSessionDeletionAttempt('owner-a', 'one', 1752710400000).lastAttemptAt).toBe('2026-07-17T02:00:00.000Z');
+    expect(recordSessionDeletionRemoteConfirmed('owner-a', 'one', { at: 'now' }).remoteConfirmedAt)
+      .toBe('2026-07-17T03:00:00.000Z');
+    expect(recordSessionDeletionLocalSettled('owner-a', 'one', true).localSettledAt).toBe('2026-07-17T04:00:00.000Z');
     expect(loadSessionDeletionLog('owner-a').one).toMatchObject({
-      retryCount: 2,
+      retryCount: 3,
       lastAttemptAt: '2026-07-17T02:00:00.000Z',
       remoteConfirmedAt: '2026-07-17T03:00:00.000Z',
       localSettledAt: '2026-07-17T04:00:00.000Z',

@@ -122,7 +122,7 @@ V2 失敗被刻意隔離：`refreshCanonicalStateAndReconcilePersonalSpaceV2()` 
 | 有效但不給獎勵的 Session | `isValidRewardSession()` 為真，但 `mapSessionToHiddenStat()` 回 `null`：非 productive 的 Session，例如娛樂，以及 `impactType`／`taskNature` 為 recovery 且未滿 30 分鐘的 Session | 不產生任何 ledger entry |
 | Workspace Upgrade 完成 | `projectEngine.js`：4 個不同日期的 Main Quest 貢獻 = 100% | `world_unlock: formal-workstation`、`relationship: companion +1` |
 
-Session 刪除或 Undo 會為該 source 建立 tombstone 並撤銷其 entry（`rewardLedger.js` → `reverseRewardsForSource()`）；`platform/sessionDeletionLog.js` 保存尚未被遠端確認的刪除，避免同步把已撤銷的 Session 帶回來。
+Session 刪除或 Undo 會為該 source 建立 tombstone 並撤銷其 entry（`reconciler.js` → `reconcileRewardLedger()` 的 `deletedSourceIds`，tombstone 由 `rewardLedger.js` 的 `createRewardTombstone()`／`createSourceTombstone()` 建立）；`platform/sessionDeletionLog.js` 保存尚未被遠端確認的刪除，避免同步把已撤銷的 Session 帶回來。
 
 ### 4.4 推導欄位（`controller.js` → `applyReconciliationToV2State()`）
 
