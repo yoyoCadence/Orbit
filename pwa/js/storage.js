@@ -1127,8 +1127,9 @@ export const db = {
     await this._assertOwner(userId);
     // Read the cache only now, with nothing awaited before the write, so an
     // edit made while the pull ran keeps its device-only fields; and whose it
-    // is now (another tab may have signed in meanwhile: #341 review).
-    const cachedTasks = get('user')?.id === userId ? get('tasks') : null;
+    // is now (another tab may have signed in meanwhile: #341 review, BUG-213).
+    const cacheIsOwners = get('user')?.id === userId;
+    const cachedTasks = cacheIsOwners ? get('tasks') : null;
     const cachedTaskById = new Map((Array.isArray(cachedTasks) ? cachedTasks : [])
       .filter(t => t?.id).map(t => [t.id, t]));
     const canonicalTasks = inDeviceOrder(
@@ -1150,13 +1151,13 @@ export const db = {
       .filter(s => s?.id && s._syncPending === true && !remoteIds.has(s.id))
       .filter(s => kept(s) && !changed.uploadedIds.has(s.id));
     if (canonicalUser) set('user', canonicalUser);
-    else if (localUser?.id !== userId) remove('user');
+    else if (!cacheIsOwners) remove('user');
     set('tasks', canonicalTasks);
     set('sessions', canonicalSessions);
     // Sent below; those added while the pull ran are being sent by their save.
     saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
     if (canonicalEnergy) set('energy', canonicalEnergy);
-    else if (localUser?.id !== userId) remove('energy');
+    else if (!cacheIsOwners) remove('energy');
     if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
 
     // Boot does not wait for these inserts; callers that report sync status

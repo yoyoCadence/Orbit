@@ -574,4 +574,18 @@ describe('BUG-212: a session only the cache marks as waiting (the pending list c
     expect(server.inserts).toEqual([]);
     expect(lsGet(PENDING)).toBeNull();
   });
+
+  it('signed out in another tab while the queries run (the cache cleared): still queued in the pending list (#342 review)', async () => {
+    lsSet('sessions', [makeSession({ id: 'cached', _syncPending: true })]);
+    server.holdAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    storage.clearAll();
+    server.holdAnswer.resolve();
+    await expect(pull).rejects.toBeInstanceOf(OwnerSessionChangedError);
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['cached']);
+    expect(server.inserts).toEqual([]);
+  });
 });
