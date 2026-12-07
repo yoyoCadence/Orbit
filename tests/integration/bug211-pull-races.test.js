@@ -272,6 +272,50 @@ describe('the cache was not this account\'s when the pull started (signed out: a
     // As before BUG-211: what the answer and this pull had; 'other' comes with the next pull.
     expect(ids(lsGet('sessions'))).toEqual(['x1']);
   });
+
+  describe('BUG-215: the other tab saved a session only its cache marks as waiting (its pending list could not be written, its upload failed)', () => {
+    const otherTabSaved = () => {
+      lsSet('user', { id: OWNER });
+      lsSet('sessions', [makeSession({ id: 'x1', _syncPending: true }), makeSession({ id: 'y1', _syncPending: true })]);
+    };
+    const y1 = () => lsGet('sessions').find(session => session.id === 'y1');
+
+    it('while the pull waits for the answer: kept, still waiting, and the next pull sends it', async () => {
+      const pull = db.loadFromRemote(OWNER);
+      await vi.waitFor(() => expect(server.queried).toBe(true));
+      otherTabSaved();
+      server.holdAnswer.resolve();
+      await pull;
+      await flush();
+
+      expect(ids(lsGet('sessions'))).toEqual(['x1', 'y1']);
+      expect(y1()._syncPending).toBe(true);
+      expect(server.inserts).not.toContain('y1');
+
+      server.holdAnswer = null;
+      const { backfilled } = await db.loadFromRemote(OWNER);
+      await backfilled;
+      expect(server.inserts).toContain('y1');
+      expect(server.rows.has('y1')).toBe(true);
+      expect(y1()._syncPending).toBeUndefined();
+    });
+
+    it('while the pull pushes what was waiting, before its queries: kept, still waiting', async () => {
+      energyWaiting();
+      server.holdEnergyPush = deferred();
+      const pull = db.loadFromRemote(OWNER);
+      await flush();
+      otherTabSaved();
+      server.holdEnergyPush.resolve();
+      await vi.waitFor(() => expect(server.queried).toBe(true));
+      server.holdAnswer.resolve();
+      await pull;
+      await flush();
+
+      expect(ids(lsGet('sessions'))).toEqual(['x1', 'y1']);
+      expect(y1()._syncPending).toBe(true);
+    });
+  });
 });
 
 describe('while the pull waits for the answer', () => {

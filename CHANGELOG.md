@@ -3,6 +3,13 @@
 所有版本記錄於此。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.0.0/)。
 版本號遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.42.42] - 2026-12-07
+
+### Fixed
+- 紀錄同步（BUG-215）：同步進行中另一個分頁登入同一個帳號並完成任務，而那筆紀錄因為儲存空間滿、又離線，只留在本機快取時，同步結束後不會再遺失，會在下一次同步補傳。
+
+---
+
 ## [1.42.41] - 2026-12-07
 
 ### Fixed

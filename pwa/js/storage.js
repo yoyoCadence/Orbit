@@ -247,7 +247,8 @@ function queueCacheMarkedSessions(ownerId, candidates, startedWith) {
  *   there at the start, its list could not be written), and still in the
  *   cache: its insert was confirmed while the pull ran. Not sent again.
  * - added: new in the pending list; or, when the cache was the owner's at the
- *   start and is now, new in the cache. Not in the server's answer.
+ *   start and is now, new in the cache; or, when it is only now, marked in the
+ *   cache as waiting (BUG-215). Not in the server's answer.
  * - addedPending: the ones new in the pending list (their save is sending
  *   them; the next pull sends any that fail).
  */
@@ -276,8 +277,12 @@ function sessionsChangedDuringPull(ownerId, { startedWith, queriedWith, queuedId
   const notOnServer = session => !remoteIds.has(session.id) && !deleted.has(session.id);
   const startIds = new Set(idsThen(startedWith));
   const addedPending = pending.filter(session => !pendingThen.has(session.id) && notOnServer(session));
-  const addedCached = cacheIds && startedWith.cacheIds
-    ? cacheList.filter(session => !startIds.has(session.id) && notOnServer(session))
+  // BUG-215: when the cache became the owner's meanwhile (another tab signed
+  // in), only those it marks as waiting: nothing else holds them (their pending
+  // list could not be written). The others come with the next pull.
+  const addedCached = cacheIds
+    ? cacheList.filter(session => !startIds.has(session.id) && notOnServer(session)
+      && (startedWith.cacheIds || session._syncPending === true))
     : [];
   return { goneIds, uploadedIds, added: [...addedCached, ...addedPending], addedPending };
 }
