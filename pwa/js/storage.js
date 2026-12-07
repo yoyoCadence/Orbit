@@ -186,12 +186,16 @@ function markedIdsOf(list) {
 
 /**
  * BUG-211: the owner's session ids on this device: its cache (null when it is
- * not theirs), those it marks as waiting (BUG-212), and the pending list.
+ * not theirs), those it marks as waiting (BUG-212), and the pending list. And
+ * the ids a cache that was not theirs held (`othersIds`): a guest's or another
+ * account's, which signing in replaces, never adopts (#352 review).
  */
 function sessionSnapshot(ownerId) {
-  const cache = get('user')?.id === ownerId ? get('sessions') : null;
+  const owners = get('user')?.id === ownerId;
+  const cache = owners ? get('sessions') : null;
   return {
     cacheIds: cache ? sessionIdsOf(cache) : null,
+    othersIds: owners ? new Set() : sessionIdsOf(get('sessions')),
     markedIds: cache ? markedIdsOf(cache) : new Set(),
     pendingIds: sessionIdsOf(loadOwnerPendingSessions(ownerId)),
   };
@@ -248,7 +252,8 @@ function queueCacheMarkedSessions(ownerId, candidates, startedWith) {
  *   cache: its insert was confirmed while the pull ran. Not sent again.
  * - added: new in the pending list; or, when the cache was the owner's at the
  *   start and is now, new in the cache; or, when it is only now, marked in the
- *   cache as waiting (BUG-215). Not in the server's answer.
+ *   cache as waiting (BUG-215), and not held by the cache while it was not the
+ *   owner's (#352 review). Not in the server's answer.
  * - addedPending: the ones new in the pending list (their save is sending
  *   them; the next pull sends any that fail).
  */
@@ -279,10 +284,14 @@ function sessionsChangedDuringPull(ownerId, { startedWith, queriedWith, queuedId
   const addedPending = pending.filter(session => !pendingThen.has(session.id) && notOnServer(session));
   // BUG-215: when the cache became the owner's meanwhile (another tab signed
   // in), only those it marks as waiting: nothing else holds them (their pending
-  // list could not be written). The others come with the next pull.
+  // list could not be written). The others come with the next pull. Not one
+  // the cache held while it was another account's or a guest's: the mark does
+  // not say whose it is, and another tab's write of the user alone (storage
+  // full) would leave it there (#352 review).
+  const othersIds = new Set([...startedWith.othersIds, ...queriedWith.othersIds]);
   const addedCached = cacheIds
     ? cacheList.filter(session => !startIds.has(session.id) && notOnServer(session)
-      && (startedWith.cacheIds || session._syncPending === true))
+      && (startedWith.cacheIds || (session._syncPending === true && !othersIds.has(session.id))))
     : [];
   return { goneIds, uploadedIds, added: [...addedCached, ...addedPending], addedPending };
 }
@@ -400,6 +409,38 @@ function tasksChangedDuringPull(ownerId, queried, cachedNow, remoteIds) {
     }
   }
   return ids;
+}
+
+/** A cached energy as the row it uploads, to compare it; null when there is none. */
+const energyRowOf = energy => (energy && typeof energy === 'object' ? JSON.stringify(toRow(ENERGY_FIELDS, energy)) : null);
+
+/** The owner's energy waits to upload: its pending snapshot is stored. */
+const energyWaiting = ownerId => loadOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, ownerId).snapshot?.ownerId === ownerId;
+
+/**
+ * BUG-218: what a pull compares the energy with, taken as it sends its
+ * queries: the owner's cached energy (as its row; undefined when the cache is
+ * not theirs), and whether it waits to upload.
+ */
+function energySnapshot(ownerId) {
+  return {
+    row: get('user')?.id === ownerId ? energyRowOf(get('energy')) : undefined,
+    waiting: energyWaiting(ownerId),
+  };
+}
+
+/**
+ * BUG-218: whether the owner's cached energy is this device's when a pull
+ * writes. The server's answer may predate energy used here while the pull ran:
+ * written back, the app read it, and the next save, computed from it, undid
+ * the spend on the server too. It is when it waits to upload, as the queries
+ * were sent or now, or changed since they were sent (when the cache was the
+ * owner's then). `cachedNow` is the owner's cached energy now.
+ */
+function energyChangedDuringPull(ownerId, queried, cachedNow) {
+  if (!energyRowOf(cachedNow)) return false;
+  if (queried.waiting || energyWaiting(ownerId)) return true;
+  return queried.row !== undefined && queried.row !== energyRowOf(cachedNow);
 }
 
 // BUG-128: until 020 is applied in production, `tasks` has no `s_since` and
@@ -1136,6 +1177,7 @@ export const db = {
     // BUG-211 (#339 review): what the queries may see, after the pushes above.
     const queriedWith = sessionSnapshot(userId);
     const queriedTasks = taskSnapshot(userId);   // BUG-214
+    const queriedEnergy = energySnapshot(userId);   // BUG-218
     const [profileRes, tasksRes, sessionsRes, energyRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('user_id', userId).single(),
       supabase.from('tasks').select('*').eq('user_id', userId).order('created_at'),
@@ -1258,8 +1300,13 @@ export const db = {
     set('sessions', canonicalSessions);
     // Sent below; those added while the pull ran are being sent by their save.
     saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
-    if (canonicalEnergy) set('energy', canonicalEnergy);
-    else if (!cacheIsOwners) remove('energy');
+    // BUG-218: energy used here while the pull ran, or still waiting to
+    // upload, stays as it is here; its upload brings the server up to date.
+    const keepsCachedEnergy = cacheIsOwners && energyChangedDuringPull(userId, queriedEnergy, get('energy'));
+    if (!keepsCachedEnergy) {
+      if (canonicalEnergy) set('energy', canonicalEnergy);
+      else if (!cacheIsOwners) remove('energy');
+    }
     if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
 
     // Boot does not wait for these inserts; callers that report sync status

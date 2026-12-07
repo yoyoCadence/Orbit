@@ -315,6 +315,98 @@ describe('the cache was not this account\'s when the pull started (signed out: a
       expect(ids(lsGet('sessions'))).toEqual(['x1', 'y1']);
       expect(y1()._syncPending).toBe(true);
     });
+
+    // #352 review: one the other tab undid, its cache write failing, is still
+    // marked there; the deletion log says it is gone.
+    it('one the other tab undid (in the deletion log): not kept', async () => {
+      const pull = db.loadFromRemote(OWNER);
+      await vi.waitFor(() => expect(server.queried).toBe(true));
+      otherTabSaved();
+      recordSessionDeletion(OWNER, 'y1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+      server.holdAnswer.resolve();
+      await pull;
+      await flush();
+
+      expect(ids(lsGet('sessions'))).toEqual(['x1']);
+    });
+
+    // #352 review: the mark does not say whose a session is. Signing in replaces
+    // another account's or a guest's data (never adopts it), so one the cache
+    // held while it was theirs is not this account's, even when only the other
+    // tab's write of the user landed (storage full).
+    describe('marked in the cache while it was another account\'s, the other tab then writing only the user', () => {
+      const ACCOUNT_B = 'user-b';
+      const b1 = makeSession({ id: 'b1', _syncPending: true });
+
+      async function nextPullSends() {
+        server.holdAnswer = null;
+        const { backfilled } = await db.loadFromRemote(OWNER);
+        await backfilled;
+        return server.inserts;
+      }
+
+      it('when the pull started: not kept, never sent to this account', async () => {
+        lsSet('user', { id: ACCOUNT_B });
+        lsSet('sessions', [b1]);
+        const pull = db.loadFromRemote(OWNER);
+        await vi.waitFor(() => expect(server.queried).toBe(true));
+        lsSet('user', { id: OWNER });
+        server.holdAnswer.resolve();
+        await pull;
+        await flush();
+
+        expect(ids(lsGet('sessions'))).toEqual(['x1']);
+        expect(await nextPullSends()).not.toContain('b1');
+      });
+
+      it('when the pull started, the other tab writing the user before the queries: not kept', async () => {
+        lsSet('user', { id: ACCOUNT_B });
+        lsSet('sessions', [b1]);
+        energyWaiting();
+        server.holdEnergyPush = deferred();
+        const pull = db.loadFromRemote(OWNER);
+        await flush();
+        lsSet('user', { id: OWNER });                         // the cache looks like this account's when the queries are sent
+        server.holdEnergyPush.resolve();
+        await vi.waitFor(() => expect(server.queried).toBe(true));
+        server.holdAnswer.resolve();
+        await pull;
+        await flush();
+
+        expect(ids(lsGet('sessions'))).toEqual(['x1']);
+        expect(await nextPullSends()).not.toContain('b1');
+      });
+
+      it('when the queries were sent (another account signed in while the pull pushed): not kept', async () => {
+        energyWaiting();
+        server.holdEnergyPush = deferred();
+        const pull = db.loadFromRemote(OWNER);
+        await flush();
+        lsSet('user', { id: ACCOUNT_B });
+        lsSet('sessions', [b1]);
+        server.holdEnergyPush.resolve();
+        await vi.waitFor(() => expect(server.queried).toBe(true));
+        lsSet('user', { id: OWNER });
+        server.holdAnswer.resolve();
+        await pull;
+        await flush();
+
+        expect(ids(lsGet('sessions'))).toEqual(['x1']);
+        expect(await nextPullSends()).not.toContain('b1');
+      });
+
+      it('a guest\'s (no account) when the pull started: not kept', async () => {
+        lsSet('sessions', [{ ...b1, id: 'g1' }]);
+        const pull = db.loadFromRemote(OWNER);
+        await vi.waitFor(() => expect(server.queried).toBe(true));
+        lsSet('user', { id: OWNER });
+        server.holdAnswer.resolve();
+        await pull;
+        await flush();
+
+        expect(ids(lsGet('sessions'))).toEqual(['x1']);
+      });
+    });
   });
 });
 
