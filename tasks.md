@@ -26,11 +26,6 @@
   - 情況：空間滿時待同步快照寫不進去，刪除不是「改變的任務」，`_unstoredTaskChanges` 也不記它；拉取的 `pendingTaskIds()` 看不到這個刪除，回應裡的任務被寫回（probe P-E：快取 `['t1','t2']`、伺服器 `['t1']`）。下一次拉取才拿掉；期間再編輯會重新上傳。
   - 方向：空間滿時也在頁面記住等著的刪除（像 `_unstoredTaskChanges`）。
 
-- [ ] **BUG-215** 拉取開始時快取是另一個帳號的，期間另一個分頁存了這個帳號只在快取標記為等著上傳的紀錄：拉取後遺失（#347 的獨立 review 以 probe 發現，2026-12-07；main 上原本就有）
-  - 情況：`loadFromRemote()` 的 `cachedSessions` 依拉取開始時的 `localUser` 判斷快取是不是這個帳號的（`storage.js` 約 951 行），開始時是訪客的就不讀快取的紀錄。另一個分頁在空間滿（待同步清單寫不進去）、上傳失敗時完成的紀錄，只在快取裡標記為等著；寫回後快取、清單、伺服器都沒有它。
-  - 證據：review 的 probe：快取 `[]`、清單 `[]`、伺服器 `[]`；以 main 的 `storage.js` 結果相同。需要同時滿足空間滿、離線上傳、第一次拉取的競態，很少見。
-  - 上傳成功時只是暫時從快取消失，下一次拉取回來（`bug211-pull-races.test.js` 約 263 行的測試記錄的設計）。
-
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
@@ -309,6 +304,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-215** 拉取開始時快取是另一個帳號的，期間另一個分頁存了這個帳號只在快取標記為等著上傳的紀錄：拉取後遺失（#347 的獨立 review 以 probe 發現，2026-12-07；main 上原本就有）
+  - 情況：`loadFromRemote()` 的 `cachedSessions` 依拉取開始時的 `localUser` 判斷快取是不是這個帳號的（`storage.js` 約 951 行），開始時是訪客的就不讀快取的紀錄。另一個分頁在空間滿（待同步清單寫不進去）、上傳失敗時完成的紀錄，只在快取裡標記為等著；寫回後快取、清單、伺服器都沒有它。
+  - 證據：review 的 probe：快取 `[]`、清單 `[]`、伺服器 `[]`；以 main 的 `storage.js` 結果相同。需要同時滿足空間滿、離線上傳、第一次拉取的競態，很少見。
+  - 上傳成功時只是暫時從快取消失，下一次拉取回來（`bug211-pull-races.test.js` 約 263 行的測試記錄的設計）。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
