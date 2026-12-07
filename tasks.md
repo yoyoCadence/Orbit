@@ -14,12 +14,6 @@
 
 ## Backlog
 
-- [ ] **BUG-220** `loadFromRemote()` 寫回時先寫使用者，再寫任務、紀錄、能量，而且不看寫入是否成功：空間滿時，快取可能是這個帳號的使用者、另一個帳號（或訪客）的資料（#352 的獨立 review，2026-12-07；main 上原本就有）
-  - 情況：`set('user', canonicalUser)` 在 `set('tasks')`、`set('sessions')`、`set('energy')` 之前，`set()` 寫不進去時只回傳 false。另一個帳號或訪客的資料留在快取裡，看起來是這個帳號的；app 重新讀取後顯示它們，之後的儲存可能把改到的上傳到這個帳號。BUG-218 時已讓 BUG-215 的路徑（另一個分頁在拉取期間登入）不把快取標記的紀錄當成這個帳號的（`othersIds`）。
-  - 已確認的跨帳號寫入（#353 的兩次獨立 review 以 probe 確認）：這個分頁自己登入的拉取，`set('sessions')` 寫不進去時，快取是這個帳號的使用者、另一個帳號或訪客標記為等著上傳的紀錄（訪客的紀錄也有標記：沒有登入時上傳不會成功；訪客在這個分頁登入是較常見的路徑）；下一次拉取的補傳不需要使用者做任何事，就以這個帳號的 `user_id` 上傳它們。`othersIds` 幫不上：拉取開始時快取已經看起來是這個帳號的。優先處理。
-  - 只在空間滿、而且正好在換帳號或第一次登入時發生，很少見。
-  - 方向：先寫其他的、最後才寫使用者，或任何一個寫不進去就當成拉取失敗（不寫使用者）。先寫測試確認現況。
-
 - [ ] **BUG-222** 空間滿時新增的任務（快取與待同步快照都寫不進去），上傳確認後在這裡刪除：刪除不會送出，任務留在伺服器上，之後的拉取把它帶回來（#354 的第二次獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
   - 情況：`saveTasks()` 的快取寫不進去時不更新頁面記得的清單（`rememberPageTasks()`），讓下一次儲存仍看得到這裡的修改；新增的任務只記在 `_unstoredTaskChanges`。上傳確認後 `forgetConfirmedTaskChanges()` 忘掉它，頁面記得的清單也沒有它：之後在這裡刪除時，`removedIds` 是空的，儲存什麼都不送、不寫快照，同步狀態也顯示沒有等著的。伺服器與其他裝置留著它，空間恢復後的拉取把它寫回這裡。
   - 空間通常就是這樣滿的（新增任務讓快取與快照都變大），所以比 BUG-217 的情況更可能碰到。
@@ -311,6 +305,12 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-220** `loadFromRemote()` 寫回時先寫使用者，再寫任務、紀錄、能量，而且不看寫入是否成功：空間滿時，快取可能是這個帳號的使用者、另一個帳號（或訪客）的資料（#352 的獨立 review，2026-12-07；main 上原本就有）
+  - 情況：`set('user', canonicalUser)` 在 `set('tasks')`、`set('sessions')`、`set('energy')` 之前，`set()` 寫不進去時只回傳 false。另一個帳號或訪客的資料留在快取裡，看起來是這個帳號的；app 重新讀取後顯示它們，之後的儲存可能把改到的上傳到這個帳號。BUG-218 時已讓 BUG-215 的路徑（另一個分頁在拉取期間登入）不把快取標記的紀錄當成這個帳號的（`othersIds`）。
+  - 已確認的跨帳號寫入（#353 的兩次獨立 review 以 probe 確認）：這個分頁自己登入的拉取，`set('sessions')` 寫不進去時，快取是這個帳號的使用者、另一個帳號或訪客標記為等著上傳的紀錄（訪客的紀錄也有標記：沒有登入時上傳不會成功；訪客在這個分頁登入是較常見的路徑）；下一次拉取的補傳不需要使用者做任何事，就以這個帳號的 `user_id` 上傳它們。`othersIds` 幫不上：拉取開始時快取已經看起來是這個帳號的。優先處理。
+  - 只在空間滿、而且正好在換帳號或第一次登入時發生，很少見。
+  - 方向：先寫其他的、最後才寫使用者，或任何一個寫不進去就當成拉取失敗（不寫使用者）。先寫測試確認現況。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
