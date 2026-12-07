@@ -293,15 +293,19 @@
 
 ## In Progress
 
-- [ ] **INFRA-118** `npm run bump` 一併重新產生 `docs/ps243/asset-baseline.json`（2026-12-05，#335 CI）
-  - baseline 記著 app 的版本號，bump 之後要另外跑 `npm run ps243:assets`，忘了的話 CI 的 `test`（`ps243AssetBudget.test.js`）失敗（#335 第一次就是）。改既有的開發腳本，屬「修改既有設定」，先說明再做。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **INFRA-118** `npm run bump` 一併重新產生 `docs/ps243/asset-baseline.json`（2026-12-05，#335 CI；完成 2026-12-07）
+  - 原因：baseline 記著 app 的版本號，bump 之後要另外跑 `npm run ps243:assets`，忘了的話 CI 的 `test`（`ps243AssetBudget.test.js`）失敗（#335 第一次就是）。
+  - 修改（既有的開發腳本 `scripts/bump.mjs`，在 PR 說明）：寫完版本檔之後，以子程序執行 `scripts/ps243-asset-baseline.mjs`。失敗時版本維持已 bump、印出錯誤與「修好後跑 `npm run ps243:assets`」，以非 0 結束；版本標記缺少時（什麼都不寫）也不重新產生。
+  - `AGENTS.md` §14 補上這一步，並註明 baseline 也記著個人空間 V2 的程式與美術、vendored Pixi：改了這些，不論有沒有 bump，都要跑 `npm run ps243:assets`。
+  - 測試（`tests/unit/bumpLib.test.js`，3 個，前 2 個在 main 上失敗）：bump 後重新產生，內容是 bump 後的版本與檔案；重新產生失敗：版本維持已 bump、以非 0 結束並說要跑什麼；版本標記缺少：不重新產生。實際在 repo 跑一次 `npm run bump -- patch`，`ps243:assets -- --check` 通過（之後還原）。
+  - 沒有處理的：改了個人空間 V2 的程式或美術、vendored Pixi 時，仍要自己跑 `npm run ps243:assets`（CI 的 `test` 會擋）。
 
 - [x] **BUG-212** 只有快取標記為等著上傳的紀錄，被下一次拉取丟掉（#339 第二次 review 以 probe 確認，2026-12-05；main 上原本就有；v1.42.37）
   - 情況：完成任務時待同步清單寫不進去（空間滿），上傳又失敗（離線），這筆紀錄只在快取裡標記為等著。`loadFromRemote()` 以 `mergeSessionsById(快取, 待同步清單)` 合併，快取在這裡是「遠端」那一方，合併時拿掉它的標記；它不在清單也不在伺服器上，所以不保留也不補傳，寫回後就遺失（v1.21 切換還沒完成的裝置例外）。

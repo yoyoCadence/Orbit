@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,6 +107,43 @@ describe('npm run bump', () => {
     expect(after['pwa/sw.js']).toBe("const CACHE = 'orbit-v1.0.1';\nconst SHELL = ['./uncommitted.js'];\n");
     expect(after['ROADMAP.md']).toContain('目前版本：**v1.0.1**');
     expect(after['CHANGELOG.md']).toMatch(/^## \[1\.0\.1\]/m);
+  });
+
+  describe('the PS-243 asset baseline (INFRA-118)', () => {
+    // Stands in for scripts/ps243-asset-baseline.mjs: it records the version,
+    // and a file the bump writes, to show it runs after the writes.
+    const BASELINE_SCRIPT = 'scripts/ps243-asset-baseline.mjs';
+    const recordingBaseline = [
+      "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+      "const appVersion = JSON.parse(readFileSync('package.json', 'utf8')).version;",
+      "mkdirSync('docs/ps243', { recursive: true });",
+      "writeFileSync('docs/ps243/asset-baseline.json', JSON.stringify({ appVersion, sw: readFileSync('pwa/sw.js', 'utf8') }));",
+    ].join('\n');
+    const baseline = () => JSON.parse(readFileSync(join(dir, 'docs/ps243/asset-baseline.json'), 'utf8'));
+
+    it('is regenerated after the files are bumped', () => {
+      setUp({ ...FILES, [BASELINE_SCRIPT]: recordingBaseline });
+      expect(bump().ok).toBe(true);
+      expect(baseline()).toEqual({
+        appVersion: '1.0.1',
+        sw: "const CACHE = 'orbit-v1.0.1';\nconst SHELL = ['./uncommitted.js'];\n",
+      });
+    });
+
+    it('cannot be regenerated: the version stays bumped, the bump fails and says what to run', () => {
+      setUp({ ...FILES, [BASELINE_SCRIPT]: "console.error('baseline broke'); process.exit(1);" });
+      const result = bump();
+      expect(result.ok).toBe(false);
+      expect(result.stderr).toContain('baseline broke');
+      expect(result.stderr).toContain('npm run ps243:assets');
+      expect(JSON.parse(contents()['package.json']).version).toBe('1.0.1');
+    });
+
+    it('a marker missing: not regenerated either', () => {
+      setUp({ ...FILES, 'ROADMAP.md': 'no version marker here\n', [BASELINE_SCRIPT]: recordingBaseline });
+      expect(bump().ok).toBe(false);
+      expect(existsSync(join(dir, 'docs/ps243/asset-baseline.json'))).toBe(false);
+    });
   });
 });
 
