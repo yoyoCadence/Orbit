@@ -14,11 +14,6 @@
 
 ## Backlog
 
-- [ ] **BUG-216** 拉取開始時就在等上傳的任務，在拉取送出它之前（等個人資料、能量送出時）又被刪除或修改：拉取送出開始時讀的舊快照，把刪掉的任務放回伺服器、把修改改回去（#349 的獨立 review 以 probe 確認，2026-12-07；main 上原本就有；優先）
-  - 情況：`loadFromRemote()` 在開頭讀 `taskSyncPending:<owner>`，等個人資料、排行榜退出、能量都送出後才 `upsertTasks(pendingTasks.value)`、`deleteTasks(pendingTasks.deletedIds)`。期間這台裝置的儲存先上傳成功，接著舊快照的上傳蓋過它：伺服器與快取都變回舊的（probe P-D：刪掉的任務回來；P-D2：改的名稱變回去）。
-  - 可能的情況：離線一陣子後重新連線，個人資料、能量也在等上傳。
-  - 方向：送出前才讀快照（與 BUG-211 的紀錄同一類）；寫測試確認期間刪除、改名、新增都不被還原。
-
 - [ ] **BUG-217** 空間滿時在拉取送出查詢前刪除任務，刪除的上傳晚於查詢讀取：任務在快取裡回來（#349 的獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
   - 情況：空間滿時待同步快照寫不進去，刪除不是「改變的任務」，`_unstoredTaskChanges` 也不記它；拉取的 `pendingTaskIds()` 看不到這個刪除，回應裡的任務被寫回（probe P-E：快取 `['t1','t2']`、伺服器 `['t1']`）。下一次拉取才拿掉；期間再編輯會重新上傳。
   - 方向：空間滿時也在頁面記住等著的刪除（像 `_unstoredTaskChanges`）。
@@ -306,6 +301,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-216** 拉取開始時就在等上傳的任務，在拉取送出它之前（等個人資料、能量送出時）又被刪除或修改：拉取送出開始時讀的舊快照，把刪掉的任務放回伺服器、把修改改回去（#349 的獨立 review 以 probe 確認，2026-12-07；main 上原本就有；優先）
+  - 情況：`loadFromRemote()` 在開頭讀 `taskSyncPending:<owner>`，等個人資料、排行榜退出、能量都送出後才 `upsertTasks(pendingTasks.value)`、`deleteTasks(pendingTasks.deletedIds)`。期間這台裝置的儲存先上傳成功，接著舊快照的上傳蓋過它：伺服器與快取都變回舊的（probe P-D：刪掉的任務回來；P-D2：改的名稱變回去）。
+  - 可能的情況：離線一陣子後重新連線，個人資料、能量也在等上傳。
+  - 方向：送出前才讀快照（與 BUG-211 的紀錄同一類）；寫測試確認期間刪除、改名、新增都不被還原。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
