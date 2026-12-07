@@ -329,6 +329,75 @@ describe('what this device did not touch: the server\'s version', () => {
     expect(cachedNames()).toEqual(['t1']);
   });
 
+  describe('its icon changed here while the pull waits for the answer (not uploaded: the cloud has no icon) (#349 review)', () => {
+    const iconChangedHere = (memory, n) => storage.saveTasks(
+      memory.map(t => (t.id === ID(n) ? { ...t, iconImg: 'data:image/png;base64,NEW' } : t)), OWNER,
+    );
+    const icon = n => (lsGet('tasks') ?? []).find(t => t.id === ID(n))?.iconImg;
+
+    it('renamed on another device: the new name, with this device\'s icon', async () => {
+      const memory = both(task(1), task(2));
+      server.rows.set(ID(1), row({ ...task(1), name: 'renamed elsewhere' }));
+      const done = await pullAnswerHeld();
+      iconChangedHere(memory, 1);
+      await flush();
+      await done();
+
+      expect(cachedNames()).toEqual(['renamed elsewhere', 't2']);
+      expect(icon(1)).toBe('data:image/png;base64,NEW');
+    });
+
+    it('deleted on another device: stays deleted', async () => {
+      const memory = both(task(1), task(2));
+      server.rows.delete(ID(2));
+      const done = await pullAnswerHeld();
+      iconChangedHere(memory, 2);
+      await flush();
+      await done();
+
+      expect(cachedNames()).toEqual(['t1']);
+      expect(serverNames()).toEqual(['t1']);
+    });
+  });
+
+  it('waiting when the pull started, sent by it, then renamed on another device before its queries: the other device\'s name', async () => {
+    both(task(1));
+    const here = { ...task(1), name: 'here' };
+    lsSet('tasks', [here]);
+    lsSet(PENDING, { ownerId: OWNER, value: [here], deletedIds: [] });
+    server.writeMode = 'hold';
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.heldWrites).toHaveLength(1));
+    server.writeMode = 'ok';
+    server.heldWrites[0]();                                                  // the pull's upload of 'here' confirmed
+    server.rows.set(ID(1), row({ ...task(1), name: 'renamed elsewhere' }));  // then the other device's, before the query reads
+    await pull;
+
+    // Confirmed before the query: no longer waiting, so not this device's (#349 review).
+    expect(serverNames()).toEqual(['renamed elsewhere']);
+    expect(cachedNames()).toEqual(['renamed elsewhere']);
+  });
+
+  describe('the cache holds no task list when the pull writes, the account still signed in (#349 review)', () => {
+    it('cleared in another tab (清除本機快取): the server\'s tasks', async () => {
+      both(task(1), task(2));
+      const done = await pullAnswerHeld();
+      localStorage.removeItem(`${PREFIX}tasks`);
+      await done();
+
+      expect(cachedNames()).toEqual(['t1', 't2']);
+    });
+
+    it('unreadable: the server\'s tasks', async () => {
+      both(task(1), task(2));
+      const done = await pullAnswerHeld();
+      localStorage.setItem(`${PREFIX}tasks`, '{not json');
+      await done();
+
+      expect(cachedNames()).toEqual(['t1', 't2']);
+    });
+  });
+
   it('changed on another device while the pull waits for the answer (this device did nothing)', async () => {
     both(task(1));
     const done = await pullAnswerHeld();

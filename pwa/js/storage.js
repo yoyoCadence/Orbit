@@ -351,7 +351,10 @@ function taskSnapshot(ownerId) {
  * again. Those tasks are
  * - waiting to upload when the queries were sent, or now;
  * - added, changed or removed in the cache since the queries were sent, when
- *   the cache was the owner's then (`queried`, a taskSnapshot);
+ *   the cache was the owner's then (`queried`, a taskSnapshot). Changed in
+ *   its row: a change of icon alone is not uploaded, so it does not outweigh
+ *   another device's rename or delete (#349 review); the write keeps the icon
+ *   (`withDeviceTaskFields`);
  * - when it was not (another tab signed in to this account meanwhile): those
  *   in the cache that the server's answer lacks.
  * `cachedNow` is the owner's cache now (taskView).
@@ -360,7 +363,7 @@ function tasksChangedDuringPull(ownerId, queried, cachedNow, remoteIds) {
   const ids = new Set([...queried.waitingIds, ...pendingTaskIds(ownerId)]);
   if (queried.view) {
     for (const [id, now] of cachedNow) {
-      if (queried.view.get(id)?.kept !== now.kept) ids.add(id);
+      if (queried.view.get(id)?.row !== now.row) ids.add(id);
     }
     for (const id of queried.view.keys()) {
       if (!cachedNow.has(id)) ids.add(id);
@@ -1188,8 +1191,11 @@ export const db = {
     const cachedTaskById = new Map((Array.isArray(cachedTasks) ? cachedTasks : [])
       .filter(t => t?.id).map(t => [t.id, t]));
     // BUG-214: what this device did while the pull ran, or still waits to
-    // upload, is kept as it is here.
-    const localTaskIds = cacheIsOwners
+    // upload, is kept as it is here. Not when the cache holds no task list
+    // now (cleared in another tab, or unreadable): every task would look
+    // removed here (#349 review). The server's then, as before; what waits to
+    // upload is sent by the next pull.
+    const localTaskIds = cacheIsOwners && Array.isArray(cachedTasks)
       ? tasksChangedDuringPull(userId, queriedTasks, taskView(cachedTasks), new Set(remoteTasks.map(t => t.id)))
       : new Set();
     const canonicalTasks = inDeviceOrder([
