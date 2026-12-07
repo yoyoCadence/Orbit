@@ -379,7 +379,7 @@ describe('what this device did not touch: the server\'s version', () => {
   });
 
   describe('the cache holds no task list when the pull writes, the account still signed in (#349 review)', () => {
-    it('cleared in another tab (清除本機快取): the server\'s tasks', async () => {
+    it('the task list removed in another tab (user still cached): the server\'s tasks', async () => {
       both(task(1), task(2));
       const done = await pullAnswerHeld();
       localStorage.removeItem(`${PREFIX}tasks`);
