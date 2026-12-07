@@ -1739,7 +1739,14 @@ export const storage = {
     // BUG-209: compared with what this page had, not with the cache, which a
     // pull or another tab may have written since; their changes are kept.
     const view = pageTaskView(ownerId, cached);
-    const merged = mergeTasksIntoCache(list, view, cached);
+    // BUG-217 (#354 review): a task deleted here and not yet confirmed stays
+    // deleted, even if another tab's pull wrote it back into the cache: kept,
+    // the next pull would keep it too, and the snapshot would drop its
+    // tombstone (a live task) or this save would upload it again.
+    const waitingDeletes = [...(_unstoredTaskChanges.get(ownerId) ?? [])]
+      .filter(([id, task]) => task === null && !list.some(listed => listed?.id === id))
+      .map(([id]) => id);
+    const merged = mergeTasksIntoCache(list, view, cached).filter(task => !waitingDeletes.includes(task?.id));
     // Not stored (storage full): what this page changed is not in the cache,
     // so the next save must still see it as changed here.
     if (set('tasks', merged)) rememberPageTasks(ownerId, list);

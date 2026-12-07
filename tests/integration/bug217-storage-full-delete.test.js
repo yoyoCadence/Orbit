@@ -155,11 +155,11 @@ async function pullAnswerHeld() {
 }
 
 
-/** The pending snapshot cannot be stored (storage full) while `run` runs; the task cache can. */
-async function storageFull(run) {
+/** These keys (by default the pending snapshot) cannot be stored (storage full) while `run` runs. */
+async function storageFull(run, keys = [PENDING]) {
   const setItem = Storage.prototype.setItem;
   const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
-    if (key === `${PREFIX}${PENDING}`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+    if (keys.some(k => key === `${PREFIX}${k}`)) throw new globalThis.DOMException('full', 'QuotaExceededError');
     return setItem.call(this, key, value);
   });
   try {
@@ -321,5 +321,95 @@ describe('BUG-217: storage full, a task deleted here, its delete confirmed', () 
     await db.loadFromRemote(OWNER);
     expect(server.heldWrites).toHaveLength(0);
     expect(cachedNames()).toEqual(['t1']);
+  });
+});
+
+// #354 review: another tab's pull, or a page whose cache write failed too.
+describe('BUG-217: storage full, a task deleted here, its delete failing, then', () => {
+  /** Another tab's pull writes the server's list back: it knows nothing of this page's delete. */
+  const otherTabWritesItBack = () => lsSet('tasks', [task(1), task(2)]);
+
+  it('another tab writes it back into the cache, and this page saves with storage working: still deleted, never uploaded', async () => {
+    const memory = both(task(1), task(2));
+    await storageFull(async () => {
+      server.writeMode = 'fail';
+      storage.saveTasks([memory[0]], OWNER);
+      await flush();
+    });
+    otherTabWritesItBack();
+    server.writeMode = 'hold';                               // the save's writes, held to look at
+    storage.saveTasks([{ ...memory[0], name: 'renamed' }], OWNER);
+    await flush();
+
+    expect(cachedNames()).toEqual(['renamed']);
+    expect(lsGet(PENDING)?.value.map(t => t.name)).toEqual(['renamed']);
+    expect(lsGet(PENDING)?.deletedIds).toContain(ID(2));
+    server.writeMode = 'ok';
+    server.heldWrites.forEach(write => write());
+    await flush();
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['renamed']);
+    expect(cachedNames()).toEqual(['renamed']);
+  });
+
+  it('another tab writes it back into the cache, and this page saves with storage still full: sent as a delete only', async () => {
+    const memory = both(task(1), task(2));
+    await storageFull(async () => {
+      server.writeMode = 'fail';
+      storage.saveTasks([memory[0]], OWNER);
+      await flush();
+    });
+    otherTabWritesItBack();
+    server.writeMode = 'ok';
+    await storageFull(async () => {
+      storage.saveTasks([{ ...memory[0], name: 'renamed' }], OWNER);
+      await flush();
+    });
+
+    expect(serverNames()).toEqual(['renamed']);
+    expect(cachedNames()).toEqual(['renamed']);
+    expect(storage.getPendingSyncSummary(OWNER).tasks).toBe(false);
+  });
+
+  it('added back while the pull sends the delete: the task stays here and waits until its upload is confirmed', async () => {
+    const memory = both(task(1), task(2));
+    await storageFull(async () => {
+      server.writeMode = 'fail';
+      storage.saveTasks([memory[0]], OWNER);
+      await flush();
+    });
+    server.writeMode = 'hold';
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.heldWrites).toHaveLength(1));      // the pull's delete
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], memory[1]], OWNER);                     // added back: its upload held
+      await flush();
+    });
+    expect(server.heldWrites).toHaveLength(2);
+    server.writeMode = 'ok';
+    server.heldWrites[0]();                                                  // the pull's delete confirmed
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    expect(storage.getPendingSyncSummary(OWNER).tasks).toBe(true);         // the task added back still waits
+    server.heldWrites[1]();
+    await pull;
+
+    expect(serverNames()).toEqual(['t1', 't2']);
+    expect(cachedNames()).toEqual(['t1', 't2']);
+  });
+
+  it('the task list not stored either, then added back: sent as a task, not deleted by the next pull', async () => {
+    const memory = both(task(1), task(2));
+    await storageFull(async () => {
+      server.writeMode = 'fail';
+      storage.saveTasks([memory[0]], OWNER);
+      await flush();
+    }, [PENDING, 'tasks']);
+    server.writeMode = 'ok';
+    storage.saveTasks([memory[0], memory[1]], OWNER);
+    await flush();
+    await db.loadFromRemote(OWNER);
+
+    expect(serverNames()).toEqual(['t1', 't2']);
+    expect(cachedNames()).toEqual(['t1', 't2']);
   });
 });
