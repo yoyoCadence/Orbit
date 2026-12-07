@@ -500,7 +500,7 @@ describe('Pixi scene runtime edges', () => {
       expect(app.destroy).toHaveBeenCalledTimes(1);
     });
 
-    it('ignores a restore without a loss, and one after a release', async () => {
+    it('redraws nothing on a restore without a loss, or on one after a release', async () => {
       const { fake, runtime } = setup();
       const { host } = createRuntimeHost();
       await runtime.mount(host, MODEL);
@@ -649,6 +649,29 @@ describe('Pixi scene runtime edges', () => {
       expect(world.root.classList.contains('is-runtime-fallback')).toBe(false);
       expect(app.render).toHaveBeenCalledTimes(2);
       expect(app.start).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['lost after the release', (app, release) => { release(); lose(app); }],
+      ['lost before the release', (app, release) => { lose(app); release(); }],
+    ])('draws on the next mount when the context came back between pages (%s)', async (_label, loseAndRelease) => {
+      const { fake, runtime } = setup();
+      const home = createRuntimeHost();
+      const world = createRuntimeHost();
+      await runtime.mount(home.host, MODEL);
+      const [app] = fake.applications;
+      loseAndRelease(app, () => runtime.release(home.host));
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('suspended');
+
+      await runtime.mount(world.host, MODEL);
+      expect(runtime.getStatus()).toBe('ready');
+      expect(world.host.dataset.runtimeStatus).toBe('ready');
+      expect(world.root.classList.contains('is-runtime-ready')).toBe(true);
+      expect(world.root.classList.contains('is-runtime-fallback')).toBe(false);
+      expect(app.render).toHaveBeenCalledTimes(2);
+      expect(app.ticker.started).toBe(true);
     });
 
     it('waits for the restore, even when resumed, after a loss the last page released', async () => {

@@ -320,12 +320,14 @@
     - 繪製之後 context 已經遺失的話，保留海報（fallback 的狀態與 class），記下 context 回來時要啟動，然後 return。
     - 拿掉之後已經多餘的 `contextLost = false`。
     - context 回來時照原本的流程重畫，並依最後一次的 suspend／resume 決定要不要啟動。
-  - 測試（`pixiSceneRuntimeEdges.test.js` 25 → 37 個）：
+    - #350 review（Codex 與獨立 review 都找到的 P2）：在兩個頁面之間（沒有容器時）context 遺失又回來，原本回來的通知因為沒有容器被忽略，`contextLost` 一直是 true，下一次掛載就因為上面的修正一直停在海報。現在沒有容器時回來的通知只記下 context 能用了（`contextLost = false`、狀態回到 suspended），下一次掛載照常畫。
+  - 測試（`pixiSceneRuntimeEdges.test.js` 25 → 39 個）：
     - BUG-157 的 4 個，改之前都失敗：
       - 載入中遺失：掛載結束時是 fallback，沒有畫也沒有啟動；context 回來後畫出場景、ready、啟動一次。
       - 同上，但掛載後 suspend：回來後畫好場景、狀態 suspended、不啟動。
       - 在兩個頁面之間（release 之後）遺失，再掛載到另一個容器：保留海報；回來後 ready 並啟動。
       - release 之前遺失（release 把狀態改成 suspended），再掛載到另一個容器：狀態改回 fallback，所以這時的 resume 也等 context 回來，不在遺失的 context 上啟動。
+    - #350 review 的 P2：在兩個頁面之間遺失又回來（release 之後、之前遺失各一個），下一次掛載照常畫出、ready、啟動。只有 BUG-157 的修正時 2 個都失敗。
     - #346 review 的 P3：
       - 假的 Pixi 改得和 Pixi 8 一樣：
         - init 之前沒有 canvas，讀取會丟例外；render 與 destroy 需要 renderer。
@@ -342,13 +344,14 @@
       - 檢視中的主角傾斜 −0.025，並以它為中心擺動。
       - 掛載前的 suspend；release 之後才遺失（`if (host)` 的另一邊）。
   - 覆蓋（整個測試套件）：敘述 99.5%（第 11 行看時序，同 TEST-043）、分支 92.0% → 92.7%、函式 100%、行 99.7%。
-  - 22 個改動中 20 個讓測試失敗。剩下的 2 個等價：
+  - 25 個改動中 23 個讓測試失敗（#350 review 的修正另外 3 個：拿掉沒有容器的分支、不清 `contextLost`、不改回 suspended，都會失敗）。剩下的 2 個等價：
     - init 進行中的 release 改成呼叫 `suspend()`：只差在已經 release 的容器上留下的 `data-runtime-status`（'idle' 或 'loading'），那個容器已經不用了。
     - `disposeApplication` 移除 ticker callback 前不檢查 `application.ticker`：有 callback 就一定畫過，畫過就一定 init 完成、有 ticker。
   - 記下，沒有改（app 程式不會走到）：
     - `release()` 不帶容器（或 `release(null)`）會 release 目前的容器，不論是誰掛載的。`orbitWindow.js` 傳自己的容器，而它的 markup 一定有容器，不會傳 null。
     - 已經 release 之後再 `release()` 不帶容器：`previousHost` 是 null，canvas 也不在任何容器裡，`null === null` 成立，`previousHost.removeChild` 丟出例外。
-    - 掛載時圖片都載不到（fallback）之後 context 遺失又回來：回來時重畫成功的話，畫好場景但不啟動（suspended），下一次 resume 才啟動。
+    - 掛載時圖片都載不到（fallback）之後 context 遺失又回來：回來時重畫成功的話，畫好場景、加上 is-runtime-ready（蓋住海報）但不啟動（suspended）。`orbitWindow.js` 在掛載失敗後不會再 resume（`runtimeReady` 是 false，`syncRuntimeActivity` 直接 return），所以場景一直不動，說明文字仍是「互動場景暫時無法載入…」（#350 review 更正：原本寫「下一次 resume 才啟動」）。留給 TEST-045 看。
+    - 掛載的圖片還在載入時 context 遺失、回來的重畫也已經開始（#350 review 的 P3，修正前就是這樣）：回來時先清掉 `contextLost`，掛載只看它，所以掛載先標成 ready；兩個繪製都成功時結果正確，但回來的重畫還沒完成時畫面是上一頁的房間，重畫失敗時掛載仍是 ready。建議讓 `render()` 回報有沒有畫，留給 TEST-045。
     - 遙測：BUG-157 的掛載仍送出 Pixi 的 `orbit_window_viewed`，和原本一樣；context 回來後場景就出現。
     - init 期間的 context 遺失：監聽在 init 之後才加，看不到。
   - 沒有測到的（行號是現在的檔案）：
@@ -360,6 +363,7 @@
     - 其餘同 TEST-043 的防禦與一般的輸入。
   - 在 `Pacific/Kiritimati`、`America/Los_Angeles`、`Asia/Taipei` 與 3 個亂序種子下都通過，不留計時器。
   - 審查（#346）：Codex 沒有問題；獨立 review 沒有 P1，P2 是和 main 的衝突（merge main 解決）。P3 都在上面處理，並找到 BUG-157；TEST-043 的覆蓋數字與 :215 的理由已更正。
+  - 審查（#350）：Codex 與獨立 review 都找到上面那個 P2（在頁面之間遺失又回來），已修正並補測試。獨立 review 的 P3：上面兩個「記下」（留給 TEST-045）、TEST-043 的行號註明是當時的檔案、減少動態下 BUG-157 的掛載（`resumeAfterContextRestore = animating` 的改動會通過，留給 TEST-045）。
 
 - [x] **TEST-043** 個人空間 V2 的 Pixi 場景（`personalSpace/v2/runtime/pixiSceneRuntime.js`）其餘還沒有測試的路徑（2026-12-07）
   - 整個測試套件下，`pixiSceneRuntime.js` 原本敘述 92.0%、分支 82.6%、函式 94.2%、行 93.8%；新的 `pixiSceneRuntimeEdges.test.js`（25 個）之後，敘述 99.5～99.8%、分支 92.0%、函式 100%、行 99.7～100%（#346 review 更正：原本寫「敘述 99.8%、函式與行 100%」，但第 11 行 `return pixi;` 有沒有算到看時序，見下面「沒有測到的」）：
@@ -389,14 +393,14 @@
     - 延後的銷毀：
       - 已排定時不再排一次。
       - `destroyNow()` 取消計時器、只銷毀一次；等待持有的銷毀也立刻執行，放開持有時不再銷毀。
-  - 41 個改動中 40 個讓測試失敗。剩下的一個看起來等價：繪製檢查的 `expectedLifecycleRevision`（:215）。原因（#346 review 補完）：
+  - 41 個改動中 40 個讓測試失敗。剩下的一個看起來等價：繪製檢查的 `expectedLifecycleRevision`（:215）。原因（#346 review 補完；這一項的行號是 TEST-043 時的檔案）：
     - release 時也加 `renderRevision`（:366），和 :215 互相保護，拿掉其中一個時另一個擋住（和 Orbit Window 的 :322／:388 一樣）。
     - destroy 換掉 Application，由 `activeApp !== app` 擋住。
     - 新的掛載如果在等還沒完成的 init（:80-83），這段時間沒有繪製：init 完成前，只有從外面直接呼叫 `render()` 才會畫，而 app 程式沒有地方這樣呼叫；之後新的掛載同步開始自己的繪製，舊的繪製也因此過期。
   - 沒有測到的：
     - 防禦或舊的 manifest：沒有天氣圖、擺放沒有 x／y 或是數字字串、`disposeApplication(null)`、載入結果裡沒有那張圖。
     - 預設的 `loadVendoredPixi()`：沒有直接的測試（`pixiUnsafeEval.test.js` 另外檢查 add-on）。首頁的測試會用到預設的場景，呼叫它載入真的 Pixi，所以函式算有覆蓋；第 11 行 `return pixi;` 要在那個測試檔結束前載入完才算到，所以行與敘述的數字每次不同。
-    - #346 review 補列：容器裡已經有 canvas 時不再加（:90）、`render()` 不帶 model（:115）、`if (host)` 的另一邊（:107、:346、:424）、release 時 canvas 不在容器裡（:372）；resume 的 `if (host)`（:358）永遠成立，因為前面沒有容器時已經 return。
+    - #346 review 補列（行號是 TEST-043 時的檔案）：容器裡已經有 canvas 時不再加（:90）、`render()` 不帶 model（:115）、`if (host)` 的另一邊（:107、:346、:424）、release 時 canvas 不在容器裡（:372）；resume 的 `if (host)`（:358）永遠成立，因為前面沒有容器時已經 return。
     - 一般的輸入：舊的 `project` 欄位、像素風格只有部分退回預設時哪些圖用 nearest、幾個狀態的擺動幅度（慶祝與休息的速度、夥伴 congratulate 與 work）。
   - 在 `Pacific/Kiritimati`、`America/Los_Angeles`、`Asia/Taipei` 與 3 個亂序種子下都通過，不留計時器。
   - 審查（#345）：Codex 沒有問題；獨立 review 沒有 P1／P2，確認了 TEST-042 的 3 個等價改動。P3 一起處理：

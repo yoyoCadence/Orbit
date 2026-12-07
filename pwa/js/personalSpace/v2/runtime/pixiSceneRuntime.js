@@ -435,7 +435,14 @@ export function createPixiSceneRuntime(options = {}) {
       host?.closest('[data-orbit-window]')?.classList.add('is-runtime-fallback');
     };
     contextRestoredHandler = async () => {
-      if (!contextLost || !app || !host || status === 'destroyed') return;
+      if (!contextLost || !app || status === 'destroyed') return;
+      if (!host) {
+        // Back between pages: no stage to draw now, but the context works
+        // again, so the next mount draws as usual (BUG-157 waits otherwise).
+        contextLost = false;
+        status = 'suspended';
+        return;
+      }
       const restoreApp = app;
       const restoreHost = host;
       const restoreLifecycleRevision = lifecycleRevision;

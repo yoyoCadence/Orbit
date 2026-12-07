@@ -369,7 +369,7 @@
         },
         {
           "path": "pwa/js/personalSpace/v2/runtime/pixiSceneRuntime.js",
-          "bytes": 27241
+          "bytes": 27487
         },
         {
           "path": "pwa/js/personalSpace/v2/sessionAdapter.js",
@@ -404,8 +404,8 @@
           "bytes": 27166
         }
       ],
-      "rawBytes": 314946,
-      "gzipBytes": 84341
+      "rawBytes": 315192,
+      "gzipBytes": 84408
     },
     "vendoredPixi": {
       "path": "pwa/vendor/pixi.js",
@@ -417,7 +417,7 @@
       "rawBytes": 16298,
       "gzipBytes": 4332
     },
-    "combinedGzipBytes": 314101,
+    "combinedGzipBytes": 314168,
     "budgetBytes": 315392,
     "result": "PASS"
   }
