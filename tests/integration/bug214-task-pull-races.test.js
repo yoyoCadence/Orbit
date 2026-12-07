@@ -193,23 +193,23 @@ describe('while the pull waits for the answer', () => {
 
 describe('saved before the queries were sent, its upload confirmed only after they read', () => {
   /**
-   * Waiting energy holds the pull before its queries; `save` runs then, its
-   * upload held until the queries have read the table, and confirmed before
-   * the answer comes.
+   * A delete waits when the pull starts, so the pull sends it just before its
+   * queries; `save` runs while that is held (one made earlier is sent by the
+   * pull itself: BUG-216), its own upload held until the queries have read the
+   * table, and confirmed before the answer comes.
    */
   async function savedBeforeTheQueries(save) {
-    lsSet(`energySyncPending:${OWNER}`, {
-      ownerId: OWNER, value: { currentEnergy: 50, maxEnergy: 100, lastResetDate: '2026-04-13' },
-    });
-    server.holdEnergyPush = deferred();
+    lsSet(PENDING, { ownerId: OWNER, value: [], deletedIds: [ID(8)] });
+    server.writeMode = 'hold';
     server.holdAnswer = deferred();
     const pull = db.loadFromRemote(OWNER);
-    await vi.waitFor(() => expect(server.energyPushing).toBe(true));
-    server.writeMode = 'hold';
+    await vi.waitFor(() => expect(server.heldWrites).toHaveLength(1));    // the pull's delete
     save();
-    server.holdEnergyPush.resolve();
+    await flush();
+    const [pullsDelete] = server.heldWrites.splice(0, 1);
+    pullsDelete();
     await vi.waitFor(() => expect(server.queried).toBe(true));
-    await vi.waitFor(() => expect(server.heldWrites.length).toBeGreaterThan(0));
+    expect(server.heldWrites.length).toBeGreaterThan(0);                  // the save's upload, still held
     server.writeMode = 'ok';
     server.heldWrites.forEach(release => release());
     await flush();
@@ -396,6 +396,105 @@ describe('what this device did not touch: the server\'s version', () => {
 
       expect(cachedNames()).toEqual(['t1', 't2']);
     });
+
+    it('not a list, or a corrupt one: the server\'s tasks', async () => {
+      for (const corrupt of [{}, [null, 'x']]) {
+        both(task(1), task(2));
+        const done = await pullAnswerHeld();
+        lsSet('tasks', corrupt);
+        await done();
+
+        expect(cachedNames()).toEqual(['t1', 't2']);
+        server.queried = false;
+      }
+    });
+
+    // #349 second review: written as the server has it, the next save took a
+    // task waiting to upload for one deleted here, and a waiting delete for a
+    // task present again, and dropped them for good.
+    it('a task deleted here while the pull waited, its delete failing: stays deleted, and still waiting after the next save', async () => {
+      const memory = both(task(1), task(2));
+      const done = await pullAnswerHeld();
+      server.writeMode = 'fail';
+      storage.saveTasks([memory[0]], OWNER);
+      await flush();
+      localStorage.removeItem(`${PREFIX}tasks`);
+      await done();
+
+      expect(cachedNames()).toEqual(['t1']);
+      storage.saveTasks(storage.getTasks().map(t => ({ ...t, name: 'renamed' })), OWNER);
+      await flush();
+      expect(lsGet(PENDING)?.deletedIds).toEqual([ID(2)]);
+    });
+
+    it('a task added here while the pull waited, its upload failing: kept, and still waiting after the next save', async () => {
+      const memory = both(task(1));
+      const done = await pullAnswerHeld();
+      server.writeMode = 'fail';
+      storage.saveTasks([...memory, task(3)], OWNER);
+      await flush();
+      localStorage.removeItem(`${PREFIX}tasks`);
+      await done();
+
+      expect(cachedNames()).toEqual(['t1', 't3']);
+      storage.saveTasks(storage.getTasks().map(t => (t.id === ID(1) ? { ...t, name: 'renamed' } : t)), OWNER);
+      await flush();
+      expect(lsGet(PENDING)?.value.map(t => t.name).sort()).toEqual(['renamed', 't3']);
+    });
+
+    it('storage full: a task renamed here while the pull waited, its upload failing, which this page kept: the new name', async () => {
+      const memory = both(task(1));
+      const done = await pullAnswerHeld();
+      const setItem = Storage.prototype.setItem;
+      const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+        if (key === `${PREFIX}${PENDING}`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+        return setItem.call(this, key, value);
+      });
+      try {
+        server.writeMode = 'fail';
+        storage.saveTasks([{ ...memory[0], name: 'renamed' }], OWNER);
+        await flush();
+        localStorage.removeItem(`${PREFIX}tasks`);
+        await done();
+        expect(cachedNames()).toEqual(['renamed']);
+      } finally {
+        full.mockRestore();
+      }
+      server.writeMode = 'ok';
+      await db.loadFromRemote(OWNER);                          // sends what this page kept, and forgets it
+      expect(serverNames()).toEqual(['renamed']);
+      expect(cachedNames()).toEqual(['renamed']);
+    });
+  });
+
+  it('no task list when the queries were sent, and another tab then wrote an older one: the server\'s version (#349 second review)', async () => {
+    both(task(1));
+    server.rows.set(ID(1), row({ ...task(1), name: 'renamed elsewhere' }));
+    localStorage.removeItem(`${PREFIX}tasks`);
+    const done = await pullAnswerHeld();
+    lsSet('tasks', [task(1)]);                               // the other tab's pull, from an older answer
+    await done();
+
+    expect(cachedNames()).toEqual(['renamed elsewhere']);
+  });
+
+  it('renamed here and confirmed before the queries, then renamed on another device before they read: the other device\'s name (#349 second review)', async () => {
+    const memory = both(task(1));
+    lsSet(`energySyncPending:${OWNER}`, {
+      ownerId: OWNER, value: { currentEnergy: 50, maxEnergy: 100, lastResetDate: '2026-04-13' },
+    });
+    server.holdEnergyPush = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.energyPushing).toBe(true));
+    storage.saveTasks([{ ...memory[0], name: 'here' }], OWNER);
+    await flush();
+    expect(serverNames()).toEqual(['here']);                 // confirmed
+    server.rows.set(ID(1), row({ ...task(1), name: 'renamed elsewhere' }));
+    server.holdEnergyPush.resolve();
+    await pull;
+
+    // As the queries read it: the cache is compared from then, not from the start of the pull.
+    expect(cachedNames()).toEqual(['renamed elsewhere']);
   });
 
   it('changed on another device while the pull waits for the answer (this device did nothing)', async () => {
