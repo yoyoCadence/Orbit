@@ -18,9 +18,6 @@
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
 
-- [ ] **INFRA-118** `npm run bump` 一併重新產生 `docs/ps243/asset-baseline.json`（2026-12-05，#335 CI）
-  - baseline 記著 app 的版本號，bump 之後要另外跑 `npm run ps243:assets`，忘了的話 CI 的 `test`（`ps243AssetBudget.test.js`）失敗（#335 第一次就是）。改既有的開發腳本，屬「修改既有設定」，先說明再做。
-
 - [ ] **PRO-014HB** 移除 PRO-014H 保留的 legacy 相容層
   - 時機：PRO-014HA 通過、`server` 穩定一段時間（例如兩週沒有回退）之後。
   - 範圍：`startTrial()` 寫回 `trial_started_at`、`grantStreakUnlock()` 寫回 `is_pro`／`pro_expires_at`、`showMainApp()` 的 `FLAG_STREAK_UNLOCK_NEW` 處理（`flags.js` 的 export 保留，INFRA-105）；開機的「要不要開始試用」改依 projection（例如已知 Pro 就不呼叫），設定頁試用進度條的開始時間改用別的來源或隱藏。
@@ -295,6 +292,9 @@
 ---
 
 ## In Progress
+
+- [ ] **INFRA-118** `npm run bump` 一併重新產生 `docs/ps243/asset-baseline.json`（2026-12-05，#335 CI）
+  - baseline 記著 app 的版本號，bump 之後要另外跑 `npm run ps243:assets`，忘了的話 CI 的 `test`（`ps243AssetBudget.test.js`）失敗（#335 第一次就是）。改既有的開發腳本，屬「修改既有設定」，先說明再做。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
