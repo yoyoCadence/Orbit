@@ -147,7 +147,11 @@ describe('Orbit Window edges', () => {
       const root = document.createElement('section');
       document.body.appendChild(root);
       const runtime = makeRuntime();
-      const cleanup = mountOrbitWindow(root, { runtime, model: { worldRevision: nextRevision() } });
+      // With a phase the telemetry accepts, so a stray viewed event would show.
+      const cleanup = mountOrbitWindow(root, {
+        runtime,
+        model: { worldRevision: nextRevision(), activeProject: { currentPhase: 'basic-desk' } },
+      });
       await vi.runAllTimersAsync();
       expect(runtime.mount).not.toHaveBeenCalled();
       expect(telemetry.getEvents()).toEqual([]);
@@ -237,11 +241,24 @@ describe('Orbit Window edges', () => {
         projectPhase: 'basic-desk',
         runtimeReady: false,
       }]);
-      // Nothing to suspend or resume.
+      // Nothing to suspend or resume, and the scene is not tried again.
       setHidden(true);
       setHidden(false);
+      await vi.runAllTimersAsync();
       expect(runtime.suspend).not.toHaveBeenCalled();
       expect(runtime.resume).not.toHaveBeenCalled();
+      expect(runtime.mount).toHaveBeenCalledTimes(1);
+      expect(events('orbit_window_viewed')).toHaveLength(1);
+    });
+
+    it('starts the scene once while a mount is still loading', async () => {
+      const runtime = makeRuntime({ mount: vi.fn(() => new Promise(() => {})) });
+      mount({ runtime, model: { worldRevision: nextRevision() } });
+      await vi.advanceTimersByTimeAsync(0);
+      setHidden(true);
+      setHidden(false);
+      await vi.runAllTimersAsync();
+      expect(runtime.mount).toHaveBeenCalledTimes(1);
     });
 
     it('falls back without the note when the page has none', async () => {
@@ -425,6 +442,35 @@ describe('Orbit Window edges', () => {
       expect(runtime.suspend).not.toHaveBeenCalled();
       expect(root.classList.contains('is-reveal-held')).toBe(false);
       expect(onRevealConsumed).toHaveBeenCalledWith(revealId);
+    });
+  });
+
+  describe('the markup', () => {
+    const render = (model, options) => {
+      const shell = document.createElement('div');
+      shell.innerHTML = renderOrbitWindow(model, options);
+      return shell.querySelector('[data-orbit-window]');
+    };
+
+    it('falls back to the Home window for a page it does not know', () => {
+      const root = render({}, { renderMode: 'bogus' });
+      expect(root.dataset.renderMode).toBe('home-window');
+      expect(root.classList.contains('orbit-window--home-window')).toBe(true);
+      expect(render({ renderMode: 'edit' }).dataset.renderMode).toBe('edit');
+    });
+
+    it('labels an unknown momentum as low', () => {
+      const momentum = render({ momentum: 'sky-high' }).querySelector('.orbit-window-momentum');
+      expect(momentum.textContent).toBe('Momentum · Low');
+      expect(momentum.dataset.momentum).toBe('sky-high');
+    });
+
+    it('names a shown photo without a task name as a finished task', () => {
+      const frame = render({
+        achievementPhoto: { status: 'selected', src: 'data:image/png;base64,AAAA' },
+      }).querySelector('[data-achievement-photo]');
+      expect(frame.dataset.photoStatus).toBe('selected');
+      expect(frame.title).toBe('展示中的成就佐證：已完成任務');
     });
   });
 
