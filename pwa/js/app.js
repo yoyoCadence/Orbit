@@ -539,6 +539,7 @@ async function loadAndStart(session) {
   _setSignInRetry(session.user.id);   // a reload before it is shown tries it again
   let remoteLoaded = false;
   let loaded = null;
+  let loadError = null;
 
   // Pull fresh data from Supabase; fall back to localStorage cache if offline
   try {
@@ -554,6 +555,7 @@ async function loadAndStart(session) {
   } catch (e) {
     if (!authOperationGuard.isCurrent(operation) || e?.name === 'OwnerSessionChangedError') return;
     console.warn('Supabase load failed, using localStorage cache:', e);
+    loadError = e;
     _showSyncFailure();
   }
 
@@ -592,7 +594,11 @@ async function loadAndStart(session) {
     else if (morning) _dayCycleInterrupted = { at: 'morning', day: morning.dataset.day || eToday() };
     dayCycleOverlays.forEach(overlay => overlay.remove());
     showLoginScreen();
-    showToast('無法載入雲端資料，請檢查連線後重新整理。');
+    // BUG-224: storage full (not the connection) kept the account's data out
+    // of this device's cache (BUG-220); a reload alone would fail the same way.
+    showToast(loadError?.name === 'AccountCacheNotStoredError'
+      ? '這台裝置的儲存空間不足，無法載入帳號資料；請清出瀏覽器的儲存空間後重新整理。'
+      : '無法載入雲端資料，請檢查連線後重新整理。');
     return;
   }
   _clearSignInRetry();   // shown: the sign-in is done
