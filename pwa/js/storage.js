@@ -3,7 +3,7 @@
 // Async background sync → Supabase (when authenticated + online)
 
 import { supabase }  from './supabase.js';
-import { effectiveToday, mergeSessionsById } from './utils.js';
+import { effectiveToday, mergeSessionsById, uid } from './utils.js';
 import { FLAG_DEV_BACKUP, FLAG_SHIELD_PENDING } from './flags.js';
 import {
   applyProStatusResponse,
@@ -33,6 +33,10 @@ const STORED_ACCOUNT_CHANGED_EVENT = 'orbit:stored-account-changed';
 const LEADERBOARD_CACHE_KEYS = ['leaderboardCache', 'leaderboardCacheV2'];
 const PROFILE_SYNC_PENDING_KEY = 'profileSyncPending';
 const ENERGY_SYNC_PENDING_KEY = 'energySyncPending';
+// BUG-218 (#353 review): a fresh token each energy save on this device writes
+// (any tab), per owner. A pull's own write leaves it, so a pull tells a save
+// made here from another pull's write of an older or newer answer.
+const ENERGY_SAVED_HERE_KEY = 'energySavedHere';
 const SESSION_SYNC_PENDING_KEY = 'sessionSyncPending';
 const TASK_SYNC_PENDING_KEY = 'taskSyncPending';
 const SESSION_SYNC_CUTOVER_KEY = 'sessionSyncCutover:v1.21';
@@ -411,22 +415,25 @@ function tasksChangedDuringPull(ownerId, queried, cachedNow, remoteIds) {
   return ids;
 }
 
-/** A cached energy as the row it uploads, to compare it; null when there is none. */
-const energyRowOf = energy => (energy && typeof energy === 'object' ? JSON.stringify(toRow(ENERGY_FIELDS, energy)) : null);
+/** BUG-218: records that this device saved the owner's energy. */
+function markEnergySavedHere(ownerId) {
+  const key = ownerSyncPendingKey(ENERGY_SAVED_HERE_KEY, ownerId);
+  if (key) set(key, uid());
+}
+
+/** The owner's last energy-save token on this device; null before any. */
+const energySavedHere = ownerId => get(ownerSyncPendingKey(ENERGY_SAVED_HERE_KEY, ownerId)) ?? null;
 
 /** The owner's energy waits to upload: its pending snapshot is stored. */
 const energyWaiting = ownerId => loadOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, ownerId).snapshot?.ownerId === ownerId;
 
 /**
  * BUG-218: what a pull compares the energy with, taken as it sends its
- * queries: the owner's cached energy (as its row; undefined when the cache is
- * not theirs), and whether it waits to upload.
+ * queries: the owner's last energy-save token on this device, and whether the
+ * energy waits to upload.
  */
 function energySnapshot(ownerId) {
-  return {
-    row: get('user')?.id === ownerId ? energyRowOf(get('energy')) : undefined,
-    waiting: energyWaiting(ownerId),
-  };
+  return { savedHere: energySavedHere(ownerId), waiting: energyWaiting(ownerId) };
 }
 
 /**
@@ -434,13 +441,15 @@ function energySnapshot(ownerId) {
  * writes. The server's answer may predate energy used here while the pull ran:
  * written back, the app read it, and the next save, computed from it, undid
  * the spend on the server too. It is when it waits to upload, as the queries
- * were sent or now, or changed since they were sent (when the cache was the
- * owner's then). `cachedNow` is the owner's cached energy now.
+ * were sent or now, or this device saved it since they were sent. Not merely
+ * because the cache changed: another tab's pull may have written its own
+ * answer, older or newer than this one (#353 review). `cachedNow` is the
+ * owner's cached energy now.
  */
 function energyChangedDuringPull(ownerId, queried, cachedNow) {
-  if (!energyRowOf(cachedNow)) return false;
+  if (!cachedNow || typeof cachedNow !== 'object') return false;
   if (queried.waiting || energyWaiting(ownerId)) return true;
-  return queried.row !== undefined && queried.row !== energyRowOf(cachedNow);
+  return energySavedHere(ownerId) !== queried.savedHere;
 }
 
 // BUG-128: until 020 is applied in production, `tasks` has no `s_since` and
@@ -1841,6 +1850,7 @@ export const storage = {
     if (refusesStoredOwner(expectedOwnerId, 'energy')) return false;
     const saved = set('energy', e);
     const ownerId = get('user')?.id;
+    if (ownerId) markEnergySavedHere(ownerId);
     const pending = ownerId ? createPendingSnapshot(ownerId, e) : null;
     const pendingKey = ownerSyncPendingKey(ENERGY_SYNC_PENDING_KEY, ownerId);
     if (pendingKey) set(pendingKey, pending);

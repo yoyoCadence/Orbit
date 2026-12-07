@@ -45,6 +45,7 @@ function makeServer() {
     energy: { user_id: OWNER, current_energy: 80, max_energy: 100, last_reset_date: '2026-04-13' },
     holdAnswer: null, holdProfilePush: null, profilePushing: false,
     writeMode: 'ok', heldWrites: [], queried: false,
+    holdEach: false, answers: [],                         // holdEach: every read held on its own deferred
   };
   const write = apply => {
     if (server.writeMode === 'fail') return Promise.resolve({ data: null, error: new Error('offline') });
@@ -63,6 +64,11 @@ function makeServer() {
       single: () => {
         server.queried = true;
         const read = { ...server.energy };
+        if (server.holdEach) {
+          const answer = deferred();
+          server.answers.push(answer);
+          return answer.promise.then(() => ({ data: read, error: null }));
+        }
         return (server.holdAnswer ? server.holdAnswer.promise : Promise.resolve()).then(() => ({ data: read, error: null }));
       },
       upsert: r => write(() => { server.energy = { ...server.energy, ...r }; }),
@@ -222,12 +228,42 @@ describe('BUG-218: what this device did not touch: the server\'s energy', () => 
     expect(cachedEnergy()).toBe(60);
   });
 
+  // #353 review: another tab's pull writing its own answer is not a save here.
+  it('two tabs pull at once, the one with the older answer writing first: the newer answer', async () => {
+    server.energy.current_energy = 50;
+    server.holdEach = true;
+    const first = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.answers).toHaveLength(1));   // reads 50
+    server.energy.current_energy = 30;                                // spent on another device
+    const second = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.answers).toHaveLength(2));   // reads 30
+    server.answers[0].resolve();
+    await first;
+    expect(cachedEnergy()).toBe(50);
+    server.answers[1].resolve();
+    await second;
+
+    expect(cachedEnergy()).toBe(30);
+  });
+
   it('no energy cached when the pull writes: the server\'s', async () => {
     const done = await pullAnswerHeld();
     localStorage.removeItem(`${PREFIX}energy`);
     await done();
 
     expect(cachedEnergy()).toBe(80);
+  });
+
+  it('no energy cached when the pull writes, though energy waits to upload: the server\'s, not left empty', async () => {
+    const done = await pullAnswerHeld();
+    server.writeMode = 'fail';
+    storage.saveEnergy(energy(30), OWNER);
+    await flush();
+    localStorage.removeItem(`${PREFIX}energy`);
+    await done();
+
+    expect(cachedEnergy()).toBe(80);
+    expect(lsGet(ENERGY_PENDING)?.value.currentEnergy).toBe(30);   // still sent by the next pull
   });
 
   it('the cache another account\'s when the pull writes, even with this account\'s energy waiting: not kept', async () => {
