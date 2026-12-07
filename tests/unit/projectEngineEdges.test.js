@@ -19,11 +19,14 @@ import {
   getProjectCompletionRewardSpecs,
 } from '../../pwa/js/personalSpace/v2/rewardRules.js';
 
-function progress(id, extra = {}) {
+// The entry id differs from its Source (the Session) so that what names a
+// day (contributingSessionIds, completedBySessionId, the trigger's sourceId)
+// is shown to be the Source.
+function progress(sourceId, extra = {}) {
   const { sessionDate = null, ...rest } = extra;
   return {
-    id,
-    sourceId: id,
+    id: `reward:${sourceId}`,
+    sourceId,
     rewardType: REWARD_TYPES.PROJECT_PROGRESS,
     rewardKey: WORKSPACE_PROJECT_KEY,
     amount: 25,
@@ -33,7 +36,7 @@ function progress(id, extra = {}) {
   };
 }
 
-const ids = entries => entries.map(entry => entry.id);
+const ids = entries => entries.map(entry => entry.sourceId);
 
 describe('getDailyProjectEntries', () => {
   it('keeps one entry a day: the earliest by creation time, then by id', () => {
@@ -54,7 +57,9 @@ describe('getDailyProjectEntries', () => {
       // A second entry of the same Source is the same day.
       progress('same-source', { sourceId: 'undated-a', createdAt: '2026-07-20T11:00:00.000Z' }),
     ];
-    expect(ids(getDailyProjectEntries(entries))).toEqual(['undated-a', 'undated-b', 'dated']);
+    // The Source's first entry is the one kept.
+    expect(getDailyProjectEntries(entries).map(entry => entry.id))
+      .toEqual(['reward:undated-a', 'reward:undated-b', 'reward:dated']);
   });
 
   it('counts only active progress of the project asked for', () => {
