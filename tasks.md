@@ -14,10 +14,6 @@
 
 ## Backlog
 
-- [ ] **BUG-218** 拉取送出查詢後、寫回前這台裝置用了能量：較早的回應把快取的能量蓋回去，下一次儲存再把它上傳（#351 的獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
-  - 情況：`loadFromRemote()` 寫回能量時不看拉取期間的儲存（任務的對應問題是 BUG-214）。probe P-ENERGY-QUERY：伺服器 50、快取 80；app 重新讀取 80，下一次能量儲存以 80 計算並上傳，把用掉的能量在伺服器上也還原。
-  - 方向：與 BUG-214 相同：送出查詢時記下能量與是否等著上傳，寫回時快取的能量在查詢後改變或仍等著上傳，就以快取的為準。
-
 - [ ] **BUG-219** `saveEnergy()`、`writeProfileSnapshot()` 不遷移 v1.21 的全域待同步快照：寫入帳號專屬的快照後，全域的留著，之後的拉取可能送出它（#351 的獨立 review，2026-12-07；main 上原本就有；P3）
   - 情況：只有在拉取遷移之前存的才會碰到（v1.21 之前的版本留下的全域快照，之後每次拉取都會遷移）。probe P-LEGACY-ENERGY：PR 版本第二次拉取後伺服器與快取 60（舊的），`getPendingSyncSummary().energy` 一直是 true。實際上幾乎碰不到。
   - 方向：像 `saveOwnerPendingTasks()` 一樣，寫入時遷移或清掉全域的。
@@ -304,6 +300,10 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-218** 拉取送出查詢後、寫回前這台裝置用了能量：較早的回應把快取的能量蓋回去，下一次儲存再把它上傳（#351 的獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
+  - 情況：`loadFromRemote()` 寫回能量時不看拉取期間的儲存（任務的對應問題是 BUG-214）。probe P-ENERGY-QUERY：伺服器 50、快取 80；app 重新讀取 80，下一次能量儲存以 80 計算並上傳，把用掉的能量在伺服器上也還原。
+  - 方向：與 BUG-214 相同：送出查詢時記下能量與是否等著上傳，寫回時快取的能量在查詢後改變或仍等著上傳，就以快取的為準。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
