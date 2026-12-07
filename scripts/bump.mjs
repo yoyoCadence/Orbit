@@ -91,6 +91,7 @@ if (existsSync(baselineScript)) {
   if (run.status !== 0) {
     if (run.stderr) process.stderr.write(run.stderr);
     if (run.error) console.error(run.error.message);
+    if (run.signal) console.error(`It was stopped by ${run.signal}.`);
     console.error(`\nThe version is bumped, but ${BASELINE} was not regenerated.`);
     console.error('Fix the error above, then run `npm run ps243:assets`.');
     process.exit(1);

@@ -319,6 +319,63 @@ function inDeviceOrder(tasks, cached) {
   return [...listed, ...tasks.filter(task => !position.has(task.id))];
 }
 
+/** The owner's tasks waiting to upload: in the pending snapshot (added, changed or deleted), or kept by the page (storage full). */
+function pendingTaskIds(ownerId) {
+  const { snapshot } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
+  const own = snapshot?.ownerId === ownerId ? snapshot : null;
+  return new Set([
+    ...(Array.isArray(own?.value) ? own.value.map(task => task?.id) : []),
+    ...(Array.isArray(own?.deletedIds) ? own.deletedIds : []),
+    ...(_unstoredTaskChanges.get(ownerId)?.keys() ?? []),
+  ].filter(Boolean));
+}
+
+/**
+ * BUG-214: what a pull compares the tasks with, taken as it sends its
+ * queries: the owner's cached tasks (`taskView`; null when the cache is not
+ * theirs), and those waiting to upload.
+ */
+function taskSnapshot(ownerId) {
+  return {
+    view: get('user')?.id === ownerId ? taskView(get('tasks')) : null,
+    waitingIds: pendingTaskIds(ownerId),
+  };
+}
+
+/**
+ * BUG-214: the owner's tasks whose version is this device's when a pull
+ * writes. The server's answer may predate what this device did while the pull
+ * ran: written back, it put back a task deleted here (sent again by its next
+ * edit), undid an edit, and dropped a task added here; in a first sign-in
+ * whose setup another tab finished meanwhile, every task, and setup was shown
+ * again. Those tasks are
+ * - waiting to upload when the queries were sent, or now;
+ * - added, changed or removed in the cache since the queries were sent, when
+ *   the cache was the owner's then (`queried`, a taskSnapshot). Changed in
+ *   its row: a change of icon alone is not uploaded, so it does not outweigh
+ *   another device's rename or delete (#349 review); the write keeps the icon
+ *   (`withDeviceTaskFields`);
+ * - when it was not (another tab signed in to this account meanwhile): those
+ *   in the cache that the server's answer lacks.
+ * `cachedNow` is the owner's cache now (taskView).
+ */
+function tasksChangedDuringPull(ownerId, queried, cachedNow, remoteIds) {
+  const ids = new Set([...queried.waitingIds, ...pendingTaskIds(ownerId)]);
+  if (queried.view) {
+    for (const [id, now] of cachedNow) {
+      if (queried.view.get(id)?.row !== now.row) ids.add(id);
+    }
+    for (const id of queried.view.keys()) {
+      if (!cachedNow.has(id)) ids.add(id);
+    }
+  } else {
+    for (const id of cachedNow.keys()) {
+      if (!remoteIds.has(id)) ids.add(id);
+    }
+  }
+  return ids;
+}
+
 // BUG-128: until 020 is applied in production, `tasks` has no `s_since` and
 // PostgREST refuses a write that names it (PGRST204). Sent without it then,
 // and not named again until the app is opened next.
@@ -1048,6 +1105,7 @@ export const db = {
 
     // BUG-211 (#339 review): what the queries may see, after the pushes above.
     const queriedWith = sessionSnapshot(userId);
+    const queriedTasks = taskSnapshot(userId);   // BUG-214
     const [profileRes, tasksRes, sessionsRes, energyRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('user_id', userId).single(),
       supabase.from('tasks').select('*').eq('user_id', userId).order('created_at'),
@@ -1132,8 +1190,19 @@ export const db = {
     const cachedTasks = cacheIsOwners ? get('tasks') : null;
     const cachedTaskById = new Map((Array.isArray(cachedTasks) ? cachedTasks : [])
       .filter(t => t?.id).map(t => [t.id, t]));
-    const canonicalTasks = inDeviceOrder(
-      remoteTasks.map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id))), cachedTasks);
+    // BUG-214: what this device did while the pull ran, or still waits to
+    // upload, is kept as it is here. Not when the cache holds no task list
+    // now (cleared in another tab, or unreadable): every task would look
+    // removed here (#349 review). The server's then, as before; what waits to
+    // upload is sent by the next pull.
+    const localTaskIds = cacheIsOwners && Array.isArray(cachedTasks)
+      ? tasksChangedDuringPull(userId, queriedTasks, taskView(cachedTasks), new Set(remoteTasks.map(t => t.id)))
+      : new Set();
+    const canonicalTasks = inDeviceOrder([
+      ...remoteTasks.filter(t => !localTaskIds.has(t.id))
+        .map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id))),
+      ...[...cachedTaskById.values()].filter(t => localTaskIds.has(t.id)),
+    ], cachedTasks);
     // BUG-211: likewise for sessions: one undone while the pull ran is not
     // written back (nor sent, if it was waiting), one added is kept.
     const changed = sessionsChangedDuringPull(userId, { startedWith, queriedWith, queuedIds }, remoteIds);

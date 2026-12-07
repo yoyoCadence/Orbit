@@ -198,7 +198,7 @@ The script updates every versioned marker. It works out every file's new content
 - `ROADMAP.md` 「目前版本」
 - Inserts a dated stub into `CHANGELOG.md` (fill in content manually)
 
-Then it regenerates `docs/ps243/asset-baseline.json` (`npm run ps243:assets`), which records the version; if that fails, the version stays bumped and the script exits non-zero (INFRA-118). The baseline also records the Personal Space V2 code and art and the vendored Pixi: a change to those needs `npm run ps243:assets` too, bump or not, or CI's `test` job fails (`ps243AssetBudget.test.js`).
+Then it regenerates `docs/ps243/asset-baseline.json` (`npm run ps243:assets`), which records the version; if that fails, the version stays bumped and the script exits non-zero (INFRA-118). The baseline also records the Personal Space V2 page (`pwa/js/pages/personalSpaceV2.js`) every file under `pwa/js/personalSpace/v2/`, and the other `pwa/js/personalSpace/` files that page loads (`economy.js`, `gameState.js` and `unlockRules.js`, shared with the V1 page), its art, and the vendored Pixi files (`pwa/vendor/pixi*.js`): a change to any of those needs `npm run ps243:assets` too, bump or not, or CI's `test` job fails (`ps243AssetBudget.test.js`). A change to that art's size also needs the byte totals that test states.
 
 Run this once per PR that changes anything under `pwa/` the app can load (everything but the dev server `pwa/server.cjs` and the migrations in `pwa/db/`), in the same commit that introduces the feature or fix. Docs-, test- and CI-only PRs do not bump.
 
