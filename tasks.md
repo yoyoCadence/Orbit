@@ -14,12 +14,6 @@
 
 ## Backlog
 
-- [ ] **BUG-214** 新帳號第一次同步時，另一個分頁剛建立的任務被拉取蓋掉，這個分頁再顯示一次設定，送出後多一組預設任務（#347 的獨立 review 以 probe 發現，2026-12-07；main 上原本就有）
-  - 情況：`loadFromRemote()` 寫回時以伺服器的回應 `set('tasks', …)`。伺服器回應之後，另一個分頁完成設定、存了預設任務，這個分頁的拉取仍以回應（沒有任務）蓋掉它們。BUG-213 之後使用者與能量會保留，任務不會。
-  - 結果：`loadAndStart()` 看到沒有任務，顯示設定（`app.js` 的 `!state.tasks.length && remoteLoaded`）；送出時快取也沒有任務（`app.js` 約 400 行），以新的 id 建立第二組預設任務，兩組都上傳。
-  - 證據：review 的 probe（BUG-213 的第 1 個測試，另一個分頁也存了任務）：使用者保留、任務變成 `[]`。設定送出的部分是讀程式碼得到的，還沒有測試。
-  - 待確認：同一個分頁在拉取期間新增、上傳晚於查詢的任務，是不是也從快取消失（與 BUG-211 的紀錄同一類）。
-
 - [ ] **BUG-215** 拉取開始時快取是另一個帳號的，期間另一個分頁存了這個帳號只在快取標記為等著上傳的紀錄：拉取後遺失（#347 的獨立 review 以 probe 發現，2026-12-07；main 上原本就有）
   - 情況：`loadFromRemote()` 的 `cachedSessions` 依拉取開始時的 `localUser` 判斷快取是不是這個帳號的（`storage.js` 約 951 行），開始時是訪客的就不讀快取的紀錄。另一個分頁在空間滿（待同步清單寫不進去）、上傳失敗時完成的紀錄，只在快取裡標記為等著；寫回後快取、清單、伺服器都沒有它。
   - 證據：review 的 probe：快取 `[]`、清單 `[]`、伺服器 `[]`；以 main 的 `storage.js` 結果相同。需要同時滿足空間滿、離線上傳、第一次拉取的競態，很少見。
@@ -303,6 +297,12 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-214** 新帳號第一次同步時，另一個分頁剛建立的任務被拉取蓋掉，這個分頁再顯示一次設定，送出後多一組預設任務（#347 的獨立 review 以 probe 發現，2026-12-07；main 上原本就有）
+  - 情況：`loadFromRemote()` 寫回時以伺服器的回應 `set('tasks', …)`。伺服器回應之後，另一個分頁完成設定、存了預設任務，這個分頁的拉取仍以回應（沒有任務）蓋掉它們。BUG-213 之後使用者與能量會保留，任務不會。
+  - 結果：`loadAndStart()` 看到沒有任務，顯示設定（`app.js` 的 `!state.tasks.length && remoteLoaded`）；送出時快取也沒有任務（`app.js` 約 400 行），以新的 id 建立第二組預設任務，兩組都上傳。
+  - 證據：review 的 probe（BUG-213 的第 1 個測試，另一個分頁也存了任務）：使用者保留、任務變成 `[]`。設定送出的部分是讀程式碼得到的，還沒有測試。
+  - 已確認（probe，2026-12-07）：不只第一次登入。拉取等伺服器回應期間，這台裝置新增的任務從快取消失、改的名稱變回去、刪掉的任務回來（上傳晚於查詢時）。拉取後 app 從快取重新讀取（`loadStateFromStorage`），畫面跟著變；回來的任務再被編輯，會再上傳到伺服器。與 BUG-211 的紀錄同一類。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
