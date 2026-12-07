@@ -198,6 +198,8 @@ The script updates every versioned marker. It works out every file's new content
 - `ROADMAP.md` 「目前版本」
 - Inserts a dated stub into `CHANGELOG.md` (fill in content manually)
 
+Then it regenerates `docs/ps243/asset-baseline.json` (`npm run ps243:assets`), which records the version; if that fails, the version stays bumped and the script exits non-zero (INFRA-118). The baseline also records the Personal Space V2 code and art and the vendored Pixi: a change to those needs `npm run ps243:assets` too, bump or not, or CI's `test` job fails (`ps243AssetBudget.test.js`).
+
 Run this once per PR that changes anything under `pwa/` the app can load (everything but the dev server `pwa/server.cjs` and the migrations in `pwa/db/`), in the same commit that introduces the feature or fix. Docs-, test- and CI-only PRs do not bump.
 
 This is not optional: since INFRA-107 the service worker serves one version's HTML and code from its cache and never refreshes them, so a new `CACHE` name is the only way a change reaches installed apps. CI enforces it (INFRA-108): the `build-check` job runs `scripts/check-version-bump.mjs`, which fails a PR whose `pwa/` changes keep the base branch's `CACHE` or do not raise the version. `tests/unit/bumpLib.test.js` checks that the committed markers agree and that every CHANGELOG version appears once. When two PRs bump from the same version, the second must merge the new base and bump again after the first merges: its check fails once its CI re-runs, which a push or an update from the base triggers (a merge to the base does not re-run it, so check that the PR's last CI run is against the current base).
