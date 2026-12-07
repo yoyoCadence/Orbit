@@ -395,7 +395,10 @@ describe('the cache was not this account\'s when the pull started (signed out: a
         expect(await nextPullSends()).not.toContain('b1');
       });
 
-      it('a guest\'s (no account) when the pull started: not kept', async () => {
+      // A guest's sessions are never marked (no session to upload them); a
+      // guest cache can still hold a previous account's marked ones.
+      it('a guest\'s (no account) when the pull started: not kept, never sent to this account', async () => {
+        localStorage.removeItem(`${PREFIX}user`);
         lsSet('sessions', [{ ...b1, id: 'g1' }]);
         const pull = db.loadFromRemote(OWNER);
         await vi.waitFor(() => expect(server.queried).toBe(true));
@@ -405,6 +408,7 @@ describe('the cache was not this account\'s when the pull started (signed out: a
         await flush();
 
         expect(ids(lsGet('sessions'))).toEqual(['x1']);
+        expect(await nextPullSends()).not.toContain('g1');
       });
     });
   });

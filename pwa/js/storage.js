@@ -805,6 +805,8 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
       ownerSyncPendingKey(ENERGY_SYNC_PENDING_KEY, ownerId),
       createPendingSnapshot(ownerId, energy),
     );
+    // BUG-218 (#353 review): energy written here, as `saveEnergy` marks it.
+    markEnergySavedHere(ownerId);
   }
   unsettledEntries.forEach(entry => {
     recordSessionDeletionLocalSettled(ownerId, entry.sessionId, recoveredAt);

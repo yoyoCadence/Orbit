@@ -17,6 +17,7 @@ vi.mock('../../pwa/js/supabase.js', () => ({
 }));
 
 import { storage, db } from '../../pwa/js/storage.js';
+import { recordSessionDeletion } from '../../pwa/js/platform/sessionDeletionLog.js';
 
 const PREFIX = 'yoyo_';
 const OWNER = 'user-abc';
@@ -166,6 +167,22 @@ describe('BUG-218: energy used here while the pull waits for the answer', () => 
     expect(server.energy.current_energy).toBe(30);
     expect(cachedEnergy()).toBe(30);
     expect(lsGet(ENERGY_PENDING)).toBeNull();
+  });
+});
+
+// #353 review: the other writer of energy here, an interrupted undo finished
+// on load (another tab's), marks it as a save does.
+describe('BUG-218: an interrupted undo finished here (another tab\'s load) while the pull waits for the answer', () => {
+  it('its energy confirmed by that tab\'s pull before the answer lands: the energy it gave back', async () => {
+    const done = await pullAnswerHeld();                     // reads 80
+    recordSessionDeletion(OWNER, 's1', '2026-04-13T01:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 95 });
+    storage.recoverPendingSessionDeletions(OWNER, '2026-04-13T02:00:00.000Z');
+    expect(cachedEnergy()).toBe(95);
+    server.energy.current_energy = 95;                       // that tab's pull sends it, and it is confirmed
+    localStorage.removeItem(`${PREFIX}${ENERGY_PENDING}`);
+    await done();
+
+    expect(cachedEnergy()).toBe(95);
   });
 });
 
