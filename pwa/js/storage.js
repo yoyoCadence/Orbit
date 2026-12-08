@@ -1365,8 +1365,13 @@ export const db = {
     const keepsCachedEnergy = cacheIsOwners && energyChangedDuringPull(userId, queriedEnergy, get('energy'));
     if (!keepsCachedEnergy && canonicalEnergy) stored.push(set('energy', canonicalEnergy));
     const notStored = replacing && stored.includes(false);
-    if (notStored) ACCOUNT_CACHE_KEYS.forEach(remove);
-    else if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
+    if (notStored) {
+      ACCOUNT_CACHE_KEYS.forEach(remove);
+      // BUG-226 (#356 review): written again now that the space is freed:
+      // with the cache gone, the pending list is the only place left for the
+      // sessions sent below (one only the cache marked was in neither).
+      saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
+    } else if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
 
     // Boot does not wait for these inserts; callers that report sync status
     // await `backfilled` before reading the pending queue.
@@ -1376,7 +1381,11 @@ export const db = {
       })
       .catch(err => {
         console.warn('Could not backfill local session after remote load:', err);
-        markSessionSyncPending(s.id, userId);
+        // BUG-226: by id it is found only in this account's cache, which a
+        // pull that fails has removed; then the session itself. A pull that
+        // stored the cache keeps the id: one undone here meanwhile is gone
+        // from the cache and stays gone.
+        markSessionSyncPending(notStored ? s : s.id, userId);
       }));
     // BUG-224 (#355 review): sent even when the pull fails below: they are
     // this account's own (its pending list, or its cache as the pull started),
