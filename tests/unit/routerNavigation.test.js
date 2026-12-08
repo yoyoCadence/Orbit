@@ -123,11 +123,14 @@ describe('page change', () => {
     window.history.replaceState(null, '', '#goals');
     await renderPage('goals');
     content().dispatchEvent(new Event('animationend'));
+    const entries = window.history.length;
     // Tapping the tab sets the address, and the router follows it.
     window.navigate('leaderboard');
     await vi.waitFor(() => expect(mocks.showToast).toHaveBeenCalledTimes(1));
     expect(content().textContent).toBe('home');
     expect(window.location.hash).toBe('#home');
+    // The tab added one entry; Home took its place, it added none (#367 review P3-2).
+    expect(window.history.length).toBe(entries + 1);
     expect(content().dataset.route).toBe('home');
     expect(active()).toEqual(['home']);
     // From Goals to Home: it slides as Home does.
