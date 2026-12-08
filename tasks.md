@@ -38,12 +38,6 @@
   - 跨帳號的資料寫入，所以要先確認。可能碰不到的原因：Supabase 的登入狀態在分頁之間共用；另一個帳號寫入使用者時，舊分頁收到 storage 事件、或回到前景時，會重新載入（HW-112D(b)）。要碰到，舊分頁得在這之前寫入使用者（例如開機時的 `processYesterdayStreak`、XP 的儲存）。
   - 方向：先以兩個分頁的 e2e 或 probe 確認碰得到；碰得到的話，像任務、紀錄、能量的儲存一樣（`refusesStoredOwner()`），快取是別的帳號時不寫，並讓頁面知道。
 
-- [ ] **BUG-223** 拉取期間、空間滿時新增的任務（快取寫不進去；待同步快照存不下，或存下了）：拉取寫回時不留它，app 重新讀取後頁面就沒有它，要等它上傳之後的下一次拉取才回來（#354 的第二次獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
-  - 情況：快取有任務清單時，`loadFromRemote()` 只以快取的版本留下這裡等著上傳的任務（`cachedTaskById`）；只記在 `_unstoredTaskChanges` 的（快取寫不進去）不在裡面，拉取寫回的清單沒有它。app 重新讀取後頁面也沒有它，下一次儲存把這個記住的變更當成清單已經沒有的，以刪除送出（`removedIds`）。同步狀態顯示沒有等著的。
-  - 是 BUG-217 在 #354 第二次 review 修正的情況（等著的刪除被拉取留下）在新增這一側的鏡像，需要很窄的時間點。
-  - v1.42.58 以前更糟：下一次儲存（即使只改別的任務）把它當成刪除送出，上傳失敗時任務在這裡與伺服器上都不見。只有快取寫不進去時也一樣：快照拿掉它，上傳失敗就遺失（#363 的獨立 review，probe P-223-CACHEONLY-LATE／FAIL）。v1.42.58（BUG-222，#363）起，頁面讀過清單之前記下的修改不當成刪除，留著由之後的拉取送出；剩下的是頁面暫時沒有它。
-  - 方向（review 試過，probe P-3 通過）：快取有清單時，也把頁面記住的變更（不是刪除）中快取沒有的加進 `cachedTaskById`。先寫測試確認現況。
-
 - [ ] **TEST-204** `sw-precache` e2e 的「on Home the page fetches Pixi only after the Orbit Window runtime starts mounting」：時間斷言量到的是 MutationObserver 的延遲，機器忙時會失敗（#354 的本機 e2e，2026-12-07；只改測試）
   - 情況：`mount()` 設成 loading 後同步呼叫 `import()`，Pixi 的請求在這時開始；observer 的回呼是 microtask，要等這段同步程式跑完才記下時間。斷言容許 5ms，那次差 11ms（同時在跑整套 vitest）；機器空下來重跑就通過。真正要驗證的「Pixi 在 DOMContentLoaded 之後才抓」不受影響。
   - 方向：不依 observer 的延遲，例如改為比較請求與 runtime host 出現的先後，或在設成 loading 的同一刻記下時間。
@@ -326,6 +320,12 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-223** 拉取期間、空間滿時新增的任務（快取寫不進去；待同步快照存不下，或存下了）：拉取寫回時不留它，app 重新讀取後頁面就沒有它，要等它上傳之後的下一次拉取才回來（#354 的第二次獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
+  - 情況：快取有任務清單時，`loadFromRemote()` 只以快取的版本留下這裡等著上傳的任務（`cachedTaskById`）；只記在 `_unstoredTaskChanges` 的（快取寫不進去）不在裡面，拉取寫回的清單沒有它。app 重新讀取後頁面也沒有它，下一次儲存把這個記住的變更當成清單已經沒有的，以刪除送出（`removedIds`）。同步狀態顯示沒有等著的。
+  - 是 BUG-217 在 #354 第二次 review 修正的情況（等著的刪除被拉取留下）在新增這一側的鏡像，需要很窄的時間點。
+  - v1.42.58 以前更糟：下一次儲存（即使只改別的任務）把它當成刪除送出，上傳失敗時任務在這裡與伺服器上都不見。只有快取寫不進去時也一樣：快照拿掉它，上傳失敗就遺失（#363 的獨立 review，probe P-223-CACHEONLY-LATE／FAIL）。v1.42.58（BUG-222，#363）起，頁面讀過清單之前記下的修改不當成刪除，留著由之後的拉取送出；剩下的是頁面暫時沒有它。
+  - 方向（review 試過，probe P-3 通過）：快取有清單時，也把頁面記住的變更（不是刪除）中快取沒有的加進 `cachedTaskById`。先寫測試確認現況。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
