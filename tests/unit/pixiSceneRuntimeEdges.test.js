@@ -772,7 +772,7 @@ describe('Pixi scene runtime edges', () => {
       lose(app);
       control.load = () => restoreTextures.promise;
       restore(app);
-      return { app, root, host, runtime, mounting, mountTextures, restoreTextures };
+      return { app, root, host, runtime, mounting, mountTextures, restoreTextures, control };
     }
 
     it('leaves the reveal to the restore when the mount finishes first', async () => {
@@ -902,7 +902,7 @@ describe('Pixi scene runtime edges', () => {
     // leave a still stage over the poster and its note, or a running one
     // behind them.
     it('leaves the stage to the restore when the mount fails while it reloads', async () => {
-      const { app, root, host, runtime, mounting, mountTextures, restoreTextures } = await mountWithRestore();
+      const { app, root, host, runtime, mounting, mountTextures, restoreTextures, control } = await mountWithRestore();
       mountTextures.reject(new Error('offline'));
       await expect(mounting).resolves.toBe(runtime);
       expect(root.classList.contains('is-runtime-ready')).toBe(false);
@@ -913,6 +913,16 @@ describe('Pixi scene runtime edges', () => {
       expect(host.dataset.runtimeStatus).toBe('ready');
       expect(root.classList.contains('is-runtime-ready')).toBe(true);
       expect(root.classList.contains('is-runtime-fallback')).toBe(false);
+      expect(app.ticker.started).toBe(true);
+
+      // #358 review P3-1: the mount is not counted as failed, so a later
+      // restore draws the stage again (BUG-159 keeps the poster after one).
+      control.load = null;
+      lose(app);
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('ready');
+      expect(root.classList.contains('is-runtime-ready')).toBe(true);
       expect(app.ticker.started).toBe(true);
     });
 
