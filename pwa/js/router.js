@@ -143,7 +143,12 @@ export async function renderPage(hash) {
       // set the same address: no hashchange, so it could not be tried again.
       shownRoute = 'home';
       content.dataset.route = shownRoute;
-      window.history.replaceState(window.history.state, '', '#home');
+      // Only while the address still names the failed page: a tab tapped as
+      // the load failed has set a newer one, whose hashchange is on its way
+      // (#367 review P3-1).
+      if (currentHash() === hash) {
+        window.history.replaceState(window.history.state, '', '#home');
+      }
       const fallbackResult = renderHome(content);
       const fallbackCleanup = isThenable(fallbackResult) ? await fallbackResult : fallbackResult;
       if (!routeRenderLifecycle.commit(renderToken, fallbackCleanup)) return;

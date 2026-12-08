@@ -71,3 +71,132 @@ describe('local achievement photo selection', () => {
     expect(proofStats()).toEqual({ count: 0, kb: 0 });
   });
 });
+
+// TEST-050: the paths the cases above do not reach.
+describe('achievement photo selection: owners and Sessions that do not name one', () => {
+  beforeEach(() => localStorage.clear());
+
+  it.each([
+    ['no owner', undefined],
+    ['null', null],
+    ['a number', 42],
+    ['blank', '   '],
+  ])('an owner that is %s has no selection, and nothing is written for it', (_label, ownerId) => {
+    expect(getAchievementPhotoSelection(ownerId)).toBeNull();
+    expect(setAchievementPhotoSelection(ownerId, 'session-1')).toBe(false);
+    expect(clearAchievementPhotoSelection(ownerId)).toBe(false);
+    expect(localStorage.length).toBe(0);
+    expect(resolveAchievementPhoto(ownerId, [{ id: 'session-1' }])).toEqual({
+      status: 'empty', sessionId: null, src: null, taskName: null, completedAt: null,
+    });
+  });
+
+  it('an owner and a Session are trimmed; the owner is encoded in the key', () => {
+    expect(setAchievementPhotoSelection(' a/b ', ' session-1 ')).toBe(true);
+    expect(localStorage.getItem('orbit_achievement_photo_a%2Fb')).toBe('session-1');
+    expect(getAchievementPhotoSelection('a/b')).toBe('session-1');
+  });
+
+  it.each([
+    ['blank', '  '],
+    ['a number', 7],
+    ['missing', undefined],
+  ])('a Session that is %s is not selected', (_label, sessionId) => {
+    expect(setAchievementPhotoSelection('owner-a', sessionId)).toBe(false);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('a stored selection is read trimmed, and a blank one is none', () => {
+    localStorage.setItem('orbit_achievement_photo_owner-a', ' session-1 ');
+    expect(getAchievementPhotoSelection('owner-a')).toBe('session-1');
+    localStorage.setItem('orbit_achievement_photo_owner-a', '   ');
+    expect(getAchievementPhotoSelection('owner-a')).toBeNull();
+    expect(resolveAchievementPhoto('owner-a', [])).toMatchObject({ status: 'empty' });
+  });
+});
+
+describe('resolving the selected photo against the Sessions', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setAchievementPhotoSelection('owner-a', '42');
+  });
+
+  it('Sessions that are not a list, or entries without an id, find nothing', () => {
+    for (const sessions of [null, undefined, {}, 'session', [null, {}, { id: '' }]]) {
+      expect(resolveAchievementPhoto('owner-a', sessions)).toEqual({
+        status: 'unavailable', sessionId: '42', src: null, taskName: null, completedAt: null,
+      });
+    }
+  });
+
+  it('a Session id given as a number matches the stored selection', () => {
+    saveProof('42', PROOF);
+    expect(resolveAchievementPhoto('owner-a', [{ id: 42, taskName: '跑步' }])).toMatchObject({
+      status: 'selected', sessionId: '42', src: PROOF, taskName: '跑步', completedAt: null,
+    });
+  });
+
+  it('a name or a time that is not text is left out, with or without the photo', () => {
+    const session = { id: '42', taskName: 7, completedAt: 1_700_000_000_000 };
+    expect(resolveAchievementPhoto('owner-a', [session])).toEqual({
+      status: 'unavailable', sessionId: '42', src: null, taskName: null, completedAt: null,
+    });
+    saveProof('42', PROOF);
+    expect(resolveAchievementPhoto('owner-a', [session])).toEqual({
+      status: 'selected', sessionId: '42', src: PROOF, taskName: null, completedAt: null,
+    });
+  });
+
+  it('without its photo, the Session still gives its name and time', () => {
+    expect(resolveAchievementPhoto('owner-a', [{
+      id: '42', taskName: '讀書', completedAt: '2026-12-01T09:00:00.000Z',
+    }])).toEqual({
+      status: 'unavailable',
+      sessionId: '42',
+      src: null,
+      taskName: '讀書',
+      completedAt: '2026-12-01T09:00:00.000Z',
+    });
+  });
+
+  it.each([
+    ['PNG', 'data:image/png;base64,QUJD', 'selected'],
+    ['WebP', 'data:image/webp;base64,QUJD', 'selected'],
+    ['upper-case type', 'DATA:IMAGE/JPEG;BASE64,QUJD', 'selected'],
+    ['a GIF', 'data:image/gif;base64,QUJD', 'unavailable'],
+    ['not base64', 'data:image/jpeg,<svg>', 'unavailable'],
+    ['a web address', 'https://example.com/a.jpg', 'unavailable'],
+  ])('a stored photo that is %s: %s', (_label, src, status) => {
+    saveProof('42', src);
+    expect(resolveAchievementPhoto('owner-a', [{ id: '42' }]).status).toBe(status);
+  });
+});
+
+describe('stored proof photos: count, size and clearing', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('counts only proof photos, rounding the size to the nearest KB', () => {
+    saveProof('a', 'x'.repeat(1536));
+    saveProof('b', '');
+    localStorage.setItem('orbit_proofsync_queue', 'y'.repeat(4096));
+    localStorage.setItem('orbit_achievement_photo_owner-a', 'a');
+    localStorage.setItem('other', 'z'.repeat(4096));
+    // 1536 characters: 1.5 KB, rounded up; the empty one counts with no size.
+    expect(proofStats()).toEqual({ count: 2, kb: 2 });
+    saveProof('a', 'x'.repeat(1535));
+    expect(proofStats()).toEqual({ count: 2, kb: 1 });
+  });
+
+  it('clearing keeps everything that is not a proof photo or a selection', () => {
+    saveProof('a', PROOF);
+    saveProof('b', PROOF);
+    setAchievementPhotoSelection('owner-a', 'a');
+    setAchievementPhotoSelection('owner-b', 'b');
+    localStorage.setItem('orbit_proofsync_queue', '[]');
+    localStorage.setItem('other', '1');
+
+    clearAllProofs();
+
+    expect(Object.keys(localStorage).sort()).toEqual(['orbit_proofsync_queue', 'other']);
+  });
+});

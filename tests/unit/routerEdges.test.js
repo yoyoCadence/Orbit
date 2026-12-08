@@ -48,6 +48,7 @@ vi.mock('../../pwa/js/pages/leaderboard.js', async () => {
 vi.mock('../../pwa/js/ui/feedback.js', () => ({ showToast: mocks.showToast }));
 
 const { renderPage, teardownActivePageRenderer } = await import('../../pwa/js/router.js');
+const { orbitWindowRuntimeDestroyer } = await import('../../pwa/js/personalSpace/v2/runtime/pixiSceneRuntime.js');
 
 const content = () => document.getElementById('content');
 const active = () => [...document.querySelectorAll('.nav-item.active')].map(item => item.dataset.page);
@@ -256,14 +257,88 @@ describe('Home shown when a page cannot load', () => {
       content.textContent = 'home';
       return home.promise;
     });
+    window.history.replaceState(null, '', '#leaderboard');
     const first = renderPage('leaderboard');
     await vi.waitFor(() => expect(mocks.renderHome).toHaveBeenCalledTimes(1));
+    expect(window.location.hash).toBe('#home');
+    // Goals tapped while Home is still rendering.
+    window.history.replaceState(null, '', '#goals');
     await renderPage('goals');
     home.resolve(homeCleanup);
     await first;
     expect(homeCleanup).toHaveBeenCalledTimes(1);
     expect(content().textContent).toBe('goals');
     expect(active()).toEqual(['goals']);
+    // The address stays on Goals (#367 review P3-3).
+    expect(window.location.hash).toBe('#goals');
+  });
+
+  it('a tab tapped as the load fails keeps its address, and its page shows (#367 review P3-1)', async () => {
+    const load = deferred();
+    mocks.leaderboardLoad.mockImplementation(() => load.promise);
+    window.history.replaceState(null, '', '#leaderboard');
+    const first = renderPage('leaderboard');
+    // Review tapped: the address changes now, its hashchange comes later.
+    window.location.hash = '#review';
+    load.resolve();
+    await first;
+    expect(mocks.showToast).toHaveBeenCalledWith('頁面載入失敗，請稍後再試');
+    expect(window.location.hash).toBe('#review');
+    await vi.waitFor(() => expect(content().textContent).toBe('review'));
+    expect(active()).toEqual(['review']);
+    expect(window.location.hash).toBe('#review');
+  });
+});
+
+describe('the Pixi runtime kept for a lazy page (PS-211B)', () => {
+  // The route holds the Orbit Window runtime the previous page let go until
+  // its own render settles, then releases it whatever happened (#367 review P3-4).
+  function trackHolds() {
+    const releases = [];
+    vi.spyOn(orbitWindowRuntimeDestroyer, 'hold').mockImplementation(() => {
+      const release = vi.fn();
+      releases.push(release);
+      return release;
+    });
+    return releases;
+  }
+
+  it('held while the page loads and renders, released once it is shown', async () => {
+    const releases = trackHolds();
+    let heldDuringRender = false;
+    mocks.renderPersonalSpace.mockImplementation(content => {
+      heldDuringRender = releases.length === 1 && releases[0].mock.calls.length === 0;
+      content.textContent = 'space';
+    });
+    await renderPage('personalSpace');
+    expect(heldDuringRender).toBe(true);
+    expect(releases).toHaveLength(1);
+    expect(releases[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it('released when the page cannot load, and when a newer page overtakes it', async () => {
+    const releases = trackHolds();
+    const load = deferred();
+    mocks.leaderboardLoad.mockImplementation(() => load.promise);
+    const failing = renderPage('leaderboard');
+    await Promise.resolve();
+    expect(releases[0]).not.toHaveBeenCalled();
+    load.resolve();
+    await failing;
+    expect(releases[0]).toHaveBeenCalledTimes(1);
+
+    const space = deferred();
+    mocks.renderPersonalSpace.mockImplementation(content => {
+      content.textContent = 'space';
+      return space.promise;
+    });
+    const overtaken = renderPage('personalSpace');
+    await vi.waitFor(() => expect(mocks.renderPersonalSpace).toHaveBeenCalledTimes(1));
+    await renderPage('goals');
+    space.resolve(null);
+    await overtaken;
+    expect(releases).toHaveLength(2);
+    expect(releases[1]).toHaveBeenCalledTimes(1);
   });
 });
 
