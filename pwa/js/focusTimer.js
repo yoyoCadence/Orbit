@@ -463,6 +463,9 @@ window.endFocus = function () {
   const isEffective = focus.elapsedSec >= focus.minEffectiveSec;
 
   if (!isEffective) {
+    // BUG-162: already asking (the button behind the dialog can still be
+    // reached from the keyboard).
+    if (document.getElementById('early-end-confirm')) return;
     // Show confirmation before recording invalid (timer keeps running behind modal)
     haptic('warning');
     _showEarlyEndConfirm();
@@ -562,6 +565,9 @@ function _showEarlyEndConfirm() {
 /** 略過：已在 app 外完成任務後補打卡。顯示確認語 + 時長選擇器。 */
 window.skipFocus = function () {
   if (!focus.active) return;
+  // BUG-162: already asking (the button behind the dialog can still be
+  // reached from the keyboard).
+  if (document.getElementById('skip-confirm')) return;
   const msg = SKIP_MESSAGES[Math.floor(Math.random() * SKIP_MESSAGES.length)];
 
   // Preset durations (minutes); default to nearest preset ≥ minEffectiveSec

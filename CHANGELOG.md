@@ -3,6 +3,13 @@
 所有版本記錄於此。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.0.0/)。
 版本號遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.42.48] - 2026-12-08
+
+### Fixed
+- 專注計時（BUG-162）：用鍵盤在「略過」或「提早結束」的確認視窗開著時再按一次同一個按鈕，不會再開出第二個同樣的視窗（倒數結束時第二個會留在結果選擇上面）。
+
+---
+
 ## [1.42.47] - 2026-12-08
 
 ### Fixed

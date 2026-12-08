@@ -150,6 +150,79 @@ describe('a countdown that ends while a confirmation is open', () => {
   });
 });
 
+// BUG-162: the dialogs do not hold the keyboard, so 略過 or 結束專注 behind one
+// can be pressed again. A second dialog of the same kind stayed over the result
+// picker (the countdown end closes one of each).
+describe('pressing skip or end again while its confirmation is open', () => {
+  const count = id => document.querySelectorAll(`[id="${id}"]`).length;
+
+  it('opens one skip confirmation, and the countdown end leaves none', () => {
+    startCountdown(15);
+    vi.advanceTimersByTime(5 * 60_000);
+    window.skipFocus();
+    window.skipFocus();
+    expect(count('skip-confirm')).toBe(1);
+
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(count('skip-confirm')).toBe(0);
+    expect($('result-picker')).not.toBeNull();
+  });
+
+  it('opens one early-end confirmation, and the countdown end leaves none', () => {
+    mockState.tasks = [task({ difficulty: 0.8 })];   // at least 25 minutes
+    startCountdown(15);
+    vi.advanceTimersByTime(5 * 60_000);
+    window.endFocus();
+    window.endFocus();
+    expect(count('early-end-confirm')).toBe(1);
+
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(count('early-end-confirm')).toBe(0);
+    expect($('result-picker')).not.toBeNull();
+  });
+
+  it('opens the other kind of confirmation (BUG-160 settles it once)', () => {
+    mockState.tasks = [task({ difficulty: 0.8 })];
+    window.startFocus('t1');
+    vi.advanceTimersByTime(60_000);
+    window.skipFocus();
+    window.endFocus();
+    expect(count('skip-confirm')).toBe(1);
+    expect(count('early-end-confirm')).toBe(1);
+  });
+});
+
+// #358 review P3-2: the countdown keeps ticking unless the confirmation stops
+// it; its end would chime and ask for a result again (the BUG-160 guard only
+// keeps it from being recorded).
+describe('a countdown settled from a confirmation', () => {
+  it('stops when the skip is confirmed', () => {
+    startCountdown(15);
+    vi.advanceTimersByTime(5 * 60_000);
+    window.skipFocus();
+    $('skip-confirm').querySelector('#skip-yes').click();
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(15 * 60_000);
+    expect($('result-picker')).toBeNull();
+    expect(overlayShown()).toBe(false);
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops when the early end is confirmed', () => {
+    mockState.tasks = [task({ difficulty: 0.8 })];
+    startCountdown(15);
+    vi.advanceTimersByTime(5 * 60_000);
+    window.endFocus();
+    $('early-end-confirm').querySelector('#early-end-confirm-btn').click();
+    expect(mockSubmit).toHaveBeenCalledWith('t1', 300, 'invalid', 5, '');
+
+    vi.advanceTimersByTime(15 * 60_000);
+    expect($('result-picker')).toBeNull();
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('skipping', () => {
   it('records the length chosen in the skip dialog', () => {
     window.startFocus('t1');
@@ -169,6 +242,14 @@ describe('skipping', () => {
     window.startFocus('t1');
     window.skipFocus();
     expect($('skip-confirm').querySelector('.skip-dur-btn.active').dataset.min).toBe('30');
+  });
+
+  it('offers 15 minutes first when the task needs exactly 15 (#358 review)', () => {
+    mockState.tasks = [task({ difficulty: 0.7 })];
+    window.startFocus('t1');
+    expect($('focus-min-effective').textContent).toContain('15');
+    window.skipFocus();
+    expect($('skip-confirm').querySelector('.skip-dur-btn.active').dataset.min).toBe('15');
   });
 
   it('keeps the session running when the skip is cancelled', () => {
