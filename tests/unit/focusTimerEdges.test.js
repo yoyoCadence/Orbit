@@ -29,6 +29,9 @@ vi.mock('../../pwa/js/platform/ambientNoise.js', () => ({
 }));
 
 await import('../../pwa/js/focusTimer.js');
+const { haptic } = await import('../../pwa/js/platform/haptics.js');
+const { showToast } = await import('../../pwa/js/ui/feedback.js');
+const warnings = () => vi.mocked(haptic).mock.calls.filter(([kind]) => kind === 'warning').length;
 
 // difficulty 0.4: at least 5 minutes; 0.8: at least 25 (engine.getMinEffectiveMinutes).
 const task = (overrides = {}) => ({
@@ -96,6 +99,8 @@ beforeEach(() => {
   mockState.tasks = [task()];
   mockStorage.isProUser.mockReturnValue(false);
   mockSubmit.mockClear();
+  vi.mocked(haptic).mockClear();
+  vi.mocked(showToast).mockClear();
   ambient.stop = vi.fn();
   ambient.start = vi.fn(async () => ({ stop: ambient.stop }));
 });
@@ -175,6 +180,8 @@ describe('pressing skip or end again while its confirmation is open', () => {
     window.endFocus();
     window.endFocus();
     expect(count('early-end-confirm')).toBe(1);
+    // #359 review P3-3: nor does the second press vibrate again.
+    expect(warnings()).toBe(1);
 
     vi.advanceTimersByTime(10 * 60_000);
     expect(count('early-end-confirm')).toBe(0);
@@ -189,6 +196,191 @@ describe('pressing skip or end again while its confirmation is open', () => {
     window.endFocus();
     expect(count('skip-confirm')).toBe(1);
     expect(count('early-end-confirm')).toBe(1);
+  });
+});
+
+// BUG-163 (#359 review P3-1): a confirmation open when the session ended
+// another way stayed open. BUG-162 then opened none for the next session, and
+// the old one settled that session with the first one's minimum or length.
+describe('a confirmation left open when the session ends another way', () => {
+  const count = id => document.querySelectorAll(`[id="${id}"]`).length;
+
+  it('ending once the minimum is reached closes the early-end confirmation; the next session gets its own', () => {
+    mockState.tasks = [task({ difficulty: 0.8 }), task({ id: 't2', name: '讀書', difficulty: 0.4 })];
+    window.startFocus('t1');
+    vi.advanceTimersByTime(2 * 60_000);
+    window.endFocus();
+    expect(count('early-end-confirm')).toBe(1);
+
+    vi.advanceTimersByTime(23 * 60_000);
+    window.endFocus();   // from the keyboard, behind the dialog
+    expect(count('early-end-confirm')).toBe(0);
+    $('result-picker').querySelector('.result-btn[data-result="complete"]').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 1500, 'complete', 25, '');
+
+    window.startFocus('t2');
+    vi.advanceTimersByTime(60_000);
+    window.endFocus();
+    expect(count('early-end-confirm')).toBe(1);
+    expect($('early-end-confirm').textContent).toContain('5');
+    expect($('early-end-confirm').textContent).not.toContain('25');
+    expect(warnings()).toBe(2);
+    $('early-end-confirm').querySelector('#early-end-confirm-btn').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t2', 60, 'invalid', 1, '');
+    expect(mockSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  it('ending once the minimum is reached closes the skip confirmation; the next skip offers its own length', () => {
+    window.startFocus('t1');
+    vi.advanceTimersByTime(6 * 60_000);
+    window.skipFocus();
+    window.endFocus();
+    expect(count('skip-confirm')).toBe(0);
+    $('result-picker').querySelector('.result-btn[data-result="partial"]').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 360, 'partial', 6, '');
+
+    mockState.tasks = [task({ difficulty: 0.8 })];
+    window.startFocus('t1');
+    window.skipFocus();
+    expect(count('skip-confirm')).toBe(1);
+    expect($('skip-confirm').querySelector('.skip-dur-btn.active').dataset.min).toBe('30');
+  });
+
+  it('answering one of two open confirmations closes the other', () => {
+    mockState.tasks = [task({ difficulty: 0.8 })];
+    window.startFocus('t1');
+    vi.advanceTimersByTime(60_000);
+    window.skipFocus();
+    window.endFocus();
+    $('skip-confirm').querySelector('#skip-yes').click();
+    expect(count('early-end-confirm')).toBe(0);
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+
+    window.startFocus('t1');
+    vi.advanceTimersByTime(60_000);
+    window.endFocus();
+    window.skipFocus();
+    $('early-end-confirm').querySelector('#early-end-confirm-btn').click();
+    expect(count('skip-confirm')).toBe(0);
+    expect(mockSubmit).toHaveBeenCalledTimes(2);
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 60, 'invalid', 1, '');
+  });
+});
+
+// BUG-164 (#364 review P2): a session that ended while paused left `paused`
+// set and the button reading ▶ 繼續. The next session's first press "resumed":
+// it moved the start forward by the old pause, so the timer went negative, and
+// added a second interval that pausing could no longer stop.
+describe('a session that ended while paused', () => {
+  const count = id => document.querySelectorAll(`[id="${id}"]`).length;
+  const pauseLabel = () => $('focus-pause-btn').textContent;
+
+  it('leaves the next session unpaused: the first press pauses, the second resumes, and it records its own time', () => {
+    window.startFocus('t1');
+    vi.advanceTimersByTime(6 * 60_000);
+    window.togglePauseFocus();
+    expect(pauseLabel()).toBe('▶ 繼續');
+    window.endFocus();
+    $('result-picker').querySelector('.result-btn[data-result="complete"]').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 360, 'complete', 6, '');
+
+    vi.advanceTimersByTime(60 * 60_000);
+    window.startFocus('t1');
+    expect(pauseLabel()).toBe('⏸ 暫停');
+    vi.advanceTimersByTime(2 * 60_000);
+    expect($('focus-timer').textContent).toBe('02:00');
+
+    window.togglePauseFocus();
+    expect(pauseLabel()).toBe('▶ 繼續');
+    vi.advanceTimersByTime(10_000);
+    expect($('focus-timer').textContent).toBe('02:00');
+
+    window.togglePauseFocus();
+    expect(pauseLabel()).toBe('⏸ 暫停');
+    vi.advanceTimersByTime(5_000);
+    expect($('focus-timer').textContent).toBe('02:05');
+
+    // Paused again, it stays paused: no second interval keeps counting.
+    window.togglePauseFocus();
+    vi.advanceTimersByTime(30_000);
+    expect($('focus-timer').textContent).toBe('02:05');
+
+    window.endFocus();
+    $('early-end-confirm').querySelector('#early-end-confirm-btn').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 125, 'invalid', 2, '');
+    expect(mockSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  it('a countdown after one ends once, with one result picker, and records its own length', () => {
+    startCountdown(15);
+    vi.advanceTimersByTime(5 * 60_000);
+    window.togglePauseFocus();
+    window.skipFocus();
+    $('skip-confirm').querySelector('#skip-yes').click();
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(60 * 60_000);
+    startCountdown(15);
+    vi.advanceTimersByTime(2 * 60_000);
+    window.togglePauseFocus();   // pauses
+    vi.advanceTimersByTime(10_000);
+    window.togglePauseFocus();   // resumes
+    vi.advanceTimersByTime(13 * 60_000);
+    expect(count('result-picker')).toBe(1);
+    vi.advanceTimersByTime(5_000);
+    expect(count('result-picker')).toBe(1);
+
+    $('result-picker').querySelector('.result-btn[data-result="complete"]').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 900, 'complete', 15, '');
+    vi.advanceTimersByTime(5_000);
+    expect(count('result-picker')).toBe(0);
+    expect(mockSubmit).toHaveBeenCalledTimes(2);
+  });
+});
+
+// BUG-165 (#365 review P3-1): the Pro duration picker's buttons started a
+// session without asking whether one was running. A picker left open when
+// Pro ended (the next start skips it) restarted the running session as its
+// own task: the running one's time was lost and two intervals ran.
+describe('a duration picker left open when another session starts', () => {
+  const picker = () => $('focus-duration-picker');
+
+  it.each([
+    ['開始倒數', 'focus-dur-confirm'],
+    ['自由計時', 'focus-dur-skip'],
+  ])('%s on it does not restart the running session', (_label, buttonId) => {
+    mockState.tasks = [task(), task({ id: 't2', name: '讀書', emoji: '📗' })];
+    mockStorage.isProUser.mockReturnValue(true);
+    window.startFocus('t1');
+    expect(picker().classList.contains('hidden')).toBe(false);
+    picker().querySelector('.focus-dur-btn[data-min="25"]').click();
+
+    // Pro ends while it is open; the next start goes straight to the timer.
+    mockStorage.isProUser.mockReturnValue(false);
+    window.startFocus('t2');
+    expect($('focus-task-name').textContent).toBe('讀書');
+    expect(picker().classList.contains('hidden')).toBe(true);
+    // Both starts were ordinary: nothing was running (#366 review P3-1).
+    expect(showToast).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(3 * 60_000);
+    $(buttonId).click();
+    expect(showToast).toHaveBeenCalledWith('⚡ 已有任務進行中，請先完成或略過');
+    expect($('focus-task-name').textContent).toBe('讀書');
+    expect(mockState.user.focusDefaultMinutes).toBeNull();
+    vi.advanceTimersByTime(1_000);
+    expect($('focus-timer').textContent).toBe('03:01');
+
+    // One interval: paused, it stays paused.
+    window.togglePauseFocus();
+    vi.advanceTimersByTime(30_000);
+    expect($('focus-timer').textContent).toBe('03:01');
+    window.togglePauseFocus();
+
+    window.endFocus();
+    $('early-end-confirm').querySelector('#early-end-confirm-btn').click();
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).toHaveBeenCalledWith('t2', 181, 'invalid', 3, '');
   });
 });
 

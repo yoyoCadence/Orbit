@@ -14,6 +14,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHome } from '../../pwa/js/pages/home.js';
 import { calcDailyStats, previewBaseXP } from '../../pwa/js/engine.js';
 import { storage } from '../../pwa/js/storage.js';
+import { orbitWindowRuntimeDestroyer } from '../../pwa/js/personalSpace/v2/runtime/pixiSceneRuntime.js';
 
 // ─── Module mocks ─────────────────────────────────────────────────────────────
 
@@ -151,6 +152,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  // The page's cleanup schedules the scene runtime's destruction in 0 ms; do it
+  // now so no timer outlives the test (#359 review P3-4).
+  orbitWindowRuntimeDestroyer.destroyNow();
   document.body.innerHTML = '';
 });
 
@@ -194,7 +198,9 @@ describe('任務卡片', () => {
   it('價值徽章：S／A／B 顯示等級，D 與不認得的價值不顯示；性質顯示中文', () => {
     mockState.tasks = [
       makeTask({ id: 's', value: 'S' }),
+      makeTask({ id: 'a', value: 'A', taskNature: 'recovery' }),
       makeTask({ id: 'b', value: 'B', taskNature: 'obligation' }),
+      makeTask({ id: 'e', value: 'B', taskNature: 'entertainment' }),
       makeTask({ id: 'd', value: 'D', taskNature: 'maintenance' }),
       makeTask({ id: 'x', value: 'X' }),
     ];
@@ -203,13 +209,17 @@ describe('任務卡片', () => {
     const valueBadges = id => [...card(id).querySelectorAll('.task-badges .badge:not(.badge-nature)')]
       .map(badge => [badge.className, badge.textContent]);
     expect(valueBadges('s')).toEqual([['badge badge-s', 'S級']]);
+    // #359 review P3-2: A as well.
+    expect(valueBadges('a')).toEqual([['badge badge-a', 'A級']]);
     expect(valueBadges('b')).toEqual([['badge badge-b', 'B級']]);
     expect(valueBadges('d')).toEqual([]);
     expect(valueBadges('x')).toEqual([]);
 
     const nature = id => card(id).querySelector('.badge-nature').textContent;
     expect(nature('s')).toBe('成長');
+    expect(nature('a')).toBe('恢復');
     expect(nature('b')).toBe('必要');
+    expect(nature('e')).toBe('娛樂');
     expect(nature('d')).toBe('維持');
   });
 
@@ -337,12 +347,15 @@ describe('計劃卡片', () => {
     mockState.tasks = [
       makeTask({ id: 'img', iconImg: 'data:image/png;base64,BBBB' }),
       makeTask({ id: 'plain', emoji: undefined, name: '<i>散步</i>' }),
+      makeTask({ id: 'blank', emoji: '' }),
     ];
-    mockState.dailyPlan = ['img', 'plain'];
+    mockState.dailyPlan = ['img', 'plain', 'blank'];
     render();
 
     expect(planCard('img').querySelector('img.plan-icon-img').getAttribute('src')).toBe('data:image/png;base64,BBBB');
     expect(planCard('plain').querySelector('.plan-task-emoji').textContent.trim()).toBe('🎯');
+    // #359 review P3-2: an empty emoji too, not only a missing one.
+    expect(planCard('blank').querySelector('.plan-task-emoji').textContent.trim()).toBe('🎯');
     expect(planCard('plain').querySelector('.plan-task-name').textContent).toBe('<i>散步</i>');
   });
 });
@@ -373,9 +386,15 @@ describe('任務細節', () => {
       makeSession('s1', 'detail', '2026-04-05', { durationMinutes: 20 }),
       makeSession('s2', 'detail', '2026-04-06', { durationMinutes: 25 }),
     ];
-    const cells = detailCells(openDetail(makeTask({ id: 'detail' })));
+    let cells = detailCells(openDetail(makeTask({ id: 'detail' })));
+    expect(cells['平均時長'].textContent).toBe('23 分');   // 22.5
 
-    expect(cells['平均時長'].textContent).toBe('23 分');
+    // #359 review P3-2: and down (20.33), so rounding up is not enough.
+    cleanup();
+    document.body.innerHTML = '';
+    mockState.sessions.push(makeSession('s3', 'detail', '2026-04-07', { durationMinutes: 16 }));
+    cells = detailCells(openDetail(makeTask({ id: 'detail' })));
+    expect(cells['平均時長'].textContent).toBe('20 分');
   });
 
   it('沒有完成過：0 次，平均時長與上次完成顯示「—」', () => {
@@ -403,6 +422,7 @@ describe('任務細節', () => {
 
   it.each([
     [0.4, '1.4', '低', '高'],
+    [0.7, 1.2,   '中', '中'],   // makeTask's own values (#359 review P3-2)
     [1,   1,     '高', '低'],
     ['1.0', '1.0', '高', '低'],
     [0.5, 1.3,   '—', '—'],
@@ -494,6 +514,7 @@ describe('統計列', () => {
     [29,  100, 'energy-low'],
     [0,   100, 'energy-low'],
     [119, 200, 'energy-high'],  // 59.5% rounds to 60%
+    [297, 500, 'energy-mid'],   // 59.4% rounds to 59% (#359 review P3-2)
     [58,  200, 'energy-low'],   // 29%
   ])('精力 %s／%s → %s', (currentEnergy, maxEnergy, expected) => {
     mockState.energy = { currentEnergy, maxEnergy, lastResetDate: TODAY };

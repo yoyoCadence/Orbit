@@ -44,8 +44,13 @@ export function createRouteRenderLifecycle() {
   return {
     begin() {
       generation += 1;
+      // BUG-167: the token is taken before the old page's cleanup runs. A
+      // cleanup that starts a render itself moves the generation on; reading
+      // it afterwards gave both renders one token, so both went ahead and the
+      // inner page's cleanup was overwritten, never to run.
+      const token = generation;
       runActiveCleanup();
-      return generation;
+      return token;
     },
     isCurrent(token) {
       return token === generation;
@@ -99,8 +104,9 @@ export async function renderPage(hash) {
   const content = document.getElementById('content');
   const renderToken = routeRenderLifecycle.begin();
   if (!routeRenderLifecycle.isCurrent(renderToken)) return;
-  content.dataset.route = hash;
-  const newIdx = PAGE_ORDER.indexOf(hash);
+  // The page on screen: Home when a lazy page cannot load (BUG-166).
+  let shownRoute = hash;
+  content.dataset.route = shownRoute;
 
   // Own properties only: `#__proto__` or `navigate('constructor')` must not
   // reach Object.prototype (INFRA-113 review).
@@ -132,6 +138,12 @@ export async function renderPage(hash) {
       clearTimeout(loadTimer);
       if (!routeRenderLifecycle.isCurrent(renderToken)) return;
       showToast('頁面載入失敗，請稍後再試');
+      // BUG-166: Home is what shows, so the address, the bottom bar and the
+      // slide say Home. Left on the failed page's address, tapping its tab
+      // set the same address: no hashchange, so it could not be tried again.
+      shownRoute = 'home';
+      content.dataset.route = shownRoute;
+      window.history.replaceState(window.history.state, '', '#home');
       const fallbackResult = renderHome(content);
       const fallbackCleanup = isThenable(fallbackResult) ? await fallbackResult : fallbackResult;
       if (!routeRenderLifecycle.commit(renderToken, fallbackCleanup)) return;
@@ -147,10 +159,11 @@ export async function renderPage(hash) {
   if (!routeRenderLifecycle.isCurrent(renderToken)) return;
 
   document.querySelectorAll('.nav-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.page === hash);
+    el.classList.toggle('active', el.dataset.page === shownRoute);
   });
 
   // Slide animation — skip on first render
+  const newIdx = PAGE_ORDER.indexOf(shownRoute);
   if (_prevPageIdx !== -1 && newIdx !== _prevPageIdx) {
     const cls = newIdx > _prevPageIdx ? 'page-slide-left' : 'page-slide-right';
     content.classList.remove('page-slide-left', 'page-slide-right');

@@ -42,13 +42,17 @@ const SKIP_MESSAGES = [
   '只有自己知道答案，確定已完成任務？',
 ];
 
+/** True (and says so) while a session is running: none can start. */
+function _focusAlreadyRunning() {
+  if (!focus.active) return false;
+  showToast('⚡ 已有任務進行中，請先完成或略過');
+  return true;
+}
+
 window.startFocus = function (taskId) {
   const task = state.tasks.find(t => t.id === taskId);
   if (!task) return;
-  if (focus.active) {
-    showToast('⚡ 已有任務進行中，請先完成或略過');
-    return;
-  }
+  if (_focusAlreadyRunning()) return;
 
   if (storage.isProUser()) {
     _showDurationPicker(taskId, task);
@@ -123,9 +127,12 @@ function _showDurationPicker(taskId, task) {
 
   updateWarn();
 
+  // BUG-165: a picker left open (Pro ended, so the next start skipped it)
+  // must not restart the session that is running as its own task.
   document.getElementById('focus-dur-confirm').onclick = () => {
     const min = getSelectedMin();
     picker.classList.add('hidden');
+    if (_focusAlreadyRunning()) return;
     if (min) {
       state.user.focusDefaultMinutes = min;
       storage.saveUser(state.user);
@@ -135,6 +142,7 @@ function _showDurationPicker(taskId, task) {
 
   document.getElementById('focus-dur-skip').onclick = () => {
     picker.classList.add('hidden');
+    if (_focusAlreadyRunning()) return;
     _launchFocus(taskId, task, null);
   };
 }
@@ -353,6 +361,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function _launchFocus(taskId, task, targetMin) {
+  // BUG-165: a duration picker still open from an earlier start goes away.
+  document.getElementById('focus-duration-picker')?.classList.add('hidden');
   haptic('focusStart');
   focus.active          = true;
   focus.taskId          = taskId;
@@ -360,6 +370,11 @@ function _launchFocus(taskId, task, targetMin) {
   focus.elapsedSec      = 0;
   focus.targetSec       = targetMin ? targetMin * 60 : null;
   focus.minEffectiveSec = getMinEffectiveMinutes(task.difficulty) * 60;
+  // BUG-164: a session ended while paused left these set; the next one's
+  // first press would "resume" it by the old pause.
+  focus.paused          = false;
+  focus.pausedAt        = null;
+  document.getElementById('focus-pause-btn').textContent = '⏸ 暫停';
 
   document.getElementById('focus-task-name').textContent = task.name;
   document.getElementById('focus-task-emoji').textContent = task.emoji || '🎯';
@@ -392,8 +407,7 @@ function _tickFocus() {
     _stopFocusAmbient();
     // BUG-160: the skip or early-end confirmation may still be open over the
     // overlay; the result picker now settles the session, not them.
-    document.getElementById('skip-confirm')?.remove();
-    document.getElementById('early-end-confirm')?.remove();
+    _closeFocusConfirmations();
     document.getElementById('focus-overlay').classList.add('hidden');
     document.getElementById('focus-pip').classList.add('hidden');
     _playFocusChime('end');
@@ -475,6 +489,9 @@ window.endFocus = function () {
   clearInterval(focus.intervalId);
   _stopFocusDeskMode();
   _stopFocusAmbient();
+  // BUG-163: ended from the keyboard behind a confirmation; as at the
+  // countdown end, the result picker settles the session, not it.
+  _closeFocusConfirmations();
   document.getElementById('focus-overlay').classList.add('hidden');
   document.getElementById('focus-pip').classList.add('hidden');
   _showResultPicker(Math.floor(focus.elapsedSec / 60));
@@ -506,6 +523,8 @@ window.togglePauseFocus = function () {
     focus.startTime += Date.now() - focus.pausedAt;
     focus.pausedAt = null;
     focus.paused = false;
+    // BUG-164: one interval per session, whatever came before.
+    clearInterval(focus.intervalId);
     focus.intervalId = setInterval(_tickFocus, 1000);
     if (btn) btn.textContent = '⏸ 暫停';
   } else {
@@ -664,10 +683,25 @@ function _showResultPicker(durationMin) {
   });
 }
 
+/**
+ * BUG-162/163: the skip and early-end confirmations do not hold the keyboard,
+ * so one can still be open when the session ends another way. Left open, it
+ * would stand in for the next session's (BUG-162 opens no second one) and
+ * settle that session with this one's length or minimum.
+ */
+function _closeFocusConfirmations() {
+  document.getElementById('skip-confirm')?.remove();
+  document.getElementById('early-end-confirm')?.remove();
+}
+
 /** Focus-timer teardown, then hand settlement to sessionFlow. */
 function _submitFocusResult(result, durationMin, note = '') {
+  _closeFocusConfirmations();
   // BUG-160: a session is settled once, whichever dialog is answered last.
   if (!focus.active) return;
+  // BUG-164: no interval outlives its session (each way of ending stops it
+  // first; this is the backstop).
+  clearInterval(focus.intervalId);
   _stopFocusDeskMode();
   _stopFocusAmbient();
   focus.active = false;

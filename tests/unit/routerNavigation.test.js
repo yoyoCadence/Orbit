@@ -57,6 +57,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  // No address left for the next test (BUG-166 sets one).
+  window.history.replaceState(null, '', window.location.pathname);
 });
 
 describe('page change', () => {
@@ -115,6 +117,31 @@ describe('page change', () => {
     expect(content().textContent).toBe('home');
   });
 
+  it('after a page cannot load, the address and the bar say Home, so its tab tries again (BUG-166)', async () => {
+    document.querySelector('nav').insertAdjacentHTML('beforeend', '<button class="nav-item" data-page="leaderboard"></button>');
+    const active = () => [...document.querySelectorAll('.nav-item.active')].map(item => item.dataset.page);
+    window.history.replaceState(null, '', '#goals');
+    await renderPage('goals');
+    content().dispatchEvent(new Event('animationend'));
+    // Tapping the tab sets the address, and the router follows it.
+    window.navigate('leaderboard');
+    await vi.waitFor(() => expect(mocks.showToast).toHaveBeenCalledTimes(1));
+    expect(content().textContent).toBe('home');
+    expect(window.location.hash).toBe('#home');
+    expect(content().dataset.route).toBe('home');
+    expect(active()).toEqual(['home']);
+    // From Goals to Home: it slides as Home does.
+    expect([...content().classList]).toEqual(['page-slide-right']);
+    content().dispatchEvent(new Event('animationend'));
+    // The tab again: the address changes, so the page is tried again.
+    window.navigate('leaderboard');
+    await vi.waitFor(() => expect(mocks.showToast).toHaveBeenCalledTimes(2));
+    expect(window.location.hash).toBe('#home');
+    expect(active()).toEqual(['home']);
+    // Home was showing already: no slide.
+    expect(content().className).toBe('');
+  });
+
   it('shows a loading placeholder only when a page takes more than 200 ms to load', async () => {
     vi.useFakeTimers();
     const rendering = renderPage('personalSpace');
@@ -136,6 +163,8 @@ describe('page change', () => {
 });
 
 describe('swipe navigation', () => {
+  // Put back after each test: the BUG-166 test taps a tab through it.
+  const routerNavigate = window.navigate;
   let navigate;
   // The router remembers when a text field last had focus: each test starts
   // well after the previous one.
@@ -153,6 +182,7 @@ describe('swipe navigation', () => {
   afterEach(() => {
     window.history.replaceState(null, '', '#');
     delete window._isDragging;
+    window.navigate = routerNavigate;
   });
 
   function touch(type, x, y, target = document.body) {
