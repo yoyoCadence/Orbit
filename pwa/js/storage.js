@@ -662,6 +662,8 @@ function mergeSessionsIntoCache(list, seen, cached) {
  * have been before the snapshot existed.
  */
 const _unstoredTaskChanges = new Map();
+/** Per owner, `_pageTaskReads` when the save that recorded them above ran. */
+const _unstoredTaskReads = new Map();
 
 /**
  * BUG-222: per owner, the tasks whose unstored change (above) the server has
@@ -669,25 +671,24 @@ const _unstoredTaskChanges = new Map();
  * cache, so it may not hold one (added with storage full): deleted here after,
  * the delete was not seen, nor sent, and a pull brought the task back. A save
  * sends the delete of one no longer in its list. Until the page reads or
- * stores a list again (`rememberPageTasks`), which then holds it, or not; one
- * confirmed after that is not recorded (#363 review): the list the page read
+ * stores a list again (`rememberPageTasks`), which then holds it, or not. One
+ * whose change was recorded before the page read a list again is not
+ * recorded (#363 reviews), whenever it is sent and confirmed: the list read
  * may not hold it, and the next save would delete it.
  */
 const _confirmedUnstoredTaskIds = new Map();
 
-/**
- * Forgets the unstored changes the server has now confirmed in this version.
- * @param {number} pageRead `_pageTaskReads` when they were sent
- */
-function forgetConfirmedTaskChanges(ownerId, sent, pageRead) {
+/** Forgets the unstored changes the server has now confirmed in this version. */
+function forgetConfirmedTaskChanges(ownerId, sent) {
   const unstored = _unstoredTaskChanges.get(ownerId);
   if (!unstored) return;
+  const recordedInThisRead = _unstoredTaskReads.get(ownerId) === _pageTaskReads;
   const rowOf = task => JSON.stringify(toRow(TASK_FIELDS, task));
   for (const task of sent) {
     const kept = unstored.get(task?.id);
     if (kept && rowOf(kept) === rowOf(task)) {
       unstored.delete(task.id);
-      if (pageRead !== _pageTaskReads) continue;
+      if (!recordedInThisRead) continue;
       if (!_confirmedUnstoredTaskIds.has(ownerId)) _confirmedUnstoredTaskIds.set(ownerId, new Set());
       _confirmedUnstoredTaskIds.get(ownerId).add(task.id);
     }
@@ -1294,12 +1295,11 @@ export const db = {
     const unstoredTasks = unstored.map(([, task]) => task).filter(Boolean);
     const unstoredDeletes = unstored.filter(([, task]) => task === null).map(([id]) => id);
     if (unstored.length) {
-      const pageRead = _pageTaskReads;
       try {
         const upserted = !unstoredTasks.length || await this.upsertTasks(unstoredTasks, userId);
         const deleted = !unstoredDeletes.length || await this.deleteTasks(unstoredDeletes, userId);
         if (!upserted || !deleted) throw new Error('No authenticated task sync session');
-        forgetConfirmedTaskChanges(userId, unstoredTasks, pageRead);
+        forgetConfirmedTaskChanges(userId, unstoredTasks);
         forgetConfirmedTaskDeletes(userId, unstoredDeletes);
       } catch (err) {
         console.warn('Could not push unstored local tasks before remote load:', err);
@@ -1895,7 +1895,6 @@ export const storage = {
     // Not stored (storage full): what this page changed is not in the cache,
     // so the next save must still see it as changed here.
     if (set('tasks', merged)) rememberPageTasks(ownerId, list);
-    const pageRead = _pageTaskReads;
     if (!ownerId) return true;
     // Treat the list as unsynced until Supabase confirms it. loadFromRemote
     // overwrites the local task cache wholesale, so without this sidecar any
@@ -1932,6 +1931,7 @@ export const storage = {
     // them.
     if (pendingSnapshot || (!changed.length && !removedIds.length)) _unstoredTaskChanges.delete(ownerId);
     else {
+      _unstoredTaskReads.set(ownerId, _pageTaskReads);
       _unstoredTaskChanges.set(ownerId, new Map([
         ...removedIds.map(id => [id, null]),
         ...changed.map(task => [task.id, syncableTask(task)]),
@@ -1946,7 +1946,7 @@ export const storage = {
       db.deleteTasks(deletedIds, ownerId),
     ])
       .then(([upserted, deleted]) => {
-        if (upserted && !pendingSnapshot) forgetConfirmedTaskChanges(ownerId, upserts, pageRead);
+        if (upserted && !pendingSnapshot) forgetConfirmedTaskChanges(ownerId, upserts);
         // A confirmed delete is confirmed whichever save's it was.
         if (deleted) forgetConfirmedTaskDeletes(ownerId, deletedIds);
         if (upserted && deleted && pendingKey && pendingSnapshot) {

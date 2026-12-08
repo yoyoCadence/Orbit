@@ -345,6 +345,28 @@ describe('BUG-222: another account stored meanwhile, this page not reading its l
     expect(serverNames()).toEqual(['t1b', 't2']);
   });
 
+  // #363 review (Codex, second): the page read the list again before a pull
+  // sent it again; the pull noted the read it saw then, not the one the
+  // change was made in.
+  it('its upload failing, the page reads the list again before a pull sends it: the next save does not delete it', async () => {
+    const memory = both(task(1));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], task(2)], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    const page = storage.getTasks();
+    expect(page.map(t => t.name)).toEqual(['t1']);
+    server.writeMode = 'ok';
+    await storageFull(() => db.loadFromRemote(OWNER).catch(() => {}), ['tasks', PENDING]);
+    expect(serverNames()).toEqual(['t1', 't2']);
+
+    storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+    await flush();
+    expect(server.deleted).toEqual([]);
+    expect(serverNames()).toEqual(['t1b', 't2']);
+  });
+
   it('a save of that account\'s tasks does not send it as a delete', async () => {
     const page = both(task(1));
     await storageFull(async () => {
