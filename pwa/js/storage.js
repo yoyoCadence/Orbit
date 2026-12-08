@@ -105,21 +105,62 @@ function createProfileSnapshot(ownerId, user) {
 // whole user, so isPublic true proves nothing was asked.
 const LEADERBOARD_OPT_OUT_PENDING_KEY = 'leaderboardOptOutPending';
 
+/** False only when the snapshot holds an opt-out that could not be stored (storage full). */
 function keepLegacyLeaderboardOptOut(ownerId, snapshot) {
-  if (!ownerId || snapshot?.ownerId !== ownerId) return;
-  if (snapshot.fields === PROFILE_SNAPSHOT_FIELDS || snapshot.value?.isPublic !== false) return;
-  set(ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, ownerId), { ownerId });
+  if (!ownerId || snapshot?.ownerId !== ownerId) return true;
+  if (snapshot.fields === PROFILE_SNAPSHOT_FIELDS || snapshot.value?.isPublic !== false) return true;
+  return set(ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, ownerId), { ownerId });
 }
 
 /** Replace the owner's pending profile snapshot, keeping a legacy opt-out it held. */
 function writeProfileSnapshot(ownerId, user) {
-  const key = ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, ownerId);
   const pending = createProfileSnapshot(ownerId, user);
-  if (key) {
-    keepLegacyLeaderboardOptOut(ownerId, get(key));
-    set(key, pending);
+  const scopedKey = ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, ownerId);
+  if (scopedKey) keepLegacyLeaderboardOptOut(ownerId, get(scopedKey));
+  return { key: writeOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, ownerId, pending), pending };
+}
+
+/** The owner's energy snapshot, replacing a v1.21 global one (BUG-219). */
+function writeEnergySnapshot(ownerId, energy) {
+  const pending = createPendingSnapshot(ownerId, energy);
+  return { key: writeOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, ownerId, pending), pending };
+}
+
+/**
+ * BUG-219: the owner's v1.21 global profile or energy snapshot (see
+ * loadOwnerPendingSnapshot) is older than any snapshot of theirs written since:
+ * kept, a pull after the newer one is sent would migrate it and send the older
+ * value. It goes once a newer one is stored (#362 review: not before, or with
+ * storage full neither would be left), or sent (`settleOwnerPendingSnapshot`).
+ * A leaderboard opt-out it held is kept (PRO-014E2). With storage full, its
+ * own space is what that needs: it goes first, and comes back only while the
+ * opt-out still cannot be stored, the only thing holding it (#362 reviews:
+ * kept whole, it was sent later, putting back the older XP, streak and
+ * shields; isPublic defaults to false, so most of these hold one).
+ */
+function dropOwnersLegacySnapshot(baseKey, ownerId) {
+  const legacy = get(baseKey);
+  if (!ownerId || legacy?.ownerId !== ownerId) return;
+  if (keepLegacyLeaderboardOptOut(ownerId, legacy)) {
+    clearPendingSnapshot(baseKey, legacy);
+    return;
   }
-  return { key, pending };
+  remove(baseKey);
+  if (!keepLegacyLeaderboardOptOut(ownerId, legacy)) set(baseKey, legacy);
+}
+
+/** Stores the owner's pending snapshot; returns its key. */
+function writeOwnerPendingSnapshot(baseKey, ownerId, pending) {
+  const key = ownerSyncPendingKey(baseKey, ownerId);
+  if (!key) return null;
+  if (set(key, pending)) dropOwnersLegacySnapshot(baseKey, ownerId);
+  return key;
+}
+
+/** The server confirmed this snapshot's value: it, and any older global one, go. */
+function settleOwnerPendingSnapshot(baseKey, ownerId, key, pending) {
+  clearPendingSnapshot(key, pending);
+  dropOwnersLegacySnapshot(baseKey, ownerId);
 }
 
 function clearPendingSnapshot(key, expected) {
@@ -686,7 +727,15 @@ function loadOwnerPendingSnapshot(baseKey, ownerId) {
   if (!key) return { key: null, snapshot: null };
 
   const scoped = get(key);
-  if (scoped?.ownerId === ownerId) return { key, snapshot: scoped };
+  if (scoped?.ownerId === ownerId) {
+    // BUG-219 (#362 review): a global one of theirs is older (only v1.21
+    // pre-release builds wrote it, before any of these): sent after this one,
+    // it would put the older value back.
+    if (baseKey === PROFILE_SYNC_PENDING_KEY || baseKey === ENERGY_SYNC_PENDING_KEY) {
+      dropOwnersLegacySnapshot(baseKey, ownerId);
+    }
+    return { key, snapshot: scoped };
+  }
 
   // v1.21 pre-release builds used one global sidecar per data type. Migrate it
   // only for its recorded owner so another account can never claim it.
@@ -825,10 +874,7 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
   set('energy', energy);
   if (unsettledEntries.length) {
     if (user) writeProfileSnapshot(ownerId, user);
-    set(
-      ownerSyncPendingKey(ENERGY_SYNC_PENDING_KEY, ownerId),
-      createPendingSnapshot(ownerId, energy),
-    );
+    writeEnergySnapshot(ownerId, energy);
     // BUG-218 (#353 review): energy written here, as `saveEnergy` marks it.
     markEnergySavedHere(ownerId);
   }
@@ -1402,8 +1448,11 @@ export const db = {
     // this account's own (its pending list, or its cache as the pull started),
     // and one only the cache marked as waiting is in neither any more.
     if (notStored) throw new AccountCacheNotStoredError(userId);
-    // Left waiting for their save's upload (#339 review).
-    const uploading = changed.addedPending.map(s => _sessionInserts.get(s.id)).filter(Boolean);
+    // Left waiting for their save's upload (#339 review); also one only the
+    // cache marks (its list not written, storage full): the sync status counts
+    // it until its upload answers (BUG-221), so the caller reading it when this
+    // settles would report one sent a moment later as failed (#361 review).
+    const uploading = changed.added.map(s => _sessionInserts.get(s.id)).filter(Boolean);
     return { backfilled: Promise.all([...backfills, ...uploading]) };
   },
 
@@ -1731,7 +1780,7 @@ export const storage = {
     const { key: pendingKey, pending } = writeProfileSnapshot(ownerId, u);
     db.upsertProfile(u, ownerId)
       .then(synced => {
-        if (synced) clearPendingSnapshot(pendingKey, pending);
+        if (synced) settleOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, ownerId, pendingKey, pending);
       })
       .catch(console.error);
     return saved;
@@ -1754,7 +1803,7 @@ export const storage = {
     const { key: pendingKey, pending } = writeProfileSnapshot(u?.id, u);
     const synced = await db.upsertProfile(u, u?.id);
     if (synced && pendingKey) {
-      clearPendingSnapshot(pendingKey, pending);
+      settleOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, u.id, pendingKey, pending);
     } else if (!synced && (get('user')?.id ?? null) === (u?.id ?? null)) {
       // No active session — mark so loadFromRemote can push before pulling.
       // BUG-139: only while this account is still the one stored here; a
@@ -1940,13 +1989,11 @@ export const storage = {
     const saved = set('energy', e);
     const ownerId = get('user')?.id;
     if (ownerId) markEnergySavedHere(ownerId);
-    const pending = ownerId ? createPendingSnapshot(ownerId, e) : null;
-    const pendingKey = ownerSyncPendingKey(ENERGY_SYNC_PENDING_KEY, ownerId);
-    if (pendingKey) set(pendingKey, pending);
     if (!ownerId) return saved;
+    const { key: pendingKey, pending } = writeEnergySnapshot(ownerId, e);
     db.upsertEnergy(e, ownerId)
       .then(synced => {
-        if (synced && pending) clearPendingSnapshot(pendingKey, pending);
+        if (synced && pending) settleOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, ownerId, pendingKey, pending);
       })
       .catch(console.error);
     return saved;

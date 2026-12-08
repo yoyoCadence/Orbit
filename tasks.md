@@ -14,6 +14,20 @@
 
 ## Backlog
 
+- [ ] **BUG-228** v1.21 全域待同步快照的遷移：空間滿時寫不進帳號專屬的 key，仍清掉全域的；以及帳號專屬的快照存不下、上傳還在進行時開始的拉取，送出舊的值（#362 的第二次獨立 review，2026-12-08；main 上原本就有；只影響執行過 v1.21 預覽版的裝置；P3）
+  - 遷移：`loadOwnerPendingSnapshot()` 不看 `set(key, legacy)` 是否成功，照樣 `clearPendingSnapshot(baseKey, legacy)`。空間滿時（例如離線時同步狀態 `getPendingSyncSummary()`、`energyWaiting()` 讀到），全域快照與裡面「不上排行榜」的選擇都沒了；這次讀取回報有等著的，之後的拉取什麼都不送，以伺服器的值寫回這裡（probe P-OFFLINE-READ）。
+  - 順序：這個帳號的快照存不下（空間滿）、它的上傳還在進行時開始拉取，拉取遷移並送出全域的舊值，在新的之後到達，伺服器回到舊的值（probe P-CONCURRENT-PULL；#362 第一版因為先移除全域的，這個順序反而對，但一般的順序兩個值都遺失）。
+  - 方向：遷移只在 `set` 成功時清掉全域的，並像 `dropOwnersLegacySnapshot()` 一樣保留選擇（存不下時先移除全域的騰出空間）；寫不進去時直接回傳全域的、讓拉取送出它；這個帳號的快照存不下、又沒有帳號專屬的快照時，以新的值覆寫全域的值（同一個 owner）。
+
+- [ ] **BUG-227** 「不上排行榜」的選擇（v1.41.17 以前離線時做的，存在個人資料的待同步快照裡）存不下時（空間滿），仍然覆寫或清掉唯一記著它的快照，選擇遺失（#362 的 Codex review 時從程式碼看到，2026-12-08；main 上原本就有；P3）
+  - `keepLegacyLeaderboardOptOut()` 寫入 `leaderboardOptOutPending:<owner>` 失敗時，呼叫的地方照樣繼續：
+    - `writeProfileSnapshot()` 以新的快照覆寫帳號專屬的舊快照（`isPublic: false`、沒有 `fields`）；
+    - 拉取（`loadFromRemote()`）送出待同步的個人資料後清掉快照。
+  - 之後的個人資料上傳不送 `is_public`，拉取只在有那個 key 時送出選擇：選擇遺失，排行榜照舊公開。
+  - 上面兩條只有在那個很小的 key 寫不進去、但快照寫得進去（或上傳成功）時才會碰到，而且只限 v1.41.17 以前離線時做的選擇。
+  - 第三條（#362 的第二次獨立 review，probe R4）：v1.21 全域快照的遷移（`loadOwnerPendingSnapshot()`）寫不進帳號專屬的 key 時仍清掉全域的，也不保留選擇；不需要上面的條件，見 BUG-228。
+  - 方向：像 BUG-219 的 `dropOwnersLegacySnapshot()`（#362）一樣，看 `keepLegacyLeaderboardOptOut()` 的回傳值：沒存下時，新的快照帶著 `isPublic: false` 的標記，或先不清掉舊的。
+
 - [ ] **BUG-225** `storage.saveUser()`（以及 `saveUserLocal()`、`saveUserAndSync()`）不檢查快取目前是哪個帳號的，就寫入使用者：一個還以為是 A 的舊分頁，可能把 A 的使用者寫在 B（或訪客）的快取上；B 標記為等著上傳的紀錄就在 A 底下，A 的下一次拉取把它們當成 A 的上傳（#355 的獨立 review 以 probe S1 確認儲存層的結果，2026-12-07；main 上原本就有；**實際碰不碰得到未確認**）
   - 跨帳號的資料寫入，所以要先確認。可能碰不到的原因：Supabase 的登入狀態在分頁之間共用；另一個帳號寫入使用者時，舊分頁收到 storage 事件、或回到前景時，會重新載入（HW-112D(b)）。要碰到，舊分頁得在這之前寫入使用者（例如開機時的 `processYesterdayStreak`、XP 的儲存）。
   - 方向：先以兩個分頁的 e2e 或 probe 確認碰得到；碰得到的話，像任務、紀錄、能量的儲存一樣（`refusesStoredOwner()`），快取是別的帳號時不寫，並讓頁面知道。
@@ -31,10 +45,6 @@
 - [ ] **TEST-204** `sw-precache` e2e 的「on Home the page fetches Pixi only after the Orbit Window runtime starts mounting」：時間斷言量到的是 MutationObserver 的延遲，機器忙時會失敗（#354 的本機 e2e，2026-12-07；只改測試）
   - 情況：`mount()` 設成 loading 後同步呼叫 `import()`，Pixi 的請求在這時開始；observer 的回呼是 microtask，要等這段同步程式跑完才記下時間。斷言容許 5ms，那次差 11ms（同時在跑整套 vitest）；機器空下來重跑就通過。真正要驗證的「Pixi 在 DOMContentLoaded 之後才抓」不受影響。
   - 方向：不依 observer 的延遲，例如改為比較請求與 runtime host 出現的先後，或在設成 loading 的同一刻記下時間。
-
-- [ ] **BUG-219** `saveEnergy()`、`writeProfileSnapshot()` 不遷移 v1.21 的全域待同步快照：寫入帳號專屬的快照後，全域的留著，之後的拉取可能送出它（#351 的獨立 review，2026-12-07；main 上原本就有；P3）
-  - 情況：只有在拉取遷移之前存的才會碰到（v1.21 之前的版本留下的全域快照，之後每次拉取都會遷移）。probe P-LEGACY-ENERGY：PR 版本第二次拉取後伺服器與快取 60（舊的），`getPendingSyncSummary().energy` 一直是 true。實際上幾乎碰不到。
-  - 方向：像 `saveOwnerPendingTasks()` 一樣，寫入時遷移或清掉全域的。
 
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
@@ -322,6 +332,31 @@
 
 ## Done
 
+- [x] **BUG-219** `saveEnergy()`、`writeProfileSnapshot()` 不遷移 v1.21 的全域待同步快照：寫入帳號專屬的快照後，全域的留著，之後的拉取可能送出它（#351 的獨立 review，2026-12-07；main 上原本就有；P3；v1.42.52）
+  - 情況：`loadOwnerPendingSnapshot()` 只在沒有帳號專屬的快照時遷移全域的。寫入帳號專屬的、上傳成功後清掉它，下一次讀取（拉取，或同步狀態 `getPendingSyncSummary()`、`energyWaiting()`）就遷移全域的，之後的拉取送出舊的值：伺服器與快取回到舊的。
+    - 全域快照只有 v1.21 的預覽版（沒有正式發布）寫過：v1.20.6 沒有這兩個 key，v1.21.0（068af89）一開始就寫帳號專屬的。所以只有執行過預覽版的裝置會有，實際上幾乎碰不到。
+    - #362 的獨立 review：v1.21.0 到 v1.42.51 的版本在全域快照還在時寫入帳號專屬的，裝置上就同時有兩個：拉取送出帳號專屬的、清掉它，同一次（能量）或下一次讀取（個人資料）就遷移全域的，再下一次拉取送出舊的（probe P-RESIDUAL-ENERGY／PROFILE；main 與 PR 第一版相同）。
+  - 修正（`storage.js`）：這個帳號的全域快照（`dropOwnersLegacySnapshot()`；另一個帳號的留著），在這些時候移除：
+    - 這個帳號較新的快照存下時（`writeOwnerPendingSnapshot()`；`writeProfileSnapshot()` 與新的 `writeEnergySnapshot()` 都經過它，`saveUser()`、`saveUserAndSync()`、`saveEnergy()` 與取消的恢復 `recoverPendingSessionDeletions()` 都用這兩個）。存不下（空間滿）時不移除：PR 第一版先移除再寫，兩個都沒留下，下一次拉取不送、以伺服器的值寫回這裡（Codex，#362）。
+    - 較新的值上傳成功時（`settleOwnerPendingSnapshot()`）：快照存不下時，靠這個移除。
+    - 讀取時已經有這個帳號的快照（`loadOwnerPendingSnapshot()`，只限個人資料與能量）：舊版本留下兩個的情況。
+    - 移除的全域快照裡沒送出的「不上排行榜」選擇照樣保留（PRO-014E2，`keepLegacyLeaderboardOptOut()`）。這個選擇存不下時（空間滿），先移除全域快照、騰出空間再存一次；仍存不下才放回去，它是唯一記著選擇的地方（Codex，#362）。`keepLegacyLeaderboardOptOut()` 改為回傳是否存下（沒有要保留的也算）。
+      - #362 的第二次獨立 review：PR 第三版（cc6bfc0）在選擇存不下時整個留著全域快照。`isPublic` 預設是 false（v1.21.0 起），快照是整個使用者的副本，所以大部分全域快照都帶著選擇：空間滿時就留著，帳號專屬的清掉後被遷移、送出，XP、連續天數、護盾回到舊的（XP 不會從紀錄重算）。和 main 相同，但能避免：全域快照比選擇大得多，移除它就有空間。
+    - 空間滿、新的快照存不下、上傳也失敗時，全域的（舊的值）不由這次修正移除，之後和 main 相同：下一次拉取遷移並送出它；但若在那之前有讀取（例如離線時的同步狀態），遷移在空間滿時寫不進帳號專屬的 key，仍會清掉全域的（main 上原本就有，記為 BUG-228）。最新的值在這種情況本來就會遺失。
+  - 測試（新的 `tests/integration/bug219-legacy-snapshots.test.js`，27 個；在 main 上 17 個失敗，PR 第一版 9 個、第二版（9a9d621）6 個、第三版（cc6bfc0）3 個）：
+    - 能量與個人資料存在這裡，上傳成功或失敗：之後兩次拉取都只送新的值；取消的恢復（能量與個人資料）也移除它；舊的個人資料裡的「不上排行榜」選擇保留。
+    - 空間滿、這個帳號的快照存不下：上傳失敗時全域的不先移除；上傳成功時才移除，之後的拉取不再送。
+    - 同時有兩個：之後的拉取只送這個帳號的；同步狀態先讀到時也移除，保留選擇。
+    - 只有選擇的 key 寫不進去時：同步狀態讀到、或存下並上傳成功，全域快照都留著；空間恢復後的讀取存下選擇、移除它。
+    - 空間真的滿了（jsdom 的實際上限）：個人資料存在這裡並上傳成功、或同步狀態讀到兩個時，移除全域的、存下選擇，之後的拉取送出選擇、不送舊的值。移除全域的之後才存得下時，全域的不再放回。
+    - 只有這個帳號的全域快照時：拉取遷移並送出一次（能量；個人資料先由同步狀態讀到）。
+    - 另一個帳號的全域快照，各種情況都留著。
+  - 變異測試：23 種都被抓到：先移除再寫、存下後不移除、上傳成功後不移除、移除時不保留選擇、選擇存不下也移除（再存一次之後，或不再存）、選擇的寫入一律當成存下、沒有要保留的當成失敗、連另一個帳號的也移除、讀取時不移除（或只移除個人資料、只移除能量）、`saveUser()`／`saveUserAndSync()`／`saveEnergy()` 成功時只清自己的、恢復時直接寫入能量或個人資料；選擇存不下時整個留著（第三版）、移除後不再存一次、存下後仍放回、不移除就再存一次、只有全域快照時讀取直接丟掉、遷移後不清掉全域的。
+  - 記下（main 上原本就有，沒有改）：BUG-227、BUG-228。
+  - 一起處理 #361 的獨立 review 留下的 P3（BUG-221 的後續）：
+    - 空間滿、清單寫不進去時，拉取期間完成的紀錄：拉取的 `backfilled` 只等待同步清單裡新增的上傳（`changed.addedPending`，#339 的規則），不等只在快取標記的；同步狀態從 v1.42.50 起算它，`_reportSyncResult`、開機的 `_reportBootLoadLeftovers` 在上傳結束前讀到 1 筆，顯示同步失敗並設 `_needsResync`，上傳稍後成功也不更新。修正：`backfilled` 也等 `changed.added` 裡的上傳（`_sessionInserts`）。測試 2 個（`bug221-cache-marked-summary.test.js`）：上傳成功，拉取等它、結束時不算；上傳失敗，結束時算 1 筆。兩個在 v1.42.50 都失敗。
+    - 測試缺口：已確認（`remoteConfirmedAt`）、還沒清掉的取消紀錄，它的紀錄仍在快取標記或待同步清單時，同步狀態不算它（拉取也不送，`filterDeletedSessions` 排除所有取消紀錄）。補 2 個測試（也確認拉取不送出）；「只排除還沒確認的」變異現在被抓到。
+
 - [x] **BUG-162＋TEST-047** 用鍵盤在確認視窗開著時再按一次「略過」或「結束專注」，會開出第二個同樣的視窗；首頁卡片的內容與任務細節；#358 review 的 P3（2026-12-08）
   - BUG-162（#358 review 的 P3-4；main 上原本就有）：確認視窗沒有限制鍵盤焦點，後面的頁面也不是 inert，用 Tab 可以再按到「略過」或「結束專注」，開出第二個 `#skip-confirm`／`#early-end-confirm`。倒數結束時只關掉第一個，第二個留在結果選擇上面（BUG-160 讓回答它不會再記錄，只是關不掉以外沒有作用）。
     - 修正（`focusTimer.js`）：同一種確認視窗已經開著時，「略過」與還沒到最低時長的「結束專注」不再開一個（也不再震動）。兩種各一個（略過＋提早結束）仍然可以，由 BUG-160 只記錄一次。
@@ -342,6 +377,7 @@
   - 記下，沒有改：
     - 卡片與任務細節的性質，不認得時直接放進 HTML（`NATURE_LABEL[...] || task.taskNature`，沒有跳脫）。資料庫的 `task_nature` 有 CHECK 只允許五種，新的任務表單也只有這五種，只有舊的本機資料可能碰到，而且不屬於任何區塊，首頁不會畫出那張卡片。
     - 任務卡片上，D 級的維持／必要任務顯示「娛樂」（D 在任務表單是「放鬆消遣」），計劃卡片則不顯示。
+
 - [x] **BUG-221** 只在快取標記為等著上傳的紀錄（BUG-212、BUG-215），同步狀態不算它：顯示已同步，但它不在伺服器上（#352 的獨立 review，2026-12-07；main 上原本就有；P3；v1.42.50）
   - 情況：`getPendingSyncSummary()` 只數待同步清單（`sessionSyncPending:<owner>`）。清單寫不進去（空間滿）時，紀錄只在快取裡標記 `_syncPending`，下一次拉取會送出（BUG-212），但同步狀態不算它：
     - `_reportSyncResult` 顯示已同步並清掉 `_needsResync`；離線時的待同步數字也少算。
