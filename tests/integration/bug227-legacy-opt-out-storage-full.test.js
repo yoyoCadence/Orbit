@@ -40,6 +40,7 @@ function makeServer() {
     optOutMode: 'ok',
     optOutsSent: 0,
     heldResponses: [],
+    heldOptOuts: [],
   };
   const table = name => {
     const chain = {
@@ -70,6 +71,10 @@ function makeServer() {
           select: () => {
             if (server.optOutMode === 'fail') return Promise.resolve({ data: null, error: new Error('offline') });
             server.optOutsSent += 1;
+            // 'held': applied on arrival, its answer held until released.
+            if (server.optOutMode === 'held') {
+              return new Promise(resolve => server.heldOptOuts.push(() => resolve({ data: [{ user_id: OWNER }], error: null })));
+            }
             return Promise.resolve({ data: [{ user_id: OWNER }], error: null });
           },
         };
@@ -504,7 +509,9 @@ describe('BUG-236: an opt-out a pull already sent, or a newer snapshot holds', (
     expect(server.optOutsSent).toBe(1);
   });
 
-  it('a save while the pull sends the snapshot, the key unstorable: the newer one holds the opt-out, and only the next pull sends it', async () => {
+  // BUG-239 (#371 review): sent by this pull, not left to the next one (this
+  // one read is_public back meanwhile); the newer snapshot no longer holds it.
+  it('a save while the pull sends the snapshot, the key unstorable: the newer one holds the opt-out; this pull sends it, once', async () => {
     lsSet(PROFILE_OWN, holdingOptOut(100));
     server.upsertMode = 'held';
     await storageFull([OPT_OUT], async () => {
@@ -516,7 +523,9 @@ describe('BUG-236: an opt-out a pull already sent, or a newer snapshot holds', (
       expect(lsGet(PROFILE_OWN)).toMatchObject({ legacyOptOut: true, value: { totalXP: 200 } });
       server.heldResponses.splice(0).forEach(release => release());
       await pulling;
-      expect(server.optOutsSent).toBe(0);
+      expect(server.optOutsSent).toBe(1);
+      expect(lsGet(PROFILE_OWN)).toMatchObject({ value: { totalXP: 200 } });
+      expect(lsGet(PROFILE_OWN)).not.toHaveProperty('legacyOptOut');
       await pull();
     });
     expect(server.optOutsSent).toBe(1);
@@ -659,5 +668,95 @@ describe('BUG-236: a choice made in settings, its record unstorable (storage ful
     expect(server.optOutsSent).toBe(0);
     expect(server.profileUpserts).toEqual([100]);
     expect(lsGet(PROFILE_OWN)).toBeNull();
+  });
+});
+
+// BUG-239 (#371 independent review): the pull reads the opt-out from the
+// snapshot stored when its upload ends, not the one it sent; once sent, no
+// snapshot of the owner holds it any more.
+describe('BUG-239: the pull and the snapshot stored when its upload ends', () => {
+  const S1 = { ownerId: OWNER, value: user(200), fields: 'pro014e2' };
+
+  it('one that holds an opt-out only since (a v1.21 global one migrated here): sent, once, not cleared unsent', async () => {
+    lsSet(PROFILE_OWN, S1);
+    lsSet('profileSyncPending', holdingOptOut(100));
+    server.upsertMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      const pulling = pull();
+      await vi.waitFor(() => expect(server.heldResponses.length).toBe(1));
+      storage.saveUser(user(200));
+      await flush();
+      server.heldResponses[1]();
+      await flush();
+      expect(lsGet(PROFILE_OWN)).toBeNull();
+      getPendingSyncSummary(OWNER);
+      expect(lsGet(PROFILE_OWN)).toEqual(holdingOptOut(100));
+      storage.saveUser(user(200));
+      await flush();
+      expect(lsGet(PROFILE_OWN)).toEqual({ ...S1, legacyOptOut: true });
+      server.heldResponses[0]();
+      await pulling;
+      expect(server.optOutsSent).toBe(1);
+      server.heldResponses[2]();
+      await flush();
+    });
+    server.upsertMode = 'ok';
+    await pull();
+    await pull();
+    expect(server.optOutsSent).toBe(1);
+  });
+
+  it('one an older version\'s tab wrote holding an opt-out over the one sent: sent, once', async () => {
+    const noIsPublic = { id: OWNER, name: 'Alice', totalXP: 100 };
+    lsSet(PROFILE_OWN, { ownerId: OWNER, value: noIsPublic });
+    server.upsertMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      const pulling = pull();
+      await vi.waitFor(() => expect(server.heldResponses.length).toBe(1));
+      lsSet(PROFILE_OWN, { ownerId: OWNER, value: { ...noIsPublic, isPublic: false } });
+      server.heldResponses[0]();
+      await pulling;
+    });
+    expect(server.optOutsSent).toBe(1);
+    server.upsertMode = 'ok';
+    await pull();
+    expect(server.optOutsSent).toBe(1);
+  });
+
+  it('a save while the opt-out is being sent: it no longer holds it once sent; sent once', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    server.optOutMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      const pulling = pull();
+      await vi.waitFor(() => expect(server.heldOptOuts.length).toBe(1));
+      storage.saveUser(user(200));
+      await flush();
+      expect(lsGet(PROFILE_OWN)).toMatchObject({ legacyOptOut: true });
+      server.optOutMode = 'ok';
+      server.heldOptOuts.splice(0).forEach(release => release());
+      await pulling;
+      expect(lsGet(PROFILE_OWN)).not.toHaveProperty('legacyOptOut');
+      await pull();
+    });
+    expect(server.optOutsSent).toBe(1);
+    expect(server.profileUpserts).toEqual([100, 200, 200]);
+  });
+
+  it('gone, sent by another tab\'s pull meanwhile: this pull does not send it again', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    vi.resetModules();
+    const other = await import('../../pwa/js/storage.js');
+    server.upsertMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      const pulling = pull();
+      await vi.waitFor(() => expect(server.heldResponses.length).toBe(1));
+      server.upsertMode = 'ok';
+      await (await other.db.loadFromRemote(OWNER)).backfilled;
+      expect(server.optOutsSent).toBe(1);
+      expect(lsGet(PROFILE_OWN)).toBeNull();
+      server.heldResponses.splice(0).forEach(release => release());
+      await pulling;
+    });
+    expect(server.optOutsSent).toBe(1);
   });
 });
