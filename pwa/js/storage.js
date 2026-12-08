@@ -658,8 +658,8 @@ function mergeSessionsIntoCache(list, seen, cached) {
  * What the page last saved already holds them, so the next save's diff would
  * not see them again; they are kept here, in this page's memory, and sent with every save
  * and before every pull until the server confirms them, or a snapshot that
- * holds them is stored (#335 review). Lost with the page, as the change would
- * have been before the snapshot existed.
+ * holds them is stored (#335 review) with the cache (#363 review). Lost with
+ * the page, as the change would have been before the snapshot existed.
  */
 const _unstoredTaskChanges = new Map();
 /** Per owner, `_pageTaskReads` when the save that recorded them above ran. */
@@ -1282,6 +1282,8 @@ export const db = {
         if (!upserted) throw new Error('No authenticated task sync session');
         const deleted = await this.deleteTasks(pendingTasks.deletedIds ?? [], userId);
         if (!deleted) throw new Error('No authenticated task sync session');
+        // This page's unstored changes it held, in that version (#363 review).
+        forgetConfirmedTaskChanges(userId, pendingTasks.value ?? []);
         forgetConfirmedTaskDeletes(userId, pendingTasks.deletedIds ?? []);
         clearPendingSnapshot(pendingTasksKey, pendingTasks);
       } catch (err) {
@@ -1894,7 +1896,8 @@ export const storage = {
     const merged = mergeTasksIntoCache(list, view, cached).filter(task => !unstoredRemovedIds.includes(task?.id));
     // Not stored (storage full): what this page changed is not in the cache,
     // so the next save must still see it as changed here.
-    if (set('tasks', merged)) rememberPageTasks(ownerId, list);
+    const cacheStored = set('tasks', merged);
+    if (cacheStored) rememberPageTasks(ownerId, list);
     if (!ownerId) return true;
     // Treat the list as unsynced until Supabase confirms it. loadFromRemote
     // overwrites the local task cache wholesale, so without this sidecar any
@@ -1926,10 +1929,15 @@ export const storage = {
     // The device's list now: what waits is sent in its latest version, and a
     // task deleted elsewhere since is not a live one.
     const pendingSnapshot = saveOwnerPendingTasks(ownerId, merged, changed, removedIds);
-    // The stored snapshot now holds every unstored change; otherwise this
-    // page keeps them, deletes included (BUG-217), until the server confirms
-    // them.
-    if (pendingSnapshot || (!changed.length && !removedIds.length)) _unstoredTaskChanges.delete(ownerId);
+    // The stored snapshot and cache now hold every unstored change; otherwise
+    // this page keeps them, deletes included (BUG-217), until the server
+    // confirms them. The cache too (#363 review): what this page compares
+    // with is written only with it, so a task added here and in the snapshot
+    // only, then deleted here, was not seen as deleted (nor sent), confirmed
+    // or not.
+    if ((pendingSnapshot && cacheStored) || (!changed.length && !removedIds.length)) {
+      _unstoredTaskChanges.delete(ownerId);
+    }
     else {
       _unstoredTaskReads.set(ownerId, _pageTaskReads);
       _unstoredTaskChanges.set(ownerId, new Map([
@@ -1946,7 +1954,8 @@ export const storage = {
       db.deleteTasks(deletedIds, ownerId),
     ])
       .then(([upserted, deleted]) => {
-        if (upserted && !pendingSnapshot) forgetConfirmedTaskChanges(ownerId, upserts);
+        // With a snapshot too: the version sent is compared (#363 review).
+        if (upserted) forgetConfirmedTaskChanges(ownerId, upserts);
         // A confirmed delete is confirmed whichever save's it was.
         if (deleted) forgetConfirmedTaskDeletes(ownerId, deletedIds);
         if (upserted && deleted && pendingKey && pendingSnapshot) {

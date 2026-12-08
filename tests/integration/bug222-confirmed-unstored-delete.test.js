@@ -401,3 +401,144 @@ describe('BUG-222: the page reads its task list again before', () => {
     expect(serverNames()).toEqual(['t1b', 't2']);
   });
 });
+
+// #363 review: the snapshot (much smaller than the cache: no icon images)
+// stored, the cache not. The page kept nothing of the change, the snapshot
+// held it; what the page compares with never had it.
+describe('BUG-222: only the cache full (the snapshot stored), a task added here', () => {
+  async function addedWithCacheFull() {
+    const page = both(task(1));
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks']);
+    expect(serverNames()).toEqual(['t1', 't2']);
+    expect(lsGet(PENDING)).toBeNull();
+    return [...page, task(2)];
+  }
+
+  it('its upload confirmed, deleted here with storage working: the delete is sent', async () => {
+    const page = await addedWithCacheFull();
+    storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+    await flush();
+
+    expect(server.deleted).toEqual([ID(2)]);
+    expect(serverNames()).toEqual(['t1']);
+    expect(getPendingSyncSummary(OWNER).tasks).toBe(false);
+    await db.loadFromRemote(OWNER);
+    expect(cachedNames()).toEqual(['t1']);
+  });
+
+  it('its upload confirmed, deleted here with the cache still full: the delete is sent', async () => {
+    const page = await addedWithCacheFull();
+    await storageFull(async () => {
+      storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+      await flush();
+    }, ['tasks']);
+
+    expect(server.deleted).toEqual([ID(2)]);
+    expect(serverNames()).toEqual(['t1']);
+  });
+
+  it('deleted here while its upload runs: the delete is sent after it', async () => {
+    const page = both(task(1));
+    server.writeMode = 'hold';
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+      storage.saveTasks(page, OWNER);
+      await flush();
+    }, ['tasks']);
+    expect(lsGet(PENDING).deletedIds).toEqual([ID(2)]);
+    server.writeMode = 'ok';
+    server.heldWrites.splice(0).forEach(release => release());
+    await flush();
+
+    expect(serverNames()).toEqual(['t1']);
+    expect(getPendingSyncSummary(OWNER).tasks).toBe(false);
+    await db.loadFromRemote(OWNER);
+    expect(cachedNames()).toEqual(['t1']);
+  });
+
+  it('its upload failing, a pull sends the snapshot, then deleted here: the delete is sent', async () => {
+    const page = both(task(1));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks']);
+    server.writeMode = 'ok';
+    await storageFull(() => db.loadFromRemote(OWNER), ['tasks']);
+    expect(serverNames()).toEqual(['t1', 't2']);
+    // Sent once by the pull: this page's copy is not sent again after it.
+    expect(server.upserted).toEqual([ID(2), ID(2)]);
+
+    storage.saveTasks(page, OWNER);
+    await flush();
+    expect(server.deleted).toEqual([ID(2)]);
+    expect(serverNames()).toEqual(['t1']);
+  });
+
+  // Recorded with storage full (neither stored); a second save, the snapshot
+  // stored this time, before the first upload is confirmed.
+  it('saved again with the snapshot stored before its first upload is confirmed, then deleted: the delete is sent', async () => {
+    const page = both(task(1));
+    server.writeMode = 'hold';
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    await storageFull(async () => {
+      storage.saveTasks([{ ...page[0], name: 't1b' }, task(2)], OWNER);
+      await flush();
+    }, ['tasks']);
+    expect(lsGet(PENDING)).not.toBeNull();
+    server.writeMode = 'ok';
+    server.heldWrites.splice(0).forEach(release => release());
+    await flush();
+    expect(serverNames()).toEqual(['t1b', 't2']);
+
+    storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+    await flush();
+    expect(server.deleted).toEqual([ID(2)]);
+    expect(serverNames()).toEqual(['t1b']);
+  });
+
+  it('the page reads the list again before its upload is confirmed: the next save does not delete it', async () => {
+    const memory = both(task(1));
+    server.writeMode = 'hold';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], task(2)], OWNER);
+      await flush();
+    }, ['tasks']);
+    const page = storage.getTasks();
+    expect(page.map(t => t.name)).toEqual(['t1']);
+    server.writeMode = 'ok';
+    server.heldWrites.splice(0).forEach(release => release());
+    await flush();
+    expect(serverNames()).toEqual(['t1', 't2']);
+
+    storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+    await flush();
+    expect(server.deleted).toEqual([]);
+    expect(serverNames()).toEqual(['t1b', 't2']);
+  });
+
+  // The snapshot is the device's: another tab's task waiting in it is sent
+  // and confirmed with this page's change, and this page never had it.
+  it('another tab\'s task waiting in the snapshot, confirmed with it: this page\'s next save does not delete it', async () => {
+    const page = both(task(1));
+    lsSet('tasks', [task(1), task(3)]);
+    lsSet(PENDING, { ownerId: OWNER, value: [task(3)], deletedIds: [] });
+    await storageFull(async () => {
+      storage.saveTasks([{ ...page[0], name: 't1b' }, task(2)], OWNER);
+      await flush();
+    }, ['tasks']);
+    expect(serverNames()).toEqual(['t1b', 't2', 't3']);
+
+    storage.saveTasks([{ ...page[0], name: 't1c' }, task(2)], OWNER);
+    await flush();
+    expect(server.deleted).toEqual([]);
+    expect(serverNames()).toEqual(['t1c', 't2', 't3']);
+  });
+});
