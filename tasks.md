@@ -341,6 +341,12 @@
 
 ## In Progress
 
+- [ ] **BUG-239** #371 獨立 review 的 P3（2026-12-08；v1.42.61 的後續）
+  - 拉取決定送不送舊選擇時用的是開始時讀到的快照：之後才帶上選擇的快照，被當成送出的那一份清掉，選擇遺失（probe R236-A 的兩條路徑）。
+  - 拉取上傳期間有儲存取代了快照：選擇延到下一次拉取，這之間頁面顯示公開（R236-C）。
+  - 拉取等待送出選擇時有儲存：選擇送兩次（R236-D，main 上也是）。
+  - CHANGELOG 1.42.61「另一個分頁」說得太滿：只對同版本的分頁成立（R236-V59、R236-V60）。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
