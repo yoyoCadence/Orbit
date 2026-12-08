@@ -420,3 +420,76 @@ describe('BUG-223: what the write-back takes from what waits', () => {
     expect(cached.iconImg).toBe('data:image/png;base64,AAAA');
   });
 });
+
+describe('BUG-223 (#369 review): a change a stored snapshot held, and another tab', () => {
+  it('renamed here (only the cache full), then deleted in another tab, its delete confirmed: a save after the pull keeps it deleted', async () => {
+    const memory = both(task(1), task(2));
+    const done = await pullAnswerHeld();
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], { ...memory[1], name: 't2b' }], OWNER);
+      await flush();
+    }, ['tasks']);
+    expect(lsGet(PENDING).value.map(t => t.name)).toEqual(['t2b']);
+    // Another tab: its cache and snapshot stored, its delete confirmed.
+    lsSet('tasks', [task(1)]);
+    localStorage.removeItem(`${PREFIX}${PENDING}`);
+    server.rows.delete(ID(2));
+    server.writeMode = 'ok';
+    await done();
+    expect(cachedNames()).toEqual(['t1']);
+    storage.saveTasks(storage.getTasks(), OWNER);
+    await flush();
+    expect(serverNames()).toEqual(['t1']);
+  });
+
+  it('same, the other tab\'s delete still waiting: a save after keeps its tombstone, and the next pull deletes it', async () => {
+    const memory = both(task(1), task(2));
+    const done = await pullAnswerHeld();
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], { ...memory[1], name: 't2b' }], OWNER);
+      await flush();
+    }, ['tasks']);
+    lsSet('tasks', [task(1)]);                                               // another tab
+    lsSet(PENDING, { ownerId: OWNER, value: [], deletedIds: [ID(2)] });
+    server.writeMode = 'ok';
+    await done();
+    expect(cachedNames()).toEqual(['t1']);
+    storage.saveTasks(storage.getTasks(), OWNER);
+    await flush();
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['t1']);
+    expect(cachedNames()).toEqual(['t1']);
+  });
+
+  it('renamed here (only the cache full) while the pull sends a kept change, then renamed again in another tab before the queries: the other tab\'s name', async () => {
+    const memory = both(task(1), task(2));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([{ ...memory[0], name: 't1b' }, memory[1]], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    server.writeMode = 'hold';
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.heldWrites.length).toBeGreaterThan(0));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([{ ...memory[0], name: 't1b' }, { ...memory[1], name: 't2b' }], OWNER);
+      await flush();
+    }, ['tasks']);
+    // Another tab: its cache and snapshot stored.
+    lsSet('tasks', [task(1), { ...task(2), name: 't2c' }]);
+    lsSet(PENDING, { ownerId: OWNER, value: [task(1), { ...task(2), name: 't2c' }], deletedIds: [] });
+    server.writeMode = 'ok';
+    while (server.heldWrites.length) {
+      server.heldWrites.splice(0).forEach(release => release());
+      await flush();
+    }
+    await pull;
+    expect(lsGet('tasks').find(t => t.id === ID(2)).name).toBe('t2c');
+    storage.saveTasks(storage.getTasks(), OWNER);
+    await flush();
+    expect(server.rows.get(ID(2)).name).toBe('t2c');
+  });
+});
