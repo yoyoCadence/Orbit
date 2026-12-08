@@ -105,18 +105,56 @@ function createProfileSnapshot(ownerId, user) {
 // whole user, so isPublic true proves nothing was asked.
 const LEADERBOARD_OPT_OUT_PENDING_KEY = 'leaderboardOptOutPending';
 
+/**
+ * BUG-227: a snapshot written since that holds such an opt-out, because the
+ * key could not be stored when it replaced the one that held it (storage
+ * full). Without it, the opt-out was lost with the older snapshot.
+ */
+const LEGACY_OPT_OUT_FIELD = 'legacyOptOut';
+
+/**
+ * BUG-227: the owner made a choice in settings (`clearLeaderboardOptOutPending`):
+ * it supersedes every legacy opt-out a snapshot still holds, all made before
+ * it. Recorded beside the snapshots, not written into them (#370 Codex
+ * review): one being sent stays as it was sent, so that it is cleared once
+ * confirmed, and an upload or pull that read it before the choice sees the
+ * choice when it ends. In memory when the key cannot be stored.
+ */
+const LEADERBOARD_CHOICE_KEY = 'leaderboardChoiceMade';
+const _leaderboardChoicesInMemory = new Set();
+
+const madeLeaderboardChoice = ownerId => _leaderboardChoicesInMemory.has(ownerId)
+  || get(ownerSyncPendingKey(LEADERBOARD_CHOICE_KEY, ownerId))?.ownerId === ownerId;
+
+/** Whether the owner's snapshot holds a legacy opt-out (see above) that no choice superseded. */
+function holdsLegacyOptOut(ownerId, snapshot) {
+  if (!ownerId || snapshot?.ownerId !== ownerId) return false;
+  if (madeLeaderboardChoice(ownerId)) return false;
+  if (snapshot[LEGACY_OPT_OUT_FIELD] === true) return true;
+  return snapshot.fields !== PROFILE_SNAPSHOT_FIELDS && snapshot.value?.isPublic === false;
+}
+
+/**
+ * BUG-227: owners whose legacy opt-out nothing stored holds any more (a write
+ * error, not storage full: see dropOwnersLegacySnapshot). This run's next
+ * pull sends it.
+ */
+const _legacyOptOutsInMemory = new Set();
+
 /** False only when the snapshot holds an opt-out that could not be stored (storage full). */
 function keepLegacyLeaderboardOptOut(ownerId, snapshot) {
-  if (!ownerId || snapshot?.ownerId !== ownerId) return true;
-  if (snapshot.fields === PROFILE_SNAPSHOT_FIELDS || snapshot.value?.isPublic !== false) return true;
+  if (!holdsLegacyOptOut(ownerId, snapshot)) return true;
   return set(ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, ownerId), { ownerId });
 }
 
 /** Replace the owner's pending profile snapshot, keeping a legacy opt-out it held. */
 function writeProfileSnapshot(ownerId, user) {
-  const pending = createProfileSnapshot(ownerId, user);
   const scopedKey = ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, ownerId);
-  if (scopedKey) keepLegacyLeaderboardOptOut(ownerId, get(scopedKey));
+  // BUG-227: one that could not be stored goes on in the new snapshot.
+  const optOutKept = !scopedKey || keepLegacyLeaderboardOptOut(ownerId, get(scopedKey));
+  const pending = optOutKept
+    ? createProfileSnapshot(ownerId, user)
+    : { ...createProfileSnapshot(ownerId, user), [LEGACY_OPT_OUT_FIELD]: true };
   return { key: writeOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, ownerId, pending), pending };
 }
 
@@ -146,7 +184,24 @@ function dropOwnersLegacySnapshot(baseKey, ownerId) {
     return;
   }
   remove(baseKey);
-  if (!keepLegacyLeaderboardOptOut(ownerId, legacy)) set(baseKey, legacy);
+  if (keepLegacyLeaderboardOptOut(ownerId, legacy)) return;
+  // BUG-227: put back as the only holder; if even that fails (a write error,
+  // not storage full: the space it had is free), this run still sends it.
+  if (!set(baseKey, legacy)) _legacyOptOutsInMemory.add(ownerId);
+}
+
+/**
+ * BUG-228: the owner's newer snapshot could not be stored (storage full). An
+ * older global one of theirs, migrated and sent by a later pull, would undo it
+ * on the server (after it, if its upload was still on its way; instead of it,
+ * if that failed): the newer one takes its place, about its size, keeping an
+ * opt-out the older one held.
+ */
+function replaceOwnersLegacySnapshot(baseKey, ownerId, pending) {
+  const legacy = get(baseKey);
+  if (!ownerId || legacy?.ownerId !== ownerId) return;
+  const optOutKept = keepLegacyLeaderboardOptOut(ownerId, legacy);
+  set(baseKey, optOutKept ? pending : { ...pending, [LEGACY_OPT_OUT_FIELD]: true });
 }
 
 /** Stores the owner's pending snapshot; returns its key. */
@@ -154,12 +209,17 @@ function writeOwnerPendingSnapshot(baseKey, ownerId, pending) {
   const key = ownerSyncPendingKey(baseKey, ownerId);
   if (!key) return null;
   if (set(key, pending)) dropOwnersLegacySnapshot(baseKey, ownerId);
+  else replaceOwnersLegacySnapshot(baseKey, ownerId, pending);
   return key;
 }
 
-/** The server confirmed this snapshot's value: it, and any older global one, go. */
+/**
+ * The server confirmed this snapshot's value: it, and any older global one,
+ * go. BUG-227: unless it holds an opt-out that still cannot be stored, the
+ * only thing holding it (the next pull sends it).
+ */
 function settleOwnerPendingSnapshot(baseKey, ownerId, key, pending) {
-  clearPendingSnapshot(key, pending);
+  if (keepLegacyLeaderboardOptOut(ownerId, pending)) clearPendingSnapshot(key, pending);
   dropOwnersLegacySnapshot(baseKey, ownerId);
 }
 
@@ -701,6 +761,25 @@ function forgetUnstoredTaskChange(ownerId, id) {
   if (unstored && !unstored.size) keepUnstoredTaskChanges(ownerId, []);
 }
 
+/**
+ * #369 second review: forgets what this page kept that a stored snapshot held
+ * (only the cache full), once the snapshot no longer holds it: another tab
+ * sent it, or deleted the task. It is not this page's to send (the next pull
+ * forgets it anyway); kept, the next save would send it in the cache's
+ * version: a rename another tab sent was undone. A delete kept here stays: it
+ * keeps the task out of what a pull writes back.
+ */
+function forgetTaskChangesGoneFromSnapshot(ownerId) {
+  const held = _unstoredTasksInSnapshot.get(ownerId);
+  if (!held?.size) return;
+  const { snapshot } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
+  const value = snapshot?.ownerId === ownerId && Array.isArray(snapshot.value) ? snapshot.value : [];
+  const inSnapshot = new Set(value.map(task => task?.id));
+  for (const id of [...held]) {
+    if (_unstoredTaskChanges.get(ownerId)?.get(id) !== null && !inSnapshot.has(id)) forgetUnstoredTaskChange(ownerId, id);
+  }
+}
+
 /** Whether this page keeps a change of the owner's that no stored snapshot holds. */
 function keepsUnsnapshottedTaskChange(ownerId) {
   const held = _unstoredTasksInSnapshot.get(ownerId);
@@ -799,6 +878,10 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = []) {
     deletedIds,
   };
   if (!set(key, snapshot)) return null;
+  // BUG-228: an older global one of theirs, whose tasks and tombstones this
+  // one carries (`previous`), goes: kept, a pull after this one is sent would
+  // migrate it and send it again.
+  dropOwnersLegacySnapshot(TASK_SYNC_PENDING_KEY, ownerId);
   return get(key);
 }
 
@@ -821,7 +904,10 @@ function loadOwnerPendingSnapshot(baseKey, ownerId) {
   // only for its recorded owner so another account can never claim it.
   const legacy = get(baseKey);
   if (legacy?.ownerId === ownerId) {
-    set(key, legacy);
+    // BUG-228: moved only once stored there. With storage full it stays where
+    // it is and is sent from there (the pull clears the key it returns);
+    // cleared, it was lost, with a leaderboard opt-out it held.
+    if (!set(key, legacy)) return { key: baseKey, snapshot: legacy };
     clearPendingSnapshot(baseKey, legacy);
     return { key, snapshot: legacy };
   }
@@ -1184,6 +1270,16 @@ function _extendsLegacyPro(user, expiresAt) {
   return true;
 }
 
+/** PRO-014E2: sends a legacy leaderboard opt-out; throws unless a row is confirmed updated. */
+async function sendLeaderboardOptOut(userId) {
+  const { data, error } = await supabase.from('profiles')
+    .update({ is_public: false })
+    .eq('user_id', userId)
+    .select('user_id');
+  if (error) throw error;
+  if (!data?.length) throw new Error('Leaderboard opt-out updated no profile row');
+}
+
 export const db = {
 
   async _session() {
@@ -1270,9 +1366,13 @@ export const db = {
       try {
         // PRO-014E2: keep a legacy opt-out this snapshot may hold before the
         // push below clears it (sent after this block).
-        keepLegacyLeaderboardOptOut(userId, pendingProfile);
+        const optOutKept = keepLegacyLeaderboardOptOut(userId, pendingProfile);
         const synced = await this.upsertProfile(pendingProfileValue, userId);
         if (!synced) throw new Error('No authenticated profile sync session');
+        // BUG-227: one that cannot be stored (storage full) is sent now,
+        // before the snapshot, its only holder, goes; unless a choice made in
+        // settings while the upload ran superseded it (#370 Codex review).
+        if (!optOutKept && holdsLegacyOptOut(userId, pendingProfile)) await sendLeaderboardOptOut(userId);
         if (pendingProfile?.ownerId === userId) {
           clearPendingSnapshot(pendingProfileKey, pendingProfile);
         }
@@ -1284,15 +1384,17 @@ export const db = {
     // PRO-014E2: an offline opt-out of v1.41.17 or earlier (see
     // keepLegacyLeaderboardOptOut), sent before the pull below reads is_public
     // back. Kept until a row is confirmed updated, so a failure retries.
+    // BUG-227 (#370 Codex review): not once a choice made in settings
+    // superseded it, there or in another tab, which cannot clear what this
+    // page keeps in memory.
     const optOutKey = ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, userId);
-    if (get(optOutKey)?.ownerId === userId) {
-      const { data, error } = await supabase.from('profiles')
-        .update({ is_public: false })
-        .eq('user_id', userId)
-        .select('user_id');
-      if (error) throw error;
-      if (!data?.length) throw new Error('Leaderboard opt-out updated no profile row');
+    if (madeLeaderboardChoice(userId)) {
       remove(optOutKey);
+      _legacyOptOutsInMemory.delete(userId);
+    } else if (get(optOutKey)?.ownerId === userId || _legacyOptOutsInMemory.has(userId)) {
+      await sendLeaderboardOptOut(userId);
+      remove(optOutKey);
+      _legacyOptOutsInMemory.delete(userId);
     }
     // BUG-216: the energy and task snapshots are read as they are sent, not
     // when the pull started: a save made while the pushes before them ran
@@ -1497,6 +1599,10 @@ export const db = {
         .map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id))),
       ...[...cachedTaskById.values()].filter(t => localTaskIds.has(t.id) && keptHere?.get(t.id) !== null),
     ], cachedTasks);
+    // Only now: the server's answer was read when the queries were sent, so
+    // it may still hold a task another tab deleted since; still this
+    // device's above, the task is not written back as the server had it.
+    forgetTaskChangesGoneFromSnapshot(userId);
     // BUG-211: likewise for sessions: one undone while the pull ran is not
     // written back (nor sent, if it was waiting), one added is kept.
     const changed = sessionsChangedDuringPull(userId, { startedWith, queriedWith, queuedIds }, remoteIds);
@@ -1909,6 +2015,11 @@ export const storage = {
   clearLeaderboardOptOutPending: (ownerId) => {
     const key = ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, ownerId);
     if (key) remove(key);
+    _legacyOptOutsInMemory.delete(ownerId);
+    // BUG-227: nor does one a profile snapshot still holds: a later save or
+    // pull moved it back to the key and sent it, undoing this choice.
+    const choiceKey = ownerSyncPendingKey(LEADERBOARD_CHOICE_KEY, ownerId);
+    if (choiceKey && !set(choiceKey, { ownerId })) _leaderboardChoicesInMemory.add(ownerId);
   },
   /** Local-only write — no Supabase sync（profile 樂觀更新）。 */
   saveUserLocal: (u) => {
