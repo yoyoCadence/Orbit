@@ -44,28 +44,9 @@
   - app 沒有任務刪除的復原、沒有匯入，id 都是 `uid()`：只有另一個分頁或裝置編輯這裡已刪除的任務時才可能碰到。不是同一個 id 的一般交錯是安全的（probe P-REORDER-NOREADD）。
   - 方向：記住的刪除帶著記下時的序號，確認只拿掉序號不晚於送出那次的。
 
-- [ ] **BUG-228** v1.21 全域待同步快照的遷移：空間滿時寫不進帳號專屬的 key，仍清掉全域的；以及帳號專屬的快照存不下、上傳還在進行時開始的拉取，送出舊的值（#362 的第二次獨立 review，2026-12-08；main 上原本就有；只影響執行過 v1.21 預覽版的裝置；P3）
-  - 遷移：`loadOwnerPendingSnapshot()` 不看 `set(key, legacy)` 是否成功，照樣 `clearPendingSnapshot(baseKey, legacy)`。空間滿時（例如離線時同步狀態 `getPendingSyncSummary()`、`energyWaiting()` 讀到），全域快照與裡面「不上排行榜」的選擇都沒了；這次讀取回報有等著的，之後的拉取什麼都不送，以伺服器的值寫回這裡（probe P-OFFLINE-READ）。
-  - 順序：這個帳號的快照存不下（空間滿）、它的上傳還在進行時開始拉取，拉取遷移並送出全域的舊值，在新的之後到達，伺服器回到舊的值（probe P-CONCURRENT-PULL；#362 第一版因為先移除全域的，這個順序反而對，但一般的順序兩個值都遺失）。
-  - 方向：遷移只在 `set` 成功時清掉全域的，並像 `dropOwnersLegacySnapshot()` 一樣保留選擇（存不下時先移除全域的騰出空間）；寫不進去時直接回傳全域的、讓拉取送出它，拉取送出後也清掉全域的 key（拉取只清帳號專屬的 key，留著的話每次拉取都再送一次舊的值，#362 的第四次獨立 review）；這個帳號的快照存不下、又沒有帳號專屬的快照時，以新的值覆寫全域的值（同一個 owner）。
-
-- [ ] **BUG-227** 「不上排行榜」的選擇（v1.41.17 以前離線時做的，存在個人資料的待同步快照裡）存不下時（空間滿），仍然覆寫或清掉唯一記著它的快照，選擇遺失（#362 的 Codex review 時從程式碼看到，2026-12-08；main 上原本就有；P3）
-  - `keepLegacyLeaderboardOptOut()` 寫入 `leaderboardOptOutPending:<owner>` 失敗時，呼叫的地方照樣繼續：
-    - `writeProfileSnapshot()` 以新的快照覆寫帳號專屬的舊快照（`isPublic: false`、沒有 `fields`）；
-    - 拉取（`loadFromRemote()`）送出待同步的個人資料後清掉快照。
-  - 之後的個人資料上傳不送 `is_public`，拉取只在有那個 key 時送出選擇：選擇遺失，排行榜照舊公開。
-  - 上面兩條只有在那個很小的 key 寫不進去、但快照寫得進去（或上傳成功）時才會碰到，而且只限 v1.41.17 以前離線時做的選擇。
-  - 第三條（#362 的第二次獨立 review，probe R4）：v1.21 全域快照的遷移（`loadOwnerPendingSnapshot()`）寫不進帳號專屬的 key 時仍清掉全域的，也不保留選擇；不需要上面的條件，見 BUG-228。
-  - 第四條（v1.42.52 的 `dropOwnersLegacySnapshot()` 產生的，#362 的第四次獨立 review，probe A1、A2）：選擇存不下時先移除全域快照、再存一次，仍存不下才放回；若放回也失敗，全域快照與選擇一起遺失。只在寫入錯誤（所有 `setItem` 都失敗、`removeItem` 成功，不是空間不足）時發生：空間不足時放回的是剛騰出的同樣大小，一定成功。這時舊的值也不會再被送出（v1.42.51 會送出，XP 回到舊的）。方向：放回失敗時把選擇記在記憶體裡，由這次執行的下一次拉取送出。
-  - 方向：像 BUG-219 的 `dropOwnersLegacySnapshot()`（#362）一樣，看 `keepLegacyLeaderboardOptOut()` 的回傳值：沒存下時，新的快照帶著 `isPublic: false` 的標記，或先不清掉舊的。
-
 - [ ] **BUG-225** `storage.saveUser()`（以及 `saveUserLocal()`、`saveUserAndSync()`）不檢查快取目前是哪個帳號的，就寫入使用者：一個還以為是 A 的舊分頁，可能把 A 的使用者寫在 B（或訪客）的快取上；B 標記為等著上傳的紀錄就在 A 底下，A 的下一次拉取把它們當成 A 的上傳（#355 的獨立 review 以 probe S1 確認儲存層的結果，2026-12-07；main 上原本就有；**實際碰不碰得到未確認**）
   - 跨帳號的資料寫入，所以要先確認。可能碰不到的原因：Supabase 的登入狀態在分頁之間共用；另一個帳號寫入使用者時，舊分頁收到 storage 事件、或回到前景時，會重新載入（HW-112D(b)）。要碰到，舊分頁得在這之前寫入使用者（例如開機時的 `processYesterdayStreak`、XP 的儲存）。
   - 方向：先以兩個分頁的 e2e 或 probe 確認碰得到；碰得到的話，像任務、紀錄、能量的儲存一樣（`refusesStoredOwner()`），快取是別的帳號時不寫，並讓頁面知道。
-
-- [ ] **TEST-204** `sw-precache` e2e 的「on Home the page fetches Pixi only after the Orbit Window runtime starts mounting」：時間斷言量到的是 MutationObserver 的延遲，機器忙時會失敗（#354 的本機 e2e，2026-12-07；只改測試）
-  - 情況：`mount()` 設成 loading 後同步呼叫 `import()`，Pixi 的請求在這時開始；observer 的回呼是 microtask，要等這段同步程式跑完才記下時間。斷言容許 5ms，那次差 11ms（同時在跑整套 vitest）；機器空下來重跑就通過。真正要驗證的「Pixi 在 DOMContentLoaded 之後才抓」不受影響。
-  - 方向：不依 observer 的延遲，例如改為比較請求與 runtime host 出現的先後，或在設成 loading 的同一刻記下時間。
 
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
@@ -345,6 +326,25 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-227** 「不上排行榜」的選擇（v1.41.17 以前離線時做的，存在個人資料的待同步快照裡）存不下時（空間滿），仍然覆寫或清掉唯一記著它的快照，選擇遺失（#362 的 Codex review 時從程式碼看到，2026-12-08；main 上原本就有；P3）
+  - `keepLegacyLeaderboardOptOut()` 寫入 `leaderboardOptOutPending:<owner>` 失敗時，呼叫的地方照樣繼續：
+    - `writeProfileSnapshot()` 以新的快照覆寫帳號專屬的舊快照（`isPublic: false`、沒有 `fields`）；
+    - 拉取（`loadFromRemote()`）送出待同步的個人資料後清掉快照。
+  - 之後的個人資料上傳不送 `is_public`，拉取只在有那個 key 時送出選擇：選擇遺失，排行榜照舊公開。
+  - 上面兩條只有在那個很小的 key 寫不進去、但快照寫得進去（或上傳成功）時才會碰到，而且只限 v1.41.17 以前離線時做的選擇。
+  - 第三條（#362 的第二次獨立 review，probe R4）：v1.21 全域快照的遷移（`loadOwnerPendingSnapshot()`）寫不進帳號專屬的 key 時仍清掉全域的，也不保留選擇；不需要上面的條件，見 BUG-228。
+  - 第四條（v1.42.52 的 `dropOwnersLegacySnapshot()` 產生的，#362 的第四次獨立 review，probe A1、A2）：選擇存不下時先移除全域快照、再存一次，仍存不下才放回；若放回也失敗，全域快照與選擇一起遺失。只在寫入錯誤（所有 `setItem` 都失敗、`removeItem` 成功，不是空間不足）時發生：空間不足時放回的是剛騰出的同樣大小，一定成功。這時舊的值也不會再被送出（v1.42.51 會送出，XP 回到舊的）。方向：放回失敗時把選擇記在記憶體裡，由這次執行的下一次拉取送出。
+  - 方向：像 BUG-219 的 `dropOwnersLegacySnapshot()`（#362）一樣，看 `keepLegacyLeaderboardOptOut()` 的回傳值：沒存下時，新的快照帶著 `isPublic: false` 的標記，或先不清掉舊的。
+
+- [ ] **BUG-228** v1.21 全域待同步快照的遷移：空間滿時寫不進帳號專屬的 key，仍清掉全域的；以及帳號專屬的快照存不下、上傳還在進行時開始的拉取，送出舊的值（#362 的第二次獨立 review，2026-12-08；main 上原本就有；只影響執行過 v1.21 預覽版的裝置；P3）
+  - 遷移：`loadOwnerPendingSnapshot()` 不看 `set(key, legacy)` 是否成功，照樣 `clearPendingSnapshot(baseKey, legacy)`。空間滿時（例如離線時同步狀態 `getPendingSyncSummary()`、`energyWaiting()` 讀到），全域快照與裡面「不上排行榜」的選擇都沒了；這次讀取回報有等著的，之後的拉取什麼都不送，以伺服器的值寫回這裡（probe P-OFFLINE-READ）。
+  - 順序：這個帳號的快照存不下（空間滿）、它的上傳還在進行時開始拉取，拉取遷移並送出全域的舊值，在新的之後到達，伺服器回到舊的值（probe P-CONCURRENT-PULL；#362 第一版因為先移除全域的，這個順序反而對，但一般的順序兩個值都遺失）。
+  - 方向：遷移只在 `set` 成功時清掉全域的，並像 `dropOwnersLegacySnapshot()` 一樣保留選擇（存不下時先移除全域的騰出空間）；寫不進去時直接回傳全域的、讓拉取送出它，拉取送出後也清掉全域的 key（拉取只清帳號專屬的 key，留著的話每次拉取都再送一次舊的值，#362 的第四次獨立 review）；這個帳號的快照存不下、又沒有帳號專屬的快照時，以新的值覆寫全域的值（同一個 owner）。
+
+- [ ] **TEST-204** `sw-precache` e2e 的「on Home the page fetches Pixi only after the Orbit Window runtime starts mounting」：時間斷言量到的是 MutationObserver 的延遲，機器忙時會失敗（#354 的本機 e2e，2026-12-07；只改測試）
+  - 情況：`mount()` 設成 loading 後同步呼叫 `import()`，Pixi 的請求在這時開始；observer 的回呼是 microtask，要等這段同步程式跑完才記下時間。斷言容許 5ms，那次差 11ms（同時在跑整套 vitest）；機器空下來重跑就通過。真正要驗證的「Pixi 在 DOMContentLoaded 之後才抓」不受影響。
+  - 方向：不依 observer 的延遲，例如改為比較請求與 runtime host 出現的先後，或在設成 loading 的同一刻記下時間。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
