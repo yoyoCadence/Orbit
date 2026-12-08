@@ -897,6 +897,104 @@ describe('Pixi scene runtime edges', () => {
       expect(app.ticker.started).toBe(false);
       expect(app.start).toHaveBeenCalledTimes(1);
     });
+
+    // BUG-161 (#357 review): a mount that failed while a restore redrew used to
+    // leave a still stage over the poster and its note, or a running one
+    // behind them.
+    it('leaves the stage to the restore when the mount fails while it reloads', async () => {
+      const { app, root, host, runtime, mounting, mountTextures, restoreTextures } = await mountWithRestore();
+      mountTextures.reject(new Error('offline'));
+      await expect(mounting).resolves.toBe(runtime);
+      expect(root.classList.contains('is-runtime-ready')).toBe(false);
+
+      restoreTextures.resolve();
+      await settle();
+      expect(runtime.getStatus()).toBe('ready');
+      expect(host.dataset.runtimeStatus).toBe('ready');
+      expect(root.classList.contains('is-runtime-ready')).toBe(true);
+      expect(root.classList.contains('is-runtime-fallback')).toBe(false);
+      expect(app.ticker.started).toBe(true);
+    });
+
+    it('keeps the stage the restore started when the mount fails after it', async () => {
+      const { app, root, runtime, mounting, mountTextures, restoreTextures } = await mountWithRestore();
+      restoreTextures.resolve();
+      await settle();
+      expect(runtime.getStatus()).toBe('ready');
+
+      mountTextures.reject(new Error('offline'));
+      await expect(mounting).resolves.toBe(runtime);
+      expect(runtime.getStatus()).toBe('ready');
+      expect(root.classList.contains('is-runtime-ready')).toBe(true);
+      expect(root.classList.contains('is-runtime-fallback')).toBe(false);
+      expect(app.ticker.started).toBe(true);
+    });
+
+    it('does not count the failure of a mount the page already left', async () => {
+      const homeTextures = deferred();
+      const control = { load: () => homeTextures.promise };
+      const { fake, runtime } = setup(control);
+      const home = createRuntimeHost();
+      const world = createRuntimeHost();
+      const homeMount = runtime.mount(home.host, MODEL);
+      await settle();
+      const [app] = fake.applications;
+      runtime.release(home.host);
+      control.load = null;
+      await runtime.mount(world.host, MODEL);
+      expect(runtime.getStatus()).toBe('ready');
+
+      // The left page's images fail only now, offline.
+      control.load = () => Promise.reject(new Error('offline'));
+      homeTextures.reject(new Error('offline'));
+      await expect(homeMount).resolves.toBe(runtime);
+
+      control.load = null;
+      lose(app);
+      restore(app);
+      await settle();
+      expect(runtime.getStatus()).toBe('ready');
+      expect(world.root.classList.contains('is-runtime-ready')).toBe(true);
+      expect(app.render).toHaveBeenCalledTimes(2);
+    });
+
+    // #357 review: the latest suspend() wins, whether the restore comes during
+    // the mount or after it.
+    it.each([
+      ['during the mount', async ({ app, mounting, mountTextures, restoreTextures }) => {
+        restore(app);
+        restoreTextures.resolve();
+        await settle();
+        mountTextures.resolve();
+        await mounting;
+      }],
+      ['after the mount', async ({ app, mounting, mountTextures, restoreTextures }) => {
+        mountTextures.resolve();
+        await mounting;
+        restore(app);
+        restoreTextures.resolve();
+        await settle();
+      }],
+    ])('stays suspended when suspended after a loss while it mounted, with the restore %s', async (_label, finish) => {
+      const mountTextures = deferred();
+      const restoreTextures = deferred();
+      const control = { load: () => mountTextures.promise };
+      const { fake, runtime } = setup(control);
+      const { root, host } = createRuntimeHost();
+      const mounting = runtime.mount(host, MODEL);
+      await settle();
+      const [app] = fake.applications;
+      lose(app);
+      runtime.suspend();
+      control.load = () => restoreTextures.promise;
+
+      await finish({ app, mounting, mountTextures, restoreTextures });
+      expect(runtime.getStatus()).toBe('suspended');
+      expect(host.dataset.runtimeStatus).toBe('suspended');
+      expect(root.classList.contains('is-runtime-ready')).toBe(true);
+      expect(app.ticker.started).toBe(false);
+      expect(app.start).not.toHaveBeenCalled();
+    });
   });
 
   describe('the stage', () => {
