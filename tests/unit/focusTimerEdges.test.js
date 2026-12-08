@@ -30,6 +30,7 @@ vi.mock('../../pwa/js/platform/ambientNoise.js', () => ({
 
 await import('../../pwa/js/focusTimer.js');
 const { haptic } = await import('../../pwa/js/platform/haptics.js');
+const { showToast } = await import('../../pwa/js/ui/feedback.js');
 const warnings = () => vi.mocked(haptic).mock.calls.filter(([kind]) => kind === 'warning').length;
 
 // difficulty 0.4: at least 5 minutes; 0.8: at least 25 (engine.getMinEffectiveMinutes).
@@ -99,6 +100,7 @@ beforeEach(() => {
   mockStorage.isProUser.mockReturnValue(false);
   mockSubmit.mockClear();
   vi.mocked(haptic).mockClear();
+  vi.mocked(showToast).mockClear();
   ambient.stop = vi.fn();
   ambient.start = vi.fn(async () => ({ stop: ambient.stop }));
 });
@@ -333,6 +335,50 @@ describe('a session that ended while paused', () => {
     vi.advanceTimersByTime(5_000);
     expect(count('result-picker')).toBe(0);
     expect(mockSubmit).toHaveBeenCalledTimes(2);
+  });
+});
+
+// BUG-165 (#365 review P3-1): the Pro duration picker's buttons started a
+// session without asking whether one was running. A picker left open when
+// Pro ended (the next start skips it) restarted the running session as its
+// own task: the running one's time was lost and two intervals ran.
+describe('a duration picker left open when another session starts', () => {
+  const picker = () => $('focus-duration-picker');
+
+  it.each([
+    ['開始倒數', 'focus-dur-confirm'],
+    ['自由計時', 'focus-dur-skip'],
+  ])('%s on it does not restart the running session', (_label, buttonId) => {
+    mockState.tasks = [task(), task({ id: 't2', name: '讀書', emoji: '📗' })];
+    mockStorage.isProUser.mockReturnValue(true);
+    window.startFocus('t1');
+    expect(picker().classList.contains('hidden')).toBe(false);
+    picker().querySelector('.focus-dur-btn[data-min="25"]').click();
+
+    // Pro ends while it is open; the next start goes straight to the timer.
+    mockStorage.isProUser.mockReturnValue(false);
+    window.startFocus('t2');
+    expect($('focus-task-name').textContent).toBe('讀書');
+    expect(picker().classList.contains('hidden')).toBe(true);
+
+    vi.advanceTimersByTime(3 * 60_000);
+    $(buttonId).click();
+    expect(showToast).toHaveBeenCalledWith('⚡ 已有任務進行中，請先完成或略過');
+    expect($('focus-task-name').textContent).toBe('讀書');
+    expect(mockState.user.focusDefaultMinutes).toBeNull();
+    vi.advanceTimersByTime(1_000);
+    expect($('focus-timer').textContent).toBe('03:01');
+
+    // One interval: paused, it stays paused.
+    window.togglePauseFocus();
+    vi.advanceTimersByTime(30_000);
+    expect($('focus-timer').textContent).toBe('03:01');
+    window.togglePauseFocus();
+
+    window.endFocus();
+    $('early-end-confirm').querySelector('#early-end-confirm-btn').click();
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).toHaveBeenCalledWith('t2', 181, 'invalid', 3, '');
   });
 });
 

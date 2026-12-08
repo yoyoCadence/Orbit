@@ -42,13 +42,17 @@ const SKIP_MESSAGES = [
   '只有自己知道答案，確定已完成任務？',
 ];
 
+/** True (and says so) while a session is running: none can start. */
+function _focusAlreadyRunning() {
+  if (!focus.active) return false;
+  showToast('⚡ 已有任務進行中，請先完成或略過');
+  return true;
+}
+
 window.startFocus = function (taskId) {
   const task = state.tasks.find(t => t.id === taskId);
   if (!task) return;
-  if (focus.active) {
-    showToast('⚡ 已有任務進行中，請先完成或略過');
-    return;
-  }
+  if (_focusAlreadyRunning()) return;
 
   if (storage.isProUser()) {
     _showDurationPicker(taskId, task);
@@ -123,9 +127,12 @@ function _showDurationPicker(taskId, task) {
 
   updateWarn();
 
+  // BUG-165: a picker left open (Pro ended, so the next start skipped it)
+  // must not restart the session that is running as its own task.
   document.getElementById('focus-dur-confirm').onclick = () => {
     const min = getSelectedMin();
     picker.classList.add('hidden');
+    if (_focusAlreadyRunning()) return;
     if (min) {
       state.user.focusDefaultMinutes = min;
       storage.saveUser(state.user);
@@ -135,6 +142,7 @@ function _showDurationPicker(taskId, task) {
 
   document.getElementById('focus-dur-skip').onclick = () => {
     picker.classList.add('hidden');
+    if (_focusAlreadyRunning()) return;
     _launchFocus(taskId, task, null);
   };
 }
@@ -353,6 +361,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function _launchFocus(taskId, task, targetMin) {
+  // BUG-165: a duration picker still open from an earlier start goes away.
+  document.getElementById('focus-duration-picker')?.classList.add('hidden');
   haptic('focusStart');
   focus.active          = true;
   focus.taskId          = taskId;
