@@ -460,6 +460,18 @@ describe('BUG-222: only the cache full (the snapshot stored), a task added here'
     expect(cachedNames()).toEqual(['t1']);
   });
 
+  it('its upload confirmed, a pull (the page not reading its list), then deleted here: the delete is sent', async () => {
+    const page = await addedWithCacheFull();
+    await db.loadFromRemote(OWNER);
+    expect(cachedNames()).toEqual(['t1', 't2']);
+
+    storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+    await flush();
+    expect(server.deleted).toEqual([ID(2)]);
+    expect(serverNames()).toEqual(['t1']);
+    expect(cachedNames()).toEqual(['t1']);
+  });
+
   it('its upload failing, a pull sends the snapshot, then deleted here: the delete is sent', async () => {
     const page = both(task(1));
     server.writeMode = 'fail';
@@ -659,5 +671,88 @@ describe('BUG-222: a task added here, the page reads its list again and saves be
     expect(serverNames()).toEqual(['t1b']);
     await db.loadFromRemote(OWNER);
     expect(cachedNames()).toEqual(['t1b']);
+  });
+});
+
+// #363 review: with only the cache full, what the page keeps the snapshot
+// holds too. The snapshot is the device's: another tab of this account may
+// send it, or change the task in it, before this page's pull.
+describe('BUG-222: only the cache full, another tab of this account meanwhile', () => {
+  it('changes the task again: this page\'s pull does not send its older version after the snapshot', async () => {
+    const page = both(task(1), task(2));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([page[0], { ...page[1], name: 't2-tab1' }], OWNER);
+      await flush();
+    }, ['tasks']);
+    lsSet(PENDING, { ownerId: OWNER, value: [{ ...task(2), name: 't2-tab2' }], deletedIds: [] });
+    lsSet('tasks', [task(1), { ...task(2), name: 't2-tab2' }]);
+
+    server.writeMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['t1', 't2-tab2']);
+    expect(cachedNames()).toEqual(['t1', 't2-tab2']);
+  });
+
+  it('sends the snapshot, then deletes the task: this page\'s pull does not upload it again, nor say it waits', async () => {
+    const page = both(task(1));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks']);
+    expect(getPendingSyncSummary(OWNER)).toMatchObject({ tasks: true, total: 1 });
+    server.rows.set(ID(2), row(task(2)));
+    localStorage.removeItem(PREFIX + PENDING);
+    expect(getPendingSyncSummary(OWNER)).toMatchObject({ tasks: false, total: 0 });
+    server.rows.delete(ID(2));
+    lsSet('tasks', [task(1)]);
+
+    server.writeMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['t1']);
+    expect(cachedNames()).toEqual(['t1']);
+  });
+
+  it('this page reads its list again and saves with the snapshot unstorable; the other tab sends the old snapshot, then deletes the task: this page\'s pull does not upload it again', async () => {
+    const page = both(task(1));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks']);
+    const page2 = storage.getTasks();
+    await storageFull(async () => {
+      storage.saveTasks([{ ...page2[0], name: 't1b' }], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    server.rows.set(ID(2), row(task(2)));
+    localStorage.removeItem(PREFIX + PENDING);
+    server.rows.delete(ID(2));
+
+    server.writeMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['t1b']);
+  });
+
+  it('this page reads its list again and saves with the snapshot unstorable: the old snapshot, still holding it, is sent once by the pull', async () => {
+    const page = both(task(1));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks']);
+    const page2 = storage.getTasks();
+    expect(page2.map(t => t.name)).toEqual(['t1']);
+    await storageFull(async () => {
+      storage.saveTasks([{ ...page2[0], name: 't1b' }], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    expect(lsGet(PENDING).value.map(t => t.name)).toEqual(['t2']);
+
+    server.writeMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['t1b', 't2']);
+    expect(server.upserted.filter(id => id === ID(2))).toHaveLength(2);
   });
 });

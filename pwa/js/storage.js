@@ -664,16 +664,25 @@ function mergeSessionsIntoCache(list, seen, cached) {
 const _unstoredTaskChanges = new Map();
 /** Per owner, task id → `_pageTaskReads` when the save that recorded its change above ran. */
 const _unstoredTaskReads = new Map();
+/**
+ * Per owner, those of the changes above a stored snapshot holds (only the
+ * cache could not be written, #363 review). The snapshot is the device's:
+ * another tab may since have sent it, or changed or deleted the task in it.
+ * Kept here to see the task deleted here, not to send it after the snapshot.
+ */
+const _unstoredTasksInSnapshot = new Map();
 
-/** Keeps these unstored changes ([id, task or null, read]) for the owner; none: forgets theirs. */
+/** Keeps these unstored changes ([id, task or null, read, inSnapshot]) for the owner; none: forgets theirs. */
 function keepUnstoredTaskChanges(ownerId, entries) {
   if (!entries.length) {
     _unstoredTaskChanges.delete(ownerId);
     _unstoredTaskReads.delete(ownerId);
+    _unstoredTasksInSnapshot.delete(ownerId);
     return;
   }
   _unstoredTaskChanges.set(ownerId, new Map(entries.map(([id, task]) => [id, task])));
   _unstoredTaskReads.set(ownerId, new Map(entries.map(([id, , read]) => [id, read])));
+  _unstoredTasksInSnapshot.set(ownerId, new Set(entries.filter(([, , , held]) => held).map(([id]) => id)));
 }
 
 /** Forgets one unstored change of the owner's. */
@@ -681,7 +690,14 @@ function forgetUnstoredTaskChange(ownerId, id) {
   const unstored = _unstoredTaskChanges.get(ownerId);
   unstored?.delete(id);
   _unstoredTaskReads.get(ownerId)?.delete(id);
+  _unstoredTasksInSnapshot.get(ownerId)?.delete(id);
   if (unstored && !unstored.size) keepUnstoredTaskChanges(ownerId, []);
+}
+
+/** Whether this page keeps a change of the owner's that no stored snapshot holds. */
+function keepsUnsnapshottedTaskChange(ownerId) {
+  const held = _unstoredTasksInSnapshot.get(ownerId);
+  return [...(_unstoredTaskChanges.get(ownerId)?.keys() ?? [])].some(id => !held?.has(id));
 }
 
 /**
@@ -871,7 +887,8 @@ export function getPendingSyncSummary(ownerId) {
   const deletions = Object.values(deletionLog)
     .filter(entry => !entry.remoteConfirmedAt).length;
   // Also changes kept in this page's memory, their snapshot not stored (BUG-206).
-  const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY) || _unstoredTaskChanges.has(ownerId);
+  // One a stored snapshot held waits with it, if it still does (#363 review).
+  const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY) || keepsUnsnapshottedTaskChange(ownerId);
   const profile = hasSnapshot(PROFILE_SYNC_PENDING_KEY);
   const energy = hasSnapshot(ENERGY_SYNC_PENDING_KEY);
   return {
@@ -1306,6 +1323,10 @@ export const db = {
         throw err;
       }
     }
+    // #363 review: what this page kept that a stored snapshot held went with
+    // it, above or by another tab, which may have changed or deleted the task
+    // since: this page's copy is not sent after it.
+    for (const id of [...(_unstoredTasksInSnapshot.get(userId) ?? [])]) forgetUnstoredTaskChange(userId, id);
     // Changes a save could not record in its snapshot (storage full): the
     // pull below would overwrite them in the cache (#335 review).
     const unstored = [...(_unstoredTaskChanges.get(userId) ?? [])];
@@ -1897,6 +1918,7 @@ export const storage = {
     // has not confirmed (deletes included, BUG-217).
     const unstored = _unstoredTaskChanges.get(ownerId);
     const unstoredReads = _unstoredTaskReads.get(ownerId);
+    const unstoredHeld = _unstoredTasksInSnapshot.get(ownerId);
     const read = _pageTaskReads;
     // Those of a task deleted since (no longer in the list): sent as deletes
     // below. The cache may never have held one (its write failed too), and the
@@ -1956,17 +1978,20 @@ export const storage = {
     // only, then deleted here, was not seen as deleted (nor sent), confirmed
     // or not.
     // An unstored change carried over keeps the read it was recorded in.
+    // A stored snapshot holds them (#363 review).
+    const held = Boolean(pendingSnapshot);
     const recorded = (pendingSnapshot && cacheStored) || (!changed.length && !removedIds.length) ? [] : [
-      ...removedIds.map(id => [id, null, _pageTaskReads]),
+      ...removedIds.map(id => [id, null, _pageTaskReads, held]),
       ...changed.map(task => [
-        task.id, syncableTask(task), changedIds.has(task.id) ? _pageTaskReads : unstoredReads?.get(task.id),
+        task.id, syncableTask(task), changedIds.has(task.id) ? _pageTaskReads : unstoredReads?.get(task.id), held,
       ]),
     ];
     // #363 review (Codex): one recorded before the page read its list again,
     // not in it: still sent before every pull until the server confirms it.
     const carried = [...(unstored ?? [])]
       .filter(([id, task]) => task && !merged.some(t => t?.id === id) && !removedIds.includes(id))
-      .map(([id, task]) => [id, task, unstoredReads?.get(id)]);
+      // Not in this save's snapshot, if stored: no longer held by one.
+      .map(([id, task]) => [id, task, unstoredReads?.get(id), !pendingSnapshot && unstoredHeld?.has(id)]);
     keepUnstoredTaskChanges(ownerId, [...recorded, ...carried]);
     // Retries the whole backlog (earlier saves' changes and tombstones), not
     // just this save's.
