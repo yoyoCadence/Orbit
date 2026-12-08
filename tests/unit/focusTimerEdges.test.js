@@ -360,6 +360,8 @@ describe('a duration picker left open when another session starts', () => {
     window.startFocus('t2');
     expect($('focus-task-name').textContent).toBe('讀書');
     expect(picker().classList.contains('hidden')).toBe(true);
+    // Both starts were ordinary: nothing was running (#366 review P3-1).
+    expect(showToast).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(3 * 60_000);
     $(buttonId).click();
