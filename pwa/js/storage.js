@@ -1457,6 +1457,32 @@ export const db = {
     // have written it back, and kept, the app would show it again and the
     // next save upload it.
     const keptHere = _unstoredTaskChanges.get(userId);
+    // BUG-223: what waits to upload as this device has it (`waitingTasks()`:
+    // the pending snapshot's, then this page's kept changes), when the cache
+    // could not store it (storage full). Written as the server has it, or not
+    // at all, the app read that again: it did not show a task added here until
+    // a later pull, and the next save dropped a rename (the page kept it only
+    // until a save that no longer had it). Its id waits to upload
+    // (`pendingTaskIds()`), so it is in `localTaskIds` already.
+    // - A task the cache holds keeps the cache's version, unless this page
+    //   kept a change to it: a snapshot's may be older than the cache's
+    //   (another tab's cache write may have stored where its snapshot did not).
+    // - Not when another tab changed it in the cache while the pull ran: that
+    //   version is the later one.
+    // - Over the cache's version, or the server's: what waits holds only what
+    //   uploads, not this device's icon (`iconImg`) or `createdAt`.
+    if (hasTaskList) {
+      const cachedView = taskView(cachedTasks);
+      const remoteById = new Map(remoteTasks.map(t => [t.id, t]));
+      for (const task of waitingTasks(userId)) {
+        const inCache = cachedView.get(task.id);
+        if (inCache && !keptHere?.has(task.id)) continue;
+        const otherTabChanged = queriedTasks.view && inCache
+          && queriedTasks.view.get(task.id)?.row !== inCache.row;
+        if (otherTabChanged) continue;
+        cachedTaskById.set(task.id, { ...(cachedTaskById.get(task.id) ?? remoteById.get(task.id)), ...task });
+      }
+    }
     const canonicalTasks = inDeviceOrder([
       ...remoteTasks.filter(t => !localTaskIds.has(t.id))
         .map(t => withDeviceTaskFields(t, cachedTaskById.get(t.id))),
