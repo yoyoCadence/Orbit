@@ -275,6 +275,20 @@ describe('Personal Space V2 page: model wording, telemetry band and late callbac
       expect(container.querySelector('.personal-space-v2-hud-stats').innerHTML).toContain('surging&lt;b&gt;');
     });
 
+    it('a Pro member gets the ✦ Pro mark; others do not (#364 review P3-1)', () => {
+      ctl.patchModel = model => ({ ...model, proMark: true });
+      render();
+      const mark = container.querySelector('.personal-space-v2-hud-stats .personal-space-v2-pro');
+      expect(mark.textContent).toBe('✦ Pro');
+      expect(mark.getAttribute('aria-label')).toBe('Orbit Pro 會員');
+      expect(mark.getAttribute('role')).toBe('listitem');
+
+      cleanups.pop()();
+      ctl.patchModel = model => ({ ...model, proMark: false });
+      render();
+      expect(container.querySelector('.personal-space-v2-pro')).toBeNull();
+    });
+
     it('a known momentum is named', () => {
       ctl.patchModel = model => ({ ...model, player: { level: { level: 7 } }, momentum: 'peak' });
       render();

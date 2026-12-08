@@ -265,6 +265,77 @@ describe('a confirmation left open when the session ends another way', () => {
   });
 });
 
+// BUG-164 (#364 review P2): a session that ended while paused left `paused`
+// set and the button reading ▶ 繼續. The next session's first press "resumed":
+// it moved the start forward by the old pause, so the timer went negative, and
+// added a second interval that pausing could no longer stop.
+describe('a session that ended while paused', () => {
+  const count = id => document.querySelectorAll(`[id="${id}"]`).length;
+  const pauseLabel = () => $('focus-pause-btn').textContent;
+
+  it('leaves the next session unpaused: the first press pauses, the second resumes, and it records its own time', () => {
+    window.startFocus('t1');
+    vi.advanceTimersByTime(6 * 60_000);
+    window.togglePauseFocus();
+    expect(pauseLabel()).toBe('▶ 繼續');
+    window.endFocus();
+    $('result-picker').querySelector('.result-btn[data-result="complete"]').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 360, 'complete', 6, '');
+
+    vi.advanceTimersByTime(60 * 60_000);
+    window.startFocus('t1');
+    expect(pauseLabel()).toBe('⏸ 暫停');
+    vi.advanceTimersByTime(2 * 60_000);
+    expect($('focus-timer').textContent).toBe('02:00');
+
+    window.togglePauseFocus();
+    expect(pauseLabel()).toBe('▶ 繼續');
+    vi.advanceTimersByTime(10_000);
+    expect($('focus-timer').textContent).toBe('02:00');
+
+    window.togglePauseFocus();
+    expect(pauseLabel()).toBe('⏸ 暫停');
+    vi.advanceTimersByTime(5_000);
+    expect($('focus-timer').textContent).toBe('02:05');
+
+    // Paused again, it stays paused: no second interval keeps counting.
+    window.togglePauseFocus();
+    vi.advanceTimersByTime(30_000);
+    expect($('focus-timer').textContent).toBe('02:05');
+
+    window.endFocus();
+    $('early-end-confirm').querySelector('#early-end-confirm-btn').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 125, 'invalid', 2, '');
+    expect(mockSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  it('a countdown after one ends once, with one result picker, and records its own length', () => {
+    startCountdown(15);
+    vi.advanceTimersByTime(5 * 60_000);
+    window.togglePauseFocus();
+    window.skipFocus();
+    $('skip-confirm').querySelector('#skip-yes').click();
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(60 * 60_000);
+    startCountdown(15);
+    vi.advanceTimersByTime(2 * 60_000);
+    window.togglePauseFocus();   // pauses
+    vi.advanceTimersByTime(10_000);
+    window.togglePauseFocus();   // resumes
+    vi.advanceTimersByTime(13 * 60_000);
+    expect(count('result-picker')).toBe(1);
+    vi.advanceTimersByTime(5_000);
+    expect(count('result-picker')).toBe(1);
+
+    $('result-picker').querySelector('.result-btn[data-result="complete"]').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 900, 'complete', 15, '');
+    vi.advanceTimersByTime(5_000);
+    expect(count('result-picker')).toBe(0);
+    expect(mockSubmit).toHaveBeenCalledTimes(2);
+  });
+});
+
 // #358 review P3-2: the countdown keeps ticking unless the confirmation stops
 // it; its end would chime and ask for a result again (the BUG-160 guard only
 // keeps it from being recorded).
