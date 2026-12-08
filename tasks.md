@@ -319,6 +319,10 @@
 
 ## In Progress
 
+- [ ] **BUG-226** #356 的獨立 review 留下的 P3（BUG-224 的後續，2026-12-08）
+  - 拉取存不下帳號的資料而失敗時，只在快取標記的紀錄（BUG-224 的情況）送出失敗仍遺失：`catch` 以 id 呼叫 `markSessionSyncPending()`，快取已移除，找不到它，也不加進待同步清單；清單在清掉快取之後可能放得下，但沒有再寫一次。
+  - 文件的「main」有兩種意思（#355 之前與目前的 main）；「沒有處理的」漏了設定頁的手動同步；失敗的拉取開始的送出沒有被 `_remoteSync` 等待（記下）。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
