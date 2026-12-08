@@ -18,13 +18,14 @@ const mockState = vi.hoisted(() => ({ user: null, tasks: [], sessions: [] }));
 const mockStorage = vi.hoisted(() => ({ isProUser: vi.fn(() => true) }));
 const confidence = vi.hoisted(() => ({ byTask: {} }));
 const proNav = vi.hoisted(() => ({ goToProCard: vi.fn() }));
+const effectiveToday = vi.hoisted(() => vi.fn(() => '2026-01-14'));
 
 vi.mock('../../pwa/js/state.js',   () => ({ state: mockState }));
 vi.mock('../../pwa/js/storage.js', () => ({ storage: mockStorage, db: {} }));
 vi.mock('../../pwa/js/ui/proNav.js', () => proNav);
 vi.mock('../../pwa/js/utils.js', async (importOriginal) => ({
   ...(await importOriginal()),
-  effectiveToday: () => '2026-01-14',
+  effectiveToday,
 }));
 vi.mock('../../pwa/js/engine.js', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -113,6 +114,9 @@ describe('週視圖：每日長條', () => {
       productive(TODAY, 80, { value: 'A' }),
       // 01-12: partial (XP but no A/S task)
       productive('2026-01-12', 40),
+      // 01-09 and 01-10: 31.25% and 37.5% of the best day (#364 review P3-2)
+      productive('2026-01-09', 25),
+      productive('2026-01-10', 30),
       // 01-07: outside the week
       productive('2026-01-07', 500, { value: 'S' }),
     ];
@@ -122,12 +126,12 @@ describe('週視圖：每日長條', () => {
     expect(bars).toHaveLength(7);
     const fills = bars.map(bar => bar.querySelector('.bar-fill'));
     expect(fills.map(fill => fill.getAttribute('style'))).toEqual([
-      'height:0%', 'height:0%', 'height:0%', 'height:0%', 'height:50%', 'height:0%', 'height:100%',
+      'height:0%', 'height:31%', 'height:38%', 'height:0%', 'height:50%', 'height:0%', 'height:100%',
     ]);
     expect(fills[6].classList.contains('bar-effective')).toBe(true);
     expect(fills[4].classList.contains('bar-partial')).toBe(true);
     expect(fills[0].classList.contains('bar-empty')).toBe(true);
-    expect(bars.map(bar => bar.querySelector('.bar-val').textContent)).toEqual(['', '', '', '', '40', '', '80']);
+    expect(bars.map(bar => bar.querySelector('.bar-val').textContent)).toEqual(['', '25', '30', '', '40', '', '80']);
     expect(bars.map(bar => bar.querySelector('.bar-dot').classList.contains('dot-on'))).toEqual([
       false, false, false, false, false, false, true,
     ]);
@@ -136,14 +140,30 @@ describe('週視圖：每日長條', () => {
       .toBe(new Date('2026-01-08T00:00:00').toLocaleDateString('zh-TW', { weekday: 'short' }));
 
     const stats = [...container.querySelectorAll('.review-summary .review-stat-val')].map(el => el.textContent);
-    expect(stats).toEqual(['120', '1 / 7', '6']);
+    expect(stats).toEqual(['175', '1 / 7', '6']);
   });
 
-  it('沒有連勝時顯示 0', () => {
+  it('有效日以使用者的換日時間算，沒有設定時是 5 點', () => {
+    effectiveToday.mockClear();
+    mockState.user = { id: 'owner-review', name: 'Tester', newDayHour: 3 };
+    render();
+    expect(effectiveToday).toHaveBeenCalledWith(3);
+
+    effectiveToday.mockClear();
+    mockState.user = { id: 'owner-review', name: 'Tester' };
+    render();
+    expect(effectiveToday).toHaveBeenCalled();
+    expect(effectiveToday.mock.calls.every(([hour]) => hour === 5)).toBe(true);
+  });
+
+  it('沒有連勝時顯示 0；沒有成長 XP 的一週，長條都是 0%', () => {
     mockState.user = { id: 'owner-review', name: 'Tester' };
     render();
 
     expect(container.querySelectorAll('.review-summary .review-stat-val')[2].textContent).toBe('0');
+    // The highest day counts as at least 1 XP, so no division by zero (#364 review P3-2).
+    expect([...container.querySelectorAll('.bar-fill')].map(fill => fill.getAttribute('style')))
+      .toEqual(Array(7).fill('height:0%'));
   });
 });
 
@@ -171,6 +191,20 @@ describe('週視圖：任務價值分佈', () => {
     ]);
   });
 
+  it('百分比四捨五入（66.7% → 67%，33.3% → 33%）', () => {
+    mockState.sessions = [
+      productive(TODAY, 20, { value: 'S' }),
+      productive('2026-01-10', 10, { value: 'A' }),
+    ];
+    render();
+
+    expect(dist()).toEqual([
+      ['S級', '67%', 'width:67%'],
+      ['A級', '33%', 'width:33%'],
+      ['B級', '0%', 'width:0%'],
+    ]);
+  });
+
   it('沒有成長 XP 時三列都是 0%（「本週尚無資料」不會出現）', () => {
     render();
 
@@ -187,7 +221,7 @@ describe('週視圖：時間分佈', () => {
       session('2026-01-08', { impactType: 'recovery', durationMinutes: 15 }),
       session('2026-01-07', { impactType: 'recovery', durationMinutes: 600 }),
       session(TODAY, { impactType: 'entertainment', durationMinutes: 45 }),
-      session('2026-01-13', { impactType: 'entertainment' }),
+      session('2026-01-13', { impactType: 'entertainment', durationMinutes: undefined }),
       session(TODAY, { result: 'invalid' }),
       session('2026-01-11', { result: 'invalid' }),
       session('2026-01-07', { result: 'invalid' }),
@@ -260,12 +294,12 @@ describe('週視圖：待校準任務', () => {
     expect(container.textContent).not.toContain('所有任務標籤可信');
   });
 
-  it('沒有 emoji 時用 🎯；名稱以文字顯示', () => {
-    mockState.tasks = [{ id: 'x', name: '<i>寫</i>', value: 'S' }];
-    confidence.byTask = { x: 0 };
+  it('沒有 emoji（或是空字串）時用 🎯；名稱以文字顯示', () => {
+    mockState.tasks = [{ id: 'x', name: '<i>寫</i>', value: 'S' }, { id: 'y', name: '讀', value: 'A', emoji: '' }];
+    confidence.byTask = { x: 0, y: 10 };
     render();
 
-    expect(container.querySelector('.calibrate-emoji').textContent).toBe('🎯');
+    expect([...container.querySelectorAll('.calibrate-emoji')].map(el => el.textContent)).toEqual(['🎯', '🎯']);
     expect(container.querySelector('.calibrate-name').textContent).toBe('<i>寫</i>');
     expect(container.querySelector('.calibrate-name i')).toBeNull();
   });
@@ -329,6 +363,7 @@ describe('月視圖：日曆與統計', () => {
       productive('2026-01-05', 70, { value: 'S' }),   // effective
       productive('2026-01-06', 30),                   // partial
       productive('2026-01-08', 1),                    // partial, at the smallest XP
+      productive(TODAY, 40),                          // today: past enough to show (#364 review P3-2)
       productive('2026-01-20', 90, { value: 'A' }),   // future
     ];
     showMonth();
@@ -345,6 +380,10 @@ describe('月視圖：日曆與統計', () => {
     expect(cell(6).querySelector('.cal-xp').textContent).toBe('30');
     expect(cell(20).querySelector('.cal-xp').textContent).toBe('');
     expect(cell(14).classList.contains('cal-cell-today')).toBe(true);
+    expect(dot(14)).toBe('cal-dot-partial');
+    expect(cell(14).querySelector('.cal-xp').textContent).toBe('40');
+    expect(cell(14).querySelector('.cal-day-num').classList.contains('cal-today-num')).toBe(true);
+    expect(container.querySelectorAll('.cal-today-num')).toHaveLength(1);
     // 2026-01-01 is a Thursday: three empty cells (Mon–Wed).
     expect(container.querySelectorAll('.cal-cell-empty')).toHaveLength(3);
   });
@@ -354,12 +393,13 @@ describe('月視圖：日曆與統計', () => {
       productive('2025-12-31', 80, { value: 'A' }),
       productive('2026-01-01', 60, { value: 'A' }),
       productive('2026-01-02', 50, { value: 'S' }),
+      productive('2026-01-05', 30),                   // XP but not effective (#364 review P3-2)
       productive('2026-02-01', 999, { value: 'A' }),
     ];
     showMonth();
 
     const stats = [...container.querySelectorAll('.review-summary .review-stat-val')].map(el => el.textContent);
-    expect(stats).toEqual(['110', '2', '2']);
+    expect(stats).toEqual(['140', '2', '2']);
   });
 
   it('本月最常完成：依次數排序、最多 5 個、不算無效與其他月份', () => {

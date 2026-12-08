@@ -360,6 +360,11 @@ function _launchFocus(taskId, task, targetMin) {
   focus.elapsedSec      = 0;
   focus.targetSec       = targetMin ? targetMin * 60 : null;
   focus.minEffectiveSec = getMinEffectiveMinutes(task.difficulty) * 60;
+  // BUG-164: a session ended while paused left these set; the next one's
+  // first press would "resume" it by the old pause.
+  focus.paused          = false;
+  focus.pausedAt        = null;
+  document.getElementById('focus-pause-btn').textContent = '⏸ 暫停';
 
   document.getElementById('focus-task-name').textContent = task.name;
   document.getElementById('focus-task-emoji').textContent = task.emoji || '🎯';
@@ -508,6 +513,8 @@ window.togglePauseFocus = function () {
     focus.startTime += Date.now() - focus.pausedAt;
     focus.pausedAt = null;
     focus.paused = false;
+    // BUG-164: one interval per session, whatever came before.
+    clearInterval(focus.intervalId);
     focus.intervalId = setInterval(_tickFocus, 1000);
     if (btn) btn.textContent = '⏸ 暫停';
   } else {
@@ -682,6 +689,9 @@ function _submitFocusResult(result, durationMin, note = '') {
   _closeFocusConfirmations();
   // BUG-160: a session is settled once, whichever dialog is answered last.
   if (!focus.active) return;
+  // BUG-164: no interval outlives its session (each way of ending stops it
+  // first; this is the backstop).
+  clearInterval(focus.intervalId);
   _stopFocusDeskMode();
   _stopFocusAmbient();
   focus.active = false;
