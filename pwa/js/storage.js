@@ -105,10 +105,11 @@ function createProfileSnapshot(ownerId, user) {
 // whole user, so isPublic true proves nothing was asked.
 const LEADERBOARD_OPT_OUT_PENDING_KEY = 'leaderboardOptOutPending';
 
+/** False only when the snapshot holds an opt-out that could not be stored (storage full). */
 function keepLegacyLeaderboardOptOut(ownerId, snapshot) {
-  if (!ownerId || snapshot?.ownerId !== ownerId) return;
-  if (snapshot.fields === PROFILE_SNAPSHOT_FIELDS || snapshot.value?.isPublic !== false) return;
-  set(ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, ownerId), { ownerId });
+  if (!ownerId || snapshot?.ownerId !== ownerId) return true;
+  if (snapshot.fields === PROFILE_SNAPSHOT_FIELDS || snapshot.value?.isPublic !== false) return true;
+  return set(ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, ownerId), { ownerId });
 }
 
 /** Replace the owner's pending profile snapshot, keeping a legacy opt-out it held. */
@@ -131,12 +132,13 @@ function writeEnergySnapshot(ownerId, energy) {
  * kept, a pull after the newer one is sent would migrate it and send the older
  * value. It goes once a newer one is stored (#362 review: not before, or with
  * storage full neither would be left), or sent (`settleOwnerPendingSnapshot`).
- * A leaderboard opt-out it held is kept (PRO-014E2).
+ * A leaderboard opt-out it held is kept (PRO-014E2); while that cannot be
+ * stored (storage full), it stays: the only thing holding it (#362 review).
  */
 function dropOwnersLegacySnapshot(baseKey, ownerId) {
   const legacy = get(baseKey);
   if (!ownerId || legacy?.ownerId !== ownerId) return;
-  keepLegacyLeaderboardOptOut(ownerId, legacy);
+  if (!keepLegacyLeaderboardOptOut(ownerId, legacy)) return;
   clearPendingSnapshot(baseKey, legacy);
 }
 

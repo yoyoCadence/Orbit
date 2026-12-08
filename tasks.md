@@ -14,6 +14,14 @@
 
 ## Backlog
 
+- [ ] **BUG-227** 「不上排行榜」的選擇（v1.41.17 以前離線時做的，存在個人資料的待同步快照裡）存不下時（空間滿），仍然覆寫或清掉唯一記著它的快照，選擇遺失（#362 的 Codex review 時從程式碼看到，2026-12-08；main 上原本就有；P3）
+  - `keepLegacyLeaderboardOptOut()` 寫入 `leaderboardOptOutPending:<owner>` 失敗時，呼叫的地方照樣繼續：
+    - `writeProfileSnapshot()` 以新的快照覆寫帳號專屬的舊快照（`isPublic: false`、沒有 `fields`）；
+    - 拉取（`loadFromRemote()`）送出待同步的個人資料後清掉快照。
+  - 之後的個人資料上傳不送 `is_public`，拉取只在有那個 key 時送出選擇：選擇遺失，排行榜照舊公開。
+  - 只有在那個很小的 key 寫不進去、但快照寫得進去（或上傳成功）時才會碰到，而且只限 v1.41.17 以前離線時做的選擇。
+  - 方向：像 BUG-219 的 `dropOwnersLegacySnapshot()`（#362）一樣，看 `keepLegacyLeaderboardOptOut()` 的回傳值：沒存下時，新的快照帶著 `isPublic: false` 的標記，或先不清掉舊的。
+
 - [ ] **BUG-225** `storage.saveUser()`（以及 `saveUserLocal()`、`saveUserAndSync()`）不檢查快取目前是哪個帳號的，就寫入使用者：一個還以為是 A 的舊分頁，可能把 A 的使用者寫在 B（或訪客）的快取上；B 標記為等著上傳的紀錄就在 A 底下，A 的下一次拉取把它們當成 A 的上傳（#355 的獨立 review 以 probe S1 確認儲存層的結果，2026-12-07；main 上原本就有；**實際碰不碰得到未確認**）
   - 跨帳號的資料寫入，所以要先確認。可能碰不到的原因：Supabase 的登入狀態在分頁之間共用；另一個帳號寫入使用者時，舊分頁收到 storage 事件、或回到前景時，會重新載入（HW-112D(b)）。要碰到，舊分頁得在這之前寫入使用者（例如開機時的 `processYesterdayStreak`、XP 的儲存）。
   - 方向：先以兩個分頁的 e2e 或 probe 確認碰得到；碰得到的話，像任務、紀錄、能量的儲存一樣（`refusesStoredOwner()`），快取是別的帳號時不寫，並讓頁面知道。
@@ -326,14 +334,16 @@
     - 這個帳號較新的快照存下時（`writeOwnerPendingSnapshot()`；`writeProfileSnapshot()` 與新的 `writeEnergySnapshot()` 都經過它，`saveUser()`、`saveUserAndSync()`、`saveEnergy()` 與取消的恢復 `recoverPendingSessionDeletions()` 都用這兩個）。存不下（空間滿）時不移除：PR 第一版先移除再寫，兩個都沒留下，下一次拉取不送、以伺服器的值寫回這裡（Codex，#362）。
     - 較新的值上傳成功時（`settleOwnerPendingSnapshot()`）：快照存不下時，靠這個移除。
     - 讀取時已經有這個帳號的快照（`loadOwnerPendingSnapshot()`，只限個人資料與能量）：舊版本留下兩個的情況。
-    - 移除的全域快照裡沒送出的「不上排行榜」選擇照樣保留（PRO-014E2，`keepLegacyLeaderboardOptOut()`）。
+    - 移除的全域快照裡沒送出的「不上排行榜」選擇照樣保留（PRO-014E2，`keepLegacyLeaderboardOptOut()`）；這個選擇存不下時（空間滿），全域快照不移除，它是唯一記著選擇的地方（Codex，#362）。`keepLegacyLeaderboardOptOut()` 改為回傳是否存下（沒有要保留的也算）。
     - 空間滿、新的快照存不下、上傳也失敗時，全域的（舊的值）留著，下一次拉取送出它，和 main 相同；最新的值在這種情況本來就會遺失。
-  - 測試（新的 `tests/integration/bug219-legacy-snapshots.test.js`，19 個，13 個在 main 上失敗、5 個在 PR 第一版失敗）：
+  - 測試（新的 `tests/integration/bug219-legacy-snapshots.test.js`，22 個，14 個在 main 上失敗、7 個在 PR 第一版失敗）：
     - 能量與個人資料存在這裡，上傳成功或失敗：之後兩次拉取都只送新的值；取消的恢復（能量與個人資料）也移除它；舊的個人資料裡的「不上排行榜」選擇保留。
     - 空間滿、這個帳號的快照存不下：上傳失敗時全域的不先移除；上傳成功時才移除，之後的拉取不再送。
     - 同時有兩個：之後的拉取只送這個帳號的；同步狀態先讀到時也移除，保留選擇。
+    - 選擇存不下時：同步狀態讀到、或存下並上傳成功，全域快照都留著；空間恢復後的讀取存下選擇、移除它。
     - 另一個帳號的全域快照，各種情況都留著。
-  - 變異測試：13 種都被抓到：先移除再寫、存下後不移除、上傳成功後不移除、移除時不保留選擇、連另一個帳號的也移除、讀取時不移除（或只移除個人資料、只移除能量）、`saveUser()`／`saveUserAndSync()`／`saveEnergy()` 成功時只清自己的、恢復時直接寫入能量或個人資料。
+  - 變異測試：16 種都被抓到：先移除再寫、存下後不移除、上傳成功後不移除、移除時不保留選擇、選擇存不下也移除、選擇的寫入一律當成存下、沒有要保留的當成失敗、連另一個帳號的也移除、讀取時不移除（或只移除個人資料、只移除能量）、`saveUser()`／`saveUserAndSync()`／`saveEnergy()` 成功時只清自己的、恢復時直接寫入能量或個人資料。
+  - 記下（main 上原本就有，沒有改）：BUG-227。
   - 一起處理 #361 的獨立 review 留下的 P3（BUG-221 的後續）：
     - 空間滿、清單寫不進去時，拉取期間完成的紀錄：拉取的 `backfilled` 只等待同步清單裡新增的上傳（`changed.addedPending`，#339 的規則），不等只在快取標記的；同步狀態從 v1.42.50 起算它，`_reportSyncResult`、開機的 `_reportBootLoadLeftovers` 在上傳結束前讀到 1 筆，顯示同步失敗並設 `_needsResync`，上傳稍後成功也不更新。修正：`backfilled` 也等 `changed.added` 裡的上傳（`_sessionInserts`）。測試 2 個（`bug221-cache-marked-summary.test.js`）：上傳成功，拉取等它、結束時不算；上傳失敗，結束時算 1 筆。兩個在 v1.42.50 都失敗。
     - 測試缺口：已確認（`remoteConfirmedAt`）、還沒清掉的取消紀錄，它的紀錄仍在快取標記或待同步清單時，同步狀態不算它（拉取也不送，`filterDeletedSessions` 排除所有取消紀錄）。補 2 個測試（也確認拉取不送出）；「只排除還沒確認的」變異現在被抓到。

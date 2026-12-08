@@ -305,6 +305,47 @@ describe('#362 review: this account holds both its own snapshot and an older glo
   });
 });
 
+// #362 review (Codex): the opt-out a global profile snapshot held could not be
+// stored (storage full), and the snapshot, the only thing holding it, went.
+describe('#362 review: the opt-out a global profile snapshot holds cannot be stored', () => {
+  const OPT_OUT = `leaderboardOptOutPending:${OWNER}`;
+  const holdingOptOut = { ownerId: OWNER, value: { ...user(100), isPublic: false } };
+
+  it('read by the sync status with this account\'s own: the global one stays', async () => {
+    lsSet('profileSyncPending', holdingOptOut);
+    lsSet(`profileSyncPending:${OWNER}`, { ownerId: OWNER, value: user(200) });
+    await storageFull([OPT_OUT], async () => {
+      expect(getPendingSyncSummary(OWNER).profile).toBe(true);
+    });
+
+    expect(lsGet(OPT_OUT)).toBeNull();
+    expect(lsGet('profileSyncPending')).toEqual(holdingOptOut);
+  });
+
+  it('then storage frees: the next read keeps the opt-out, and the global one goes', async () => {
+    lsSet('profileSyncPending', holdingOptOut);
+    lsSet(`profileSyncPending:${OWNER}`, { ownerId: OWNER, value: user(200) });
+    await storageFull([OPT_OUT], async () => {
+      getPendingSyncSummary(OWNER);
+    });
+
+    getPendingSyncSummary(OWNER);
+    expect(lsGet(OPT_OUT)).toEqual({ ownerId: OWNER });
+    expect(lsGet('profileSyncPending')).toBeNull();
+  });
+
+  it('the profile saved here, its upload going through: the global one stays', async () => {
+    lsSet('profileSyncPending', holdingOptOut);
+    await storageFull([OPT_OUT], async () => {
+      storage.saveUser(user(200));
+      await flush();
+    });
+
+    expect(server.profileUpserts).toEqual([200]);
+    expect(lsGet('profileSyncPending')).toEqual(holdingOptOut);
+  });
+});
+
 describe('#362 review: an undo\'s recovery writes the profile too', () => {
   it('over a global profile snapshot of this account: it goes', () => {
     lsSet('profileSyncPending', { ownerId: OWNER, value: user(100) });
