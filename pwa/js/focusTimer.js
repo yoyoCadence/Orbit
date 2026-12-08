@@ -392,8 +392,7 @@ function _tickFocus() {
     _stopFocusAmbient();
     // BUG-160: the skip or early-end confirmation may still be open over the
     // overlay; the result picker now settles the session, not them.
-    document.getElementById('skip-confirm')?.remove();
-    document.getElementById('early-end-confirm')?.remove();
+    _closeFocusConfirmations();
     document.getElementById('focus-overlay').classList.add('hidden');
     document.getElementById('focus-pip').classList.add('hidden');
     _playFocusChime('end');
@@ -475,6 +474,9 @@ window.endFocus = function () {
   clearInterval(focus.intervalId);
   _stopFocusDeskMode();
   _stopFocusAmbient();
+  // BUG-163: ended from the keyboard behind a confirmation; as at the
+  // countdown end, the result picker settles the session, not it.
+  _closeFocusConfirmations();
   document.getElementById('focus-overlay').classList.add('hidden');
   document.getElementById('focus-pip').classList.add('hidden');
   _showResultPicker(Math.floor(focus.elapsedSec / 60));
@@ -664,8 +666,20 @@ function _showResultPicker(durationMin) {
   });
 }
 
+/**
+ * BUG-162/163: the skip and early-end confirmations do not hold the keyboard,
+ * so one can still be open when the session ends another way. Left open, it
+ * would stand in for the next session's (BUG-162 opens no second one) and
+ * settle that session with this one's length or minimum.
+ */
+function _closeFocusConfirmations() {
+  document.getElementById('skip-confirm')?.remove();
+  document.getElementById('early-end-confirm')?.remove();
+}
+
 /** Focus-timer teardown, then hand settlement to sessionFlow. */
 function _submitFocusResult(result, durationMin, note = '') {
+  _closeFocusConfirmations();
   // BUG-160: a session is settled once, whichever dialog is answered last.
   if (!focus.active) return;
   _stopFocusDeskMode();

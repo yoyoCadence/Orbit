@@ -29,6 +29,8 @@ vi.mock('../../pwa/js/platform/ambientNoise.js', () => ({
 }));
 
 await import('../../pwa/js/focusTimer.js');
+const { haptic } = await import('../../pwa/js/platform/haptics.js');
+const warnings = () => vi.mocked(haptic).mock.calls.filter(([kind]) => kind === 'warning').length;
 
 // difficulty 0.4: at least 5 minutes; 0.8: at least 25 (engine.getMinEffectiveMinutes).
 const task = (overrides = {}) => ({
@@ -96,6 +98,7 @@ beforeEach(() => {
   mockState.tasks = [task()];
   mockStorage.isProUser.mockReturnValue(false);
   mockSubmit.mockClear();
+  vi.mocked(haptic).mockClear();
   ambient.stop = vi.fn();
   ambient.start = vi.fn(async () => ({ stop: ambient.stop }));
 });
@@ -175,6 +178,8 @@ describe('pressing skip or end again while its confirmation is open', () => {
     window.endFocus();
     window.endFocus();
     expect(count('early-end-confirm')).toBe(1);
+    // #359 review P3-3: nor does the second press vibrate again.
+    expect(warnings()).toBe(1);
 
     vi.advanceTimersByTime(10 * 60_000);
     expect(count('early-end-confirm')).toBe(0);
@@ -189,6 +194,74 @@ describe('pressing skip or end again while its confirmation is open', () => {
     window.endFocus();
     expect(count('skip-confirm')).toBe(1);
     expect(count('early-end-confirm')).toBe(1);
+  });
+});
+
+// BUG-163 (#359 review P3-1): a confirmation open when the session ended
+// another way stayed open. BUG-162 then opened none for the next session, and
+// the old one settled that session with the first one's minimum or length.
+describe('a confirmation left open when the session ends another way', () => {
+  const count = id => document.querySelectorAll(`[id="${id}"]`).length;
+
+  it('ending once the minimum is reached closes the early-end confirmation; the next session gets its own', () => {
+    mockState.tasks = [task({ difficulty: 0.8 }), task({ id: 't2', name: '讀書', difficulty: 0.4 })];
+    window.startFocus('t1');
+    vi.advanceTimersByTime(2 * 60_000);
+    window.endFocus();
+    expect(count('early-end-confirm')).toBe(1);
+
+    vi.advanceTimersByTime(23 * 60_000);
+    window.endFocus();   // from the keyboard, behind the dialog
+    expect(count('early-end-confirm')).toBe(0);
+    $('result-picker').querySelector('.result-btn[data-result="complete"]').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 1500, 'complete', 25, '');
+
+    window.startFocus('t2');
+    vi.advanceTimersByTime(60_000);
+    window.endFocus();
+    expect(count('early-end-confirm')).toBe(1);
+    expect($('early-end-confirm').textContent).toContain('5');
+    expect($('early-end-confirm').textContent).not.toContain('25');
+    expect(warnings()).toBe(2);
+    $('early-end-confirm').querySelector('#early-end-confirm-btn').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t2', 60, 'invalid', 1, '');
+    expect(mockSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  it('ending once the minimum is reached closes the skip confirmation; the next skip offers its own length', () => {
+    window.startFocus('t1');
+    vi.advanceTimersByTime(6 * 60_000);
+    window.skipFocus();
+    window.endFocus();
+    expect(count('skip-confirm')).toBe(0);
+    $('result-picker').querySelector('.result-btn[data-result="partial"]').click();
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 360, 'partial', 6, '');
+
+    mockState.tasks = [task({ difficulty: 0.8 })];
+    window.startFocus('t1');
+    window.skipFocus();
+    expect(count('skip-confirm')).toBe(1);
+    expect($('skip-confirm').querySelector('.skip-dur-btn.active').dataset.min).toBe('30');
+  });
+
+  it('answering one of two open confirmations closes the other', () => {
+    mockState.tasks = [task({ difficulty: 0.8 })];
+    window.startFocus('t1');
+    vi.advanceTimersByTime(60_000);
+    window.skipFocus();
+    window.endFocus();
+    $('skip-confirm').querySelector('#skip-yes').click();
+    expect(count('early-end-confirm')).toBe(0);
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+
+    window.startFocus('t1');
+    vi.advanceTimersByTime(60_000);
+    window.endFocus();
+    window.skipFocus();
+    $('early-end-confirm').querySelector('#early-end-confirm-btn').click();
+    expect(count('skip-confirm')).toBe(0);
+    expect(mockSubmit).toHaveBeenCalledTimes(2);
+    expect(mockSubmit).toHaveBeenLastCalledWith('t1', 60, 'invalid', 1, '');
   });
 });
 
