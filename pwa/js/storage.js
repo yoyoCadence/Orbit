@@ -112,9 +112,24 @@ const LEADERBOARD_OPT_OUT_PENDING_KEY = 'leaderboardOptOutPending';
  */
 const LEGACY_OPT_OUT_FIELD = 'legacyOptOut';
 
-/** Whether the owner's snapshot holds a legacy opt-out (see above). */
+/**
+ * BUG-227: the owner made a choice in settings (`clearLeaderboardOptOutPending`):
+ * it supersedes every legacy opt-out a snapshot still holds, all made before
+ * it. Recorded beside the snapshots, not written into them (#370 Codex
+ * review): one being sent stays as it was sent, so that it is cleared once
+ * confirmed, and an upload or pull that read it before the choice sees the
+ * choice when it ends. In memory when the key cannot be stored.
+ */
+const LEADERBOARD_CHOICE_KEY = 'leaderboardChoiceMade';
+const _leaderboardChoicesInMemory = new Set();
+
+const madeLeaderboardChoice = ownerId => _leaderboardChoicesInMemory.has(ownerId)
+  || get(ownerSyncPendingKey(LEADERBOARD_CHOICE_KEY, ownerId))?.ownerId === ownerId;
+
+/** Whether the owner's snapshot holds a legacy opt-out (see above) that no choice superseded. */
 function holdsLegacyOptOut(ownerId, snapshot) {
   if (!ownerId || snapshot?.ownerId !== ownerId) return false;
+  if (madeLeaderboardChoice(ownerId)) return false;
   if (snapshot[LEGACY_OPT_OUT_FIELD] === true) return true;
   return snapshot.fields !== PROFILE_SNAPSHOT_FIELDS && snapshot.value?.isPublic === false;
 }
@@ -1355,8 +1370,9 @@ export const db = {
         const synced = await this.upsertProfile(pendingProfileValue, userId);
         if (!synced) throw new Error('No authenticated profile sync session');
         // BUG-227: one that cannot be stored (storage full) is sent now,
-        // before the snapshot, its only holder, goes.
-        if (!optOutKept) await sendLeaderboardOptOut(userId);
+        // before the snapshot, its only holder, goes; unless a choice made in
+        // settings while the upload ran superseded it (#370 Codex review).
+        if (!optOutKept && holdsLegacyOptOut(userId, pendingProfile)) await sendLeaderboardOptOut(userId);
         if (pendingProfile?.ownerId === userId) {
           clearPendingSnapshot(pendingProfileKey, pendingProfile);
         }
@@ -1994,16 +2010,10 @@ export const storage = {
     const key = ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, ownerId);
     if (key) remove(key);
     _legacyOptOutsInMemory.delete(ownerId);
-    // BUG-227: nor do the owner's profile snapshots hold one any more: a
-    // later save or pull moved it back to the key, and sent it, undoing this
-    // choice. Marked as written since (their values are sent as before).
-    for (const snapshotKey of [ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, ownerId), PROFILE_SYNC_PENDING_KEY]) {
-      const snapshot = snapshotKey && get(snapshotKey);
-      if (!holdsLegacyOptOut(ownerId, snapshot)) continue;
-      const settled = { ...snapshot, fields: PROFILE_SNAPSHOT_FIELDS };
-      delete settled[LEGACY_OPT_OUT_FIELD];
-      set(snapshotKey, settled);
-    }
+    // BUG-227: nor does one a profile snapshot still holds: a later save or
+    // pull moved it back to the key and sent it, undoing this choice.
+    const choiceKey = ownerSyncPendingKey(LEADERBOARD_CHOICE_KEY, ownerId);
+    if (choiceKey && !set(choiceKey, { ownerId })) _leaderboardChoicesInMemory.add(ownerId);
   },
   /** Local-only write — no Supabase sync（profile 樂觀更新）。 */
   saveUserLocal: (u) => {

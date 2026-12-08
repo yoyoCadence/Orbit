@@ -399,3 +399,66 @@ describe('BUG-227: a choice made in settings supersedes an opt-out a snapshot st
     expect(lsGet('profileSyncPending')).toEqual(theirs);
   });
 });
+
+// #370 Codex review: the choice is recorded beside the snapshots, not in them.
+describe('BUG-227: a choice made in settings while an upload that read the opt-out runs', () => {
+  const CHOICE = `leaderboardChoiceMade:${OWNER}`;
+
+  it('a save\'s upload: once confirmed, it does not keep the opt-out; its snapshot goes', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    server.upsertMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      storage.saveUser(user(200));
+      await flush();
+    });
+    expect(lsGet(PROFILE_OWN)).toMatchObject({ legacyOptOut: true });
+    storage.clearLeaderboardOptOutPending(OWNER);
+    server.heldResponses.splice(0).forEach(release => release());
+    await flush();
+    expect(lsGet(OPT_OUT)).toBeNull();
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+
+    server.upsertMode = 'ok';
+    await pull();
+    expect(server.optOutsSent).toBe(0);
+  });
+
+  it('a pull sending the snapshot, the key unstorable: it does not send the opt-out; the snapshot goes', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    server.upsertMode = 'held';
+    let pulling;
+    await storageFull([OPT_OUT], async () => {
+      pulling = pull();
+      await vi.waitFor(() => expect(server.heldResponses.length).toBeGreaterThan(0));
+    });
+    storage.clearLeaderboardOptOutPending(OWNER);
+    server.upsertMode = 'ok';
+    server.heldResponses.splice(0).forEach(release => release());
+    await pulling;
+    expect(server.optOutsSent).toBe(0);
+    expect(server.profileUpserts).toEqual([100]);
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+  });
+
+  it('a later run: the choice still supersedes it', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    storage.clearLeaderboardOptOutPending(OWNER);
+    expect(lsGet(CHOICE)).toEqual({ ownerId: OWNER });
+    vi.resetModules();
+    const later = await import('../../pwa/js/storage.js');
+    await (await later.db.loadFromRemote(OWNER)).backfilled;
+    expect(server.optOutsSent).toBe(0);
+    expect(server.profileUpserts).toEqual([100]);
+  });
+
+  it('the choice unstorable (storage full): kept in memory, this run does not send it', async () => {
+    vi.resetModules();
+    const run = await import('../../pwa/js/storage.js');
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    await storageFull([CHOICE], async () => run.storage.clearLeaderboardOptOutPending(OWNER));
+    expect(lsGet(CHOICE)).toBeNull();
+    await (await run.db.loadFromRemote(OWNER)).backfilled;
+    expect(server.optOutsSent).toBe(0);
+    expect(server.profileUpserts).toEqual([100]);
+  });
+});
