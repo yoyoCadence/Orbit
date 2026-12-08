@@ -32,10 +32,6 @@
   - 情況：`mount()` 設成 loading 後同步呼叫 `import()`，Pixi 的請求在這時開始；observer 的回呼是 microtask，要等這段同步程式跑完才記下時間。斷言容許 5ms，那次差 11ms（同時在跑整套 vitest）；機器空下來重跑就通過。真正要驗證的「Pixi 在 DOMContentLoaded 之後才抓」不受影響。
   - 方向：不依 observer 的延遲，例如改為比較請求與 runtime host 出現的先後，或在設成 loading 的同一刻記下時間。
 
-- [ ] **BUG-221** 只在快取標記為等著上傳的紀錄（BUG-212、BUG-215），同步狀態不算它：顯示已同步，但它不在伺服器上（#352 的獨立 review，2026-12-07；main 上原本就有；P3）
-  - 情況：`getPendingSyncSummary()` 只數待同步清單，`_reportSyncResult` 因此顯示已同步並清掉 `_needsResync`。紀錄在下一次開啟或重新連線時才補傳，期間使用者以為已經同步。
-  - 方向：同步狀態也數快取裡標記的紀錄（要注意快取是不是這個帳號的）。
-
 - [ ] **BUG-219** `saveEnergy()`、`writeProfileSnapshot()` 不遷移 v1.21 的全域待同步快照：寫入帳號專屬的快照後，全域的留著，之後的拉取可能送出它（#351 的獨立 review，2026-12-07；main 上原本就有；P3）
   - 情況：只有在拉取遷移之前存的才會碰到（v1.21 之前的版本留下的全域快照，之後每次拉取都會遷移）。probe P-LEGACY-ENERGY：PR 版本第二次拉取後伺服器與快取 60（舊的），`getPendingSyncSummary().energy` 一直是 true。實際上幾乎碰不到。
   - 方向：像 `saveOwnerPendingTasks()` 一樣，寫入時遷移或清掉全域的。
@@ -318,6 +314,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-221** 只在快取標記為等著上傳的紀錄（BUG-212、BUG-215），同步狀態不算它：顯示已同步，但它不在伺服器上（#352 的獨立 review，2026-12-07；main 上原本就有；P3）
+  - 情況：`getPendingSyncSummary()` 只數待同步清單，`_reportSyncResult` 因此顯示已同步並清掉 `_needsResync`。紀錄在下一次開啟或重新連線時才補傳，期間使用者以為已經同步。
+  - 方向：同步狀態也數快取裡標記的紀錄（要注意快取是不是這個帳號的）。
+  - 一起處理 #360 的獨立 review 留下的 P3（BUG-226 的後續）：取消的紀錄可能被失敗的拉取加回待同步清單；CHANGELOG 1.42.49 說得太廣；「幾乎碰不到」的理由不完整；再寫一次清單的排除與成功寫回別人快取時的路徑沒有測到。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
