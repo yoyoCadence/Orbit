@@ -14,6 +14,11 @@
 
 ## Backlog
 
+- [ ] **BUG-235** 另一個分頁的儲存，把這頁快照裡等著的修改換回舊版本並上傳：這頁改名（快取寫不進去、快照存下），另一個分頁沒動這個任務、改了別的並儲存，改名遺失（#369 的第二次獨立 review，probe Q8-REAL，以兩個 `storage.js` 實例確認；main 上也是）
+  - 情況：另一個分頁的清單裡這個任務是快取的舊版本。`saveTasks()` 的 `mergeTasksIntoCache()` 對它沒改的任務取快取的版本；`saveOwnerPendingTasks()` 因為快照裡有這個 id，就以清單裡的版本（舊名）寫進新快照並上傳，伺服器變回舊名。
+  - 不需要拉取，只要這頁的快取寫不進去、快照寫得進去（空間不足最常見的形狀：快照比快取小）、同時開著另一個分頁。
+  - 方向：快照裡等著、這次儲存沒改的任務，照快照的版本留著（不以清單的版本取代）；除非清單的版本是這次儲存改的。
+
 - [ ] **BUG-234** 另一個分頁先在快取改了任務（拉取期間，快取存下），這頁之後改同一個任務、快取與快照都寫不進去：拉取寫回另一個分頁的版本，這頁較晚的修改遺失（#369 的獨立 review，probe P-R5；main 上也是）
   - 情況：`loadFromRemote()` 寫回時，拉取期間另一個分頁在快取裡改過的，一律照快取的版本，當成較新的；這頁記住的修改看不出是在它之前還是之後。下一次儲存以快取目前的版本重送記住的修改，這頁的修改就此遺失。
   - 需要兩個分頁在同一次拉取期間改同一個任務，而且這頁的快取與快照都寫不進去。
@@ -327,7 +332,14 @@
 
 ## In Progress
 
-- [ ] **BUG-227** 「不上排行榜」的選擇（v1.41.17 以前離線時做的，存在個人資料的待同步快照裡）存不下時（空間滿），仍然覆寫或清掉唯一記著它的快照，選擇遺失（#362 的 Codex review 時從程式碼看到，2026-12-08；main 上原本就有；P3）
+- [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
+  - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
+
+---
+
+## Done
+
+- [x] **BUG-227** 「不上排行榜」的選擇（v1.41.17 以前離線時做的，存在個人資料的待同步快照裡）存不下時（空間滿），仍然覆寫或清掉唯一記著它的快照，選擇遺失（#362 的 Codex review 時從程式碼看到，2026-12-08；main 上原本就有；P3；v1.42.60）
   - `keepLegacyLeaderboardOptOut()` 寫入 `leaderboardOptOutPending:<owner>` 失敗時，呼叫的地方照樣繼續：
     - `writeProfileSnapshot()` 以新的快照覆寫帳號專屬的舊快照（`isPublic: false`、沒有 `fields`）；
     - 拉取（`loadFromRemote()`）送出待同步的個人資料後清掉快照。
@@ -335,23 +347,35 @@
   - 上面兩條只有在那個很小的 key 寫不進去、但快照寫得進去（或上傳成功）時才會碰到，而且只限 v1.41.17 以前離線時做的選擇。
   - 第三條（#362 的第二次獨立 review，probe R4）：v1.21 全域快照的遷移（`loadOwnerPendingSnapshot()`）寫不進帳號專屬的 key 時仍清掉全域的，也不保留選擇；不需要上面的條件，見 BUG-228。
   - 第四條（v1.42.52 的 `dropOwnersLegacySnapshot()` 產生的，#362 的第四次獨立 review，probe A1、A2）：選擇存不下時先移除全域快照、再存一次，仍存不下才放回；若放回也失敗，全域快照與選擇一起遺失。只在寫入錯誤（所有 `setItem` 都失敗、`removeItem` 成功，不是空間不足）時發生：空間不足時放回的是剛騰出的同樣大小，一定成功。這時舊的值也不會再被送出（v1.42.51 會送出，XP 回到舊的）。方向：放回失敗時把選擇記在記憶體裡，由這次執行的下一次拉取送出。
-  - 方向：像 BUG-219 的 `dropOwnersLegacySnapshot()`（#362）一樣，看 `keepLegacyLeaderboardOptOut()` 的回傳值：沒存下時，新的快照帶著 `isPublic: false` 的標記，或先不清掉舊的。
+  - 補測試時找到（main 上就有，probe P227-EXPLICIT、P227-EXPLICIT-SCOPED）：在設定裡明確選擇上排行榜（`clearLeaderboardOptOutPending()`）之後，帳號專屬或全域的舊快照仍帶著 `isPublic: false`；之後的儲存或拉取把它移回 key 並送出，蓋掉這個明確的選擇。
+  - 修正（`storage.js`）：
+    - `holdsLegacyOptOut()`：快照帶著舊的選擇，條件是沒有標記（沒有 `fields: 'pro014e2'`）且 `isPublic: false`，或帶著新欄位 `legacyOptOut: true`。
+    - `writeProfileSnapshot()`：選擇存不進 key 時，新的快照帶著 `legacyOptOut: true`，不再隨舊快照遺失。
+    - `settleOwnerPendingSnapshot()`：上傳確認後，快照帶著的選擇仍存不下時，不清掉快照（它是唯一記著選擇的），由拉取送出。
+    - 拉取送出待同步的個人資料時，選擇存不下就先送出選擇（`sendLeaderboardOptOut()`，從原本的拉取程式抽出），再清掉快照。送出失敗時快照留著，下一次拉取再送。
+    - `dropOwnersLegacySnapshot()` 放回全域快照也失敗（寫入錯誤）時，把選擇記在記憶體（`_legacyOptOutsInMemory`），這次執行的下一次拉取送出。
+    - 在設定裡做出選擇時（`clearLeaderboardOptOutPending()`），清掉記憶體裡的，並把這個帳號的個人資料快照（帳號專屬與全域）改為已標記、拿掉 `legacyOptOut`：快照的值照樣送出，舊的選擇不再送出。
+    - 限制：改寫快照的那次寫入若也失敗（空間剛好滿，標記多了約 20 個字元），舊的選擇仍可能在之後送出。
+  - 測試：新的 `tests/integration/bug227-legacy-opt-out-storage-full.test.js`，19 個，main 上 14 個失敗（BUG-227、BUG-228 一起）。BUG-227 的部分：
+    - 帳號的快照帶著選擇、key 存不下：儲存取代快照並上傳失敗時，新的快照帶著它，下一次拉取只送一次；上傳成功時快照留著，直到拉取送出；key 之後存得下時，選擇移到 key、快照清掉；拉取送出快照時 key 仍存不下，先送出選擇（一次）；選擇送出失敗時快照留著，下一次拉取送出。
+    - 全域快照帶著選擇、什麼都寫不進去（寫入錯誤）：移除後放不回去，這次執行的下一次拉取送出。
+    - 設定裡的選擇取代快照裡的舊選擇：帳號專屬的快照、拉取原樣送出的快照、這個帳號的全域快照、帶著新欄位的、記在記憶體裡的都不再送出；另一個帳號的全域快照不動。
+  - 變異測試：23 種（BUG-227、BUG-228 一起），全部被抓到，例如：不讀新欄位、舊規則只看有標記的、`writeProfileSnapshot()` 不帶或一律帶新欄位、放回失敗不記在記憶體、上傳確認後照樣清掉（main）、拉取在 key 存不下時不送選擇（main）、拉取不讀或不清記憶體、設定的選擇不改寫快照（main）、只改帳號專屬的、留著新欄位、任何快照都改寫。
 
-- [ ] **BUG-228** v1.21 全域待同步快照的遷移：空間滿時寫不進帳號專屬的 key，仍清掉全域的；以及帳號專屬的快照存不下、上傳還在進行時開始的拉取，送出舊的值（#362 的第二次獨立 review，2026-12-08；main 上原本就有；只影響執行過 v1.21 預覽版的裝置；P3）
+- [x] **BUG-228** v1.21 全域待同步快照的遷移：空間滿時寫不進帳號專屬的 key，仍清掉全域的；以及帳號專屬的快照存不下、上傳還在進行時開始的拉取，送出舊的值（#362 的第二次獨立 review，2026-12-08；main 上原本就有；只影響執行過 v1.21 預覽版的裝置；P3；v1.42.60）
   - 遷移：`loadOwnerPendingSnapshot()` 不看 `set(key, legacy)` 是否成功，照樣 `clearPendingSnapshot(baseKey, legacy)`。空間滿時（例如離線時同步狀態 `getPendingSyncSummary()`、`energyWaiting()` 讀到），全域快照與裡面「不上排行榜」的選擇都沒了；這次讀取回報有等著的，之後的拉取什麼都不送，以伺服器的值寫回這裡（probe P-OFFLINE-READ）。
   - 順序：這個帳號的快照存不下（空間滿）、它的上傳還在進行時開始拉取，拉取遷移並送出全域的舊值，在新的之後到達，伺服器回到舊的值（probe P-CONCURRENT-PULL；#362 第一版因為先移除全域的，這個順序反而對，但一般的順序兩個值都遺失）。
-  - 方向：遷移只在 `set` 成功時清掉全域的，並像 `dropOwnersLegacySnapshot()` 一樣保留選擇（存不下時先移除全域的騰出空間）；寫不進去時直接回傳全域的、讓拉取送出它，拉取送出後也清掉全域的 key（拉取只清帳號專屬的 key，留著的話每次拉取都再送一次舊的值，#362 的第四次獨立 review）；這個帳號的快照存不下、又沒有帳號專屬的快照時，以新的值覆寫全域的值（同一個 owner）。
+  - 修正（`storage.js`）：
+    - 遷移（`loadOwnerPendingSnapshot()`）只在寫進帳號專屬的 key 之後才清掉全域的；寫不進去時回傳全域的 key 與快照，拉取送出後清掉的是那個 key。
+    - `writeOwnerPendingSnapshot()`：帳號專屬的快照存不下時，以新的值取代同一個帳號的全域快照（`replaceOwnersLegacySnapshot()`，大小差不多），保留它帶著的選擇（BUG-227 的新欄位）；舊的值不再被遷移、送出，蓋掉新的。另一個帳號的全域快照不動。
+    - 任務：`saveOwnerPendingTasks()` 存下帳號專屬的快照之後，移除同一個帳號的全域快照（它的任務與墓碑已經在 `previous` 裡）；留著的話，之後的拉取會遷移、再送一次。
+  - 行為改變：BUG-219 的兩個測試（帳號專屬的快照存不下、上傳失敗）原本預期全域快照被移除，改為「全域快照帶著新的值」，兩次拉取都只送新的值。
+  - 測試（同一個新檔案）：只有這個帳號的全域快照、key 存不下時：同步狀態讀到它時它留著，下一次拉取送出；拉取時仍存不下，從原處送出後清掉；個人資料帶著選擇的，兩者都送出。新的快照存不下、有較舊的全域快照時：上傳進行中又拉取，伺服器留著新的值；舊的帶著存不下的選擇，新的帶著它；另一個帳號的全域快照不動。任務：key 存不下時讀到，之後的儲存存下自己的 key，全域的移除。
 
-- [ ] **TEST-204** `sw-precache` e2e 的「on Home the page fetches Pixi only after the Orbit Window runtime starts mounting」：時間斷言量到的是 MutationObserver 的延遲，機器忙時會失敗（#354 的本機 e2e，2026-12-07；只改測試）
+- [x] **TEST-204** `sw-precache` e2e 的「on Home the page fetches Pixi only after the Orbit Window runtime starts mounting」：時間斷言量到的是 MutationObserver 的延遲，機器忙時會失敗（#354 的本機 e2e，2026-12-07；只改測試；v1.42.60）
   - 情況：`mount()` 設成 loading 後同步呼叫 `import()`，Pixi 的請求在這時開始；observer 的回呼是 microtask，要等這段同步程式跑完才記下時間。斷言容許 5ms，那次差 11ms（同時在跑整套 vitest）；機器空下來重跑就通過。真正要驗證的「Pixi 在 DOMContentLoaded 之後才抓」不受影響。
-  - 方向：不依 observer 的延遲，例如改為比較請求與 runtime host 出現的先後，或在設成 loading 的同一刻記下時間。
-
-- [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
-  - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
-
----
-
-## Done
+  - 修正（只改測試）：init script 包住 `HTMLElement.prototype.dataset` 的 getter：對有 `data-orbit-runtime-host` 的元素回傳 Proxy，在 `runtimeStatus` 設為 `loading` 的同一刻記下時間。斷言改為 Pixi 請求的 `startTime` 不早於那一刻，拿掉 5ms 的容許。
+  - 驗證：同時跑整套 vitest（`--maxWorkers=3`）的負載下 `--repeat-each=8` 全過。變異：`mount()` 先載入 Pixi、20ms 後才設 loading 時，測試失敗（舊的寫法容許 5ms，量不出這種順序）。
 
 - [x] **BUG-223** 拉取期間、空間滿時新增或修改的任務（快取寫不進去；待同步快照存不下，或存下了）：拉取寫回時不留它，頁面暫時沒有新增的任務，改名在下一次儲存後遺失（#354 的第二次獨立 review 以 probe 確認，2026-12-07；main 上原本就有；v1.42.59）；一起處理 #363 第三次獨立 review 的 P3
   - 情況：快取有任務清單時，`loadFromRemote()` 寫回等著上傳的任務只用快取的版本（`cachedTaskById`）。快取寫不進去時，修改只記在頁面（`_unstoredTaskChanges`）或待同步快照裡，寫回的清單沒有它，或是伺服器上的舊版本，app 接著讀了這份清單：
@@ -361,7 +385,7 @@
   - 修正：寫回時，等著上傳的任務（`waitingTasks()`：待同步快照的，再以頁面記住、快照沒存下的修改覆蓋）用這台裝置的版本：
     - 快取有的，除非頁面記住了它的修改，照快取的版本：快照的可能比快取的舊（另一個分頁的快取寫入成功、快照寫入失敗時）。
     - 拉取期間另一個分頁在快取裡改過的，照快取的版本，當成較新的（看不出先後，見 BUG-234）。另一個分頁從快取刪除、這裡改過、快照沒存下的，照這裡的版本：這種記住的修改下一次拉取會送出，寫回時不留只會讓頁面暫時沒有它。
-    - 快照存下的修改（只有快取寫不進去；`_unstoredTasksInSnapshot`）照快照現在的版本，快照已經沒有它就不寫回（#369 的獨立 review，P2，這版第一版造成的）：快照是這台裝置共用的，另一個分頁可能已經送出、刪除或再改過它，而這種修改下一次拉取一開始就忘掉，不會由這頁送出。第一版把頁面的版本疊上去：另一個分頁刪除了它（刪除已確認，或墓碑還在快照），寫回讓它回到清單，下一次儲存把它重新上傳、丟掉墓碑，任務復活（probe P-R1、P-R2）；另一個分頁在查詢前又改過的，較舊的版本蓋掉它（P-R11）。改在 `waitingTasks()`，快取沒有清單時的寫回也一樣（另一個分頁只存下快照的較晚修改：main 寫回伺服器的版本，第一版寫回這頁的，現在照快照的，P-R8）。
+    - 快照存下的修改（只有快取寫不進去；`_unstoredTasksInSnapshot`）照快照現在的版本，快照已經沒有它就不寫回（#369 的獨立 review，P2，這版第一版造成的）：快照是這台裝置共用的，另一個分頁可能已經送出、刪除或再改過它；這種修改由快照送出，下一次拉取一開始就忘掉（在那之前的儲存仍會送出它，見下面 #369 的第二次獨立 review）。第一版把頁面的版本疊上去：另一個分頁刪除了它（刪除已確認，或墓碑還在快照），寫回讓它回到清單，下一次儲存把它重新上傳、丟掉墓碑，任務復活（probe P-R1、P-R2）；另一個分頁在查詢前又改過的，較舊的版本蓋掉它（P-R11）。另一個分頁只存下快照的較晚修改（P-R8，快取有清單）：main 寫回快取的舊版本（等於伺服器的），第一版寫回這頁的，現在照快照的。改在 `waitingTasks()`，快取沒有清單時的寫回也一樣：main 與第一版寫回這頁的版本，另一個分頁刪除的會復活並上傳（第二次 review 的 Q2，v1.42.58 上就有），較晚的快照版本被蓋掉（Q4）。
     - 疊在快取的版本上，快取沒有的疊在伺服器的版本上：等著的只有會上傳的欄位，沒有這台裝置的圖示（`iconImg`）與 `createdAt`。原型（review 的方向）直接取代，改名時把自訂圖示弄丟；它也只看頁面記住的，修不到只在快照裡的。
   - 測試（新的 `tests/integration/bug223-pull-keeps-unstored-change.test.js`，17 個；main 上 9 個失敗，原型 2 個失敗，這版第一版 3 個失敗）：
     - 兩個都寫不進去、上傳失敗：新增的，拉取留著、下一次儲存送出，或下一次拉取送出；改名的，拉取留著新名字；拉取查詢時快取沒有清單、寫回時有，照這頁的版本；刪除的（BUG-217）仍不留；另一個帳號記住的修改不寫進這個帳號的清單。
@@ -377,6 +401,11 @@
     - 伺服器一直拒絕的任務讓之後每次拉取都失敗：記為 BUG-230。
     - 另一個分頁刪除、快取寫入成功但快照寫入失敗時，這頁再上傳它：記為 BUG-231。
     - BUG-222 的紀錄：被抓到的變異清單（混入前一輪的名稱、漏了「快照留著這裡刪除的內容」）已更正；存活變異「刪除也帶著留下」的理由補上另一個分頁刪除的情況。
+  - #369 的第二次獨立 review（488261a，沒有 P1／P2），P3 在 v1.42.60（BUG-227 的 PR）處理：
+    - 快照存下的修改，被另一個分頁的拉取原樣送出、快照清掉，這頁的拉取不寫回它，但頁面仍記著它：下一次儲存以快取的舊版本重送，改名遺失（probe Q1、Q1-REAL；main 也一樣，第一版沒有）。v1.42.60：拉取算好寫回的清單之後，忘掉快照已經不帶著的修改（`forgetTaskChangesGoneFromSnapshot()`；刪除除外）。不能更早：伺服器的回答是查詢時讀的，可能還帶著另一個分頁之後刪除的任務，忘掉了就照伺服器的寫回（快取沒有清單時，Q2 的任務在下一次拉取前又顯示出來）。
+    - 接受：同一個情況下，頁面在下一次拉取前顯示舊名（快取的版本），新增的任務在下一次拉取前不顯示（Q1c）；快取沒有清單時，改名的任務在下一次拉取前不顯示（Q3，main 寫回這頁的版本）。伺服器上的都正確。
+    - 測試補上快取沒有清單時的路徑（Q2、Q4），以及 Q1。CHANGELOG 1.42.59 第二條補上「快取的任務清單讀不到時」的條件：快取有清單時，那是這版第一版造成、488261a 修好的，沒有發行過。
+    - 另一個分頁的一般儲存，把這頁快照裡的改名換回舊版本並上傳（Q8-REAL；main 上就有）：記為 BUG-235。
   - #369 的獨立 review 的 P3（main 上原本就有，這版沒擴大）：
     - 空間一直滿、拉取自己寫快取也寫不進去時，改名仍在下一次儲存遺失（P-R6）：這版只在拉取寫得進去時有用（例如失敗的那次儲存較大，或空間已經釋放）。記為 BUG-232；CHANGELOG 寫明這個限制。
     - 拉取送出這頁記住的改名並確認、送出期間只有快取寫不進去又存了一次的：寫回取快取的舊版本，下一次儲存以快照重送舊版本（P-R12）。記為 BUG-233。

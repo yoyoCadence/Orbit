@@ -148,16 +148,29 @@ test.describe('PS-211A service worker precache', () => {
   }
 
   test('on Home the page fetches Pixi only after the Orbit Window runtime starts mounting', async ({ page }) => {
-    // Records when the runtime host first reports "loading" (mount() sets it just
-    // before importing Pixi), to compare with when the page requested pixi.js.
+    // Records when the runtime host is set to "loading", as it is set: mount()
+    // sets it just before importing Pixi. TEST-204: a MutationObserver saw it a
+    // microtask later, after the rest of mount()'s synchronous code; on a busy
+    // machine that came after the Pixi request started.
     await page.addInitScript(() => {
       window.__runtimeLoadingAt = null;
-      new MutationObserver(() => {
-        const host = document.querySelector('[data-orbit-runtime-host]');
-        if (window.__runtimeLoadingAt === null && host?.dataset.runtimeStatus === 'loading') {
-          window.__runtimeLoadingAt = window.performance.now();
-        }
-      }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-runtime-status'] });
+      const { get } = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'dataset');
+      Object.defineProperty(HTMLElement.prototype, 'dataset', {
+        configurable: true,
+        get() {
+          const map = get.call(this);
+          if (!this.hasAttribute('data-orbit-runtime-host')) return map;
+          return new Proxy(map, {
+            set(target, name, value) {
+              if (name === 'runtimeStatus' && value === 'loading' && window.__runtimeLoadingAt === null) {
+                window.__runtimeLoadingAt = window.performance.now();
+              }
+              target[name] = value;
+              return true;
+            },
+          });
+        },
+      });
     });
     await seedStorage(page, [FOCUS_TASK], [], { ...GUEST_USER, totalXP: 5000 });
     await page.goto('/');
@@ -172,12 +185,11 @@ test.describe('PS-211A service worker precache', () => {
     }));
     expect(timing.loadingAt).not.toBeNull();
     expect(timing.pixiRequests.length).toBeGreaterThan(0);
-    // The observer callback runs a microtask after mount() sets "loading" and calls
-    // import(), so allow a few ms; an initial-load fetch would start before
-    // DOMContentLoaded, long before the deferred mount.
+    // An initial-load fetch would start before DOMContentLoaded, long before
+    // the deferred mount.
     for (const startTime of timing.pixiRequests) {
       expect(startTime).toBeGreaterThan(timing.domContentLoaded);
-      expect(startTime).toBeGreaterThanOrEqual(timing.loadingAt - 5);
+      expect(startTime).toBeGreaterThanOrEqual(timing.loadingAt);
     }
   });
 

@@ -192,7 +192,9 @@ describe('BUG-219: the profile saved here over a v1.21 global snapshot of this a
 // #362 review (Codex): removed before the new one was stored, storage full,
 // neither was left. Now it goes once the new one is stored, or sent.
 describe('#362 review: this account\'s own snapshot cannot be stored (storage full)', () => {
-  it('energy, its upload failing: the global one is not removed first', async () => {
+  // BUG-228: not removed first (#362 review), and since v1.42.60 it holds
+  // the newer one: kept as it was, the next pull sent the older value.
+  it('energy, its upload failing: the global one is not removed first, it holds the newer one', async () => {
     lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
     server.upsertMode = 'fail';
     await storageFull([`energySyncPending:${OWNER}`], async () => {
@@ -200,7 +202,11 @@ describe('#362 review: this account\'s own snapshot cannot be stored (storage fu
       await flush();
     });
 
-    expect(lsGet('energySyncPending')).toEqual({ ownerId: OWNER, value: energy(60) });
+    expect(lsGet('energySyncPending')).toEqual({ ownerId: OWNER, value: energy(30) });
+    server.upsertMode = 'ok';
+    await pull();
+    await pull();
+    expect(server.energyUpserts).toEqual([30]);
   });
 
   it('energy, its upload going through: then it goes, and no pull sends it', async () => {
@@ -216,14 +222,18 @@ describe('#362 review: this account\'s own snapshot cannot be stored (storage fu
     expect(server.energyUpserts).toEqual([30]);
   });
 
-  it('the profile, saved through saveUserAndSync, its upload failing: the global one is not removed first', async () => {
+  it('the profile, saved through saveUserAndSync, its upload failing: the global one is not removed first, it holds the newer one', async () => {
     lsSet('profileSyncPending', { ownerId: OWNER, value: user(100) });
     server.upsertMode = 'fail';
     await storageFull([`profileSyncPending:${OWNER}`], async () => {
       await expect(storage.saveUserAndSync(user(200))).rejects.toThrow('offline');
     });
 
-    expect(lsGet('profileSyncPending')).toEqual({ ownerId: OWNER, value: user(100) });
+    expect(lsGet('profileSyncPending')).toEqual({ ownerId: OWNER, value: user(200), fields: 'pro014e2' });
+    server.upsertMode = 'ok';
+    await pull();
+    await pull();
+    expect(server.profileUpserts).toEqual([200]);
   });
 
   it('the profile, saved through saveUserAndSync, its upload going through: then it goes', async () => {

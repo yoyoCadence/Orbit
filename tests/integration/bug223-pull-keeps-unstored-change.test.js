@@ -493,3 +493,56 @@ describe('BUG-223 (#369 review): a change a stored snapshot held, and another ta
     expect(server.rows.get(ID(2)).name).toBe('t2c');
   });
 });
+
+describe('BUG-223 (#369 second review): a change a stored snapshot held, gone from it', () => {
+  /** Renames t2 here while a pull runs: only the cache full (the snapshot stores it), the upload failing. */
+  async function renamedWhilePulling(memory) {
+    const done = await pullAnswerHeld();
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], { ...memory[1], name: 't2b' }], OWNER);
+      await flush();
+    }, ['tasks']);
+    expect(lsGet(PENDING).value.map(t => t.name)).toEqual(['t2b']);
+    return done;
+  }
+
+  it('another tab\'s pull sent it as it was, its cache write failing: a save after this pull does not undo the rename', async () => {
+    const memory = both(task(1), task(2));
+    const done = await renamedWhilePulling(memory);
+    // The other tab's pull: the snapshot sent and cleared; its cache write failed.
+    server.rows.set(ID(2), row({ ...task(2), name: 't2b' }));
+    localStorage.removeItem(`${PREFIX}${PENDING}`);
+    server.writeMode = 'ok';
+    await done();
+    storage.saveTasks(storage.getTasks(), OWNER);
+    await flush();
+    expect(serverNames()).toEqual(['t1', 't2b']);
+    await db.loadFromRemote(OWNER);
+    expect(cachedNames()).toEqual(['t1', 't2b']);
+  });
+
+  it('no task list in the cache when the pull writes, deleted in another tab (its delete confirmed): not written back, nor sent', async () => {
+    const memory = both(task(1), task(2));
+    const done = await renamedWhilePulling(memory);
+    localStorage.removeItem(`${PREFIX}tasks`);                              // another tab
+    localStorage.removeItem(`${PREFIX}${PENDING}`);
+    server.rows.delete(ID(2));
+    server.writeMode = 'ok';
+    await done();
+    expect(cachedNames()).toEqual(['t1']);
+    storage.saveTasks(storage.getTasks(), OWNER);
+    await flush();
+    expect(serverNames()).toEqual(['t1']);
+  });
+
+  it('no task list in the cache when the pull writes, renamed again in another tab (its snapshot stored): the other tab\'s name', async () => {
+    const memory = both(task(1), task(2));
+    const done = await renamedWhilePulling(memory);
+    lsSet(PENDING, { ownerId: OWNER, value: [{ ...task(2), name: 't2c' }], deletedIds: [] });
+    localStorage.removeItem(`${PREFIX}tasks`);
+    server.writeMode = 'ok';
+    await done();
+    expect(cachedNames()).toEqual(['t1', 't2c']);
+  });
+});
