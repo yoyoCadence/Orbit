@@ -21,6 +21,7 @@ vi.mock('../../pwa/js/supabase.js', () => ({
 }));
 
 import { db, storage, AccountCacheNotStoredError } from '../../pwa/js/storage.js';
+import { recordSessionDeletion, clearSessionDeletion } from '../../pwa/js/platform/sessionDeletionLog.js';
 
 const PREFIX = 'yoyo_';
 const OWNER = 'user-abc';
@@ -55,9 +56,16 @@ const SESSION_DB = {
  * meanwhile). `server.insertGate`: a promise the inserts wait for (one that
  * never settles: the app closed while they upload). `server.goneTaskId`: a
  * task the table no longer has (an insert linking it fails, BUG-151).
+ * `server.holdInserts`: each insert waits for `server.answer(i, ok)`, in any
+ * order. A delete removes the row.
  */
 function makeServer({ profile = PROFILE_DB, energy = ENERGY_DB, sessionRows = [SESSION_DB], onSessionsQuery } = {}) {
-  const server = { inserts: [], insertMode: 'ok', rows: new Map(sessionRows.map(row => [row.id, row])) };
+  const server = { inserts: [], insertMode: 'ok', rows: new Map(sessionRows.map(row => [row.id, row])), waiting: [] };
+  server.answer = (i, ok) => {
+    const { row, resolve } = server.waiting[i];
+    if (ok) server.rows.set(row.id, row);
+    resolve(ok ? { data: null, error: null } : { data: null, error: new Error('offline') });
+  };
   const sessions = () => {
     const chain = {
       select: () => chain,
@@ -69,6 +77,7 @@ function makeServer({ profile = PROFILE_DB, energy = ENERGY_DB, sessionRows = [S
       },
       insert: row => {
         server.inserts.push(row);
+        if (server.holdInserts) return new Promise(resolve => server.waiting.push({ row, resolve }));
         const answer = () => {
           if (server.insertMode === 'fail') return { data: null, error: new Error('offline') };
           if (server.goneTaskId && row.task_id === server.goneTaskId) {
@@ -78,6 +87,17 @@ function makeServer({ profile = PROFILE_DB, energy = ENERGY_DB, sessionRows = [S
           return { data: null, error: null };
         };
         return server.insertGate ? server.insertGate.then(answer) : Promise.resolve(answer());
+      },
+      delete: () => {
+        const filters = {};
+        const del = {
+          eq: (key, value) => { filters[key] = value; return del; },
+          then: (resolve, reject) => {
+            server.rows.delete(filters.id);
+            return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+          },
+        };
+        return del;
       },
     };
     return chain;
@@ -483,6 +503,83 @@ describe('BUG-226: a pull that fails, the session only the cache marked as waiti
     answer();
     await backfilled;
 
+    expect(ids(lsGet('sessions'))).toEqual(['x1']);
+    expect(ids(lsGet(PENDING)?.value)).toEqual([]);
+  });
+});
+
+describe('#360 review: a pull that fails, what the pending list holds', () => {
+  const PENDING = `sessionSyncPending:${OWNER}`;
+
+  // Listed by the pull that failed, then sent by a later pull and undone here
+  // (the delete confirmed, its deletion log entry cleared, as sessionFlow
+  // does); the failed pull's upload fails only now. It put the session back.
+  it('one it listed, sent by a later pull and undone meanwhile: its upload failing late does not put it back', async () => {
+    lsSet('user', { id: OWNER, name: 'Alice' });
+    lsSet('sessions', [makeSession('own-cacheonly')]);
+    let first = true;
+    server = makeServer({ onSessionsQuery: () => { if (first) lsSet('user', { id: GUEST, name: 'Guest' }); first = false; } });
+    server.holdInserts = true;
+    const storageBack = storageFullUntilCacheRemoved();
+    await expect(db.loadFromRemote(OWNER)).rejects.toThrow(AccountCacheNotStoredError);
+    storageBack();
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['own-cacheonly']);
+
+    const later = await db.loadFromRemote(OWNER);
+    await flush();
+    server.answer(1, true);
+    await later.backfilled;
+    expect(ids(lsGet(PENDING)?.value)).toEqual([]);
+
+    const page = storage.getSessions({ forPage: true });
+    recordSessionDeletion(OWNER, 'own-cacheonly', '2026-12-08T01:00:00.000Z', null);
+    storage.saveSessions(page.filter(session => session.id !== 'own-cacheonly'), OWNER);
+    if (await db.deleteSession('own-cacheonly', OWNER)) clearSessionDeletion(OWNER, 'own-cacheonly');
+    server.answer(0, false);
+    await flush();
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual([]);
+    server.holdInserts = false;
+    await nextPullSends();
+    expect(server.rows.has('own-cacheonly')).toBe(false);
+    expect(ids(lsGet('sessions'))).toEqual(['x1']);
+  });
+
+  // Written again after the cleanup it is the write that counts: the same
+  // list as the pull's first write, not the cache or the list it started with.
+  it('written again, it holds only what is still to send: not one the server has, one not waiting, or one undone here', async () => {
+    lsSet('user', { id: OWNER, name: 'Alice' });
+    lsSet('sessions', [
+      makeSession('x1'),
+      makeSession('own-cacheonly'),
+      { ...makeSession('not-waiting'), _syncPending: undefined },
+    ]);
+    lsSet(PENDING, { ownerId: OWNER, value: [makeSession('x1'), makeSession('undone')] });
+    recordSessionDeletion(OWNER, 'undone', '2026-12-08T01:00:00.000Z', null);
+    server = makeServer({ onSessionsQuery: () => lsSet('user', { id: GUEST, name: 'Guest' }) });
+    server.insertGate = new Promise(() => {});
+    const storageBack = storageFullUntilCacheRemoved();
+    await expect(db.loadFromRemote(OWNER)).rejects.toThrow(AccountCacheNotStoredError);
+    await flush();
+    storageBack();
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['own-cacheonly']);
+  });
+
+  // A sign-in that stores the cache over a guest's looks the session up by
+  // id, as over this account's own: one undone meanwhile stays gone.
+  it('a sign-in over a guest\'s cache that stores it: one undone while its upload ran, the upload failing, is not put back', async () => {
+    cacheOf(GUEST);
+    lsSet(PENDING, { ownerId: OWNER, value: [makeSession('own-p1')] });
+    server.holdInserts = true;
+    const { backfilled } = await db.loadFromRemote(OWNER);
+    await flush();
+    const page = storage.getSessions({ forPage: true });
+    storage.saveSessions(page.filter(session => session.id !== 'own-p1'), OWNER);
+    server.answer(0, false);
+    await backfilled;
+
+    expect(lsGet('user')?.id).toBe(OWNER);
     expect(ids(lsGet('sessions'))).toEqual(['x1']);
     expect(ids(lsGet(PENDING)?.value)).toEqual([]);
   });

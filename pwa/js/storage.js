@@ -762,8 +762,15 @@ export function getPendingSyncSummary(ownerId) {
   const empty = { sessions: 0, deletions: 0, tasks: false, profile: false, energy: false, total: 0 };
   if (!ownerId) return empty;
   const hasSnapshot = baseKey => Boolean(loadOwnerPendingSnapshot(baseKey, ownerId).snapshot);
-  const sessions = loadOwnerPendingSessions(ownerId).length;
-  const deletions = Object.values(loadSessionDeletionLog(ownerId))
+  const deletionLog = loadSessionDeletionLog(ownerId);
+  // BUG-221: also those only the cache marks (the pending list could not be
+  // written: storage full), which the next pull sends (BUG-212), when the
+  // cache is this owner's; and, as the pull, none undone here.
+  const waitingSessionIds = new Set(loadOwnerPendingSessions(ownerId).map(session => session.id));
+  if (isCachedOwner(ownerId)) markedIdsOf(get('sessions')).forEach(id => waitingSessionIds.add(id));
+  const undoneIds = new Set(Object.keys(deletionLog));
+  const sessions = [...waitingSessionIds].filter(id => !undoneIds.has(id)).length;
+  const deletions = Object.values(deletionLog)
     .filter(entry => !entry.remoteConfirmedAt).length;
   // Also changes kept in this page's memory, their snapshot not stored (BUG-206).
   const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY) || _unstoredTaskChanges.has(ownerId);
@@ -1372,6 +1379,8 @@ export const db = {
       // sessions sent below (one only the cache marked was in neither).
       saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
     } else if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
+    // What the pending list holds now (a pull that fails): see the catch below.
+    const listedNow = notStored ? sessionIdsOf(loadOwnerPendingSessions(userId)) : null;
 
     // Boot does not wait for these inserts; callers that report sync status
     // await `backfilled` before reading the pending queue.
@@ -1381,11 +1390,13 @@ export const db = {
       })
       .catch(err => {
         console.warn('Could not backfill local session after remote load:', err);
-        // BUG-226: by id it is found only in this account's cache, which a
-        // pull that fails has removed; then the session itself. A pull that
-        // stored the cache keeps the id: one undone here meanwhile is gone
-        // from the cache and stays gone.
-        markSessionSyncPending(notStored ? s : s.id, userId);
+        // By id it is found only where it is now: one undone meanwhile (gone
+        // from the cache and the pending list) stays gone. BUG-226: a pull
+        // that fails has removed the cache, so one it could not list either
+        // is put back by itself; not one it listed (#360 review: sent by a
+        // later pull and undone meanwhile, its upload failing here only now,
+        // it came back).
+        markSessionSyncPending(notStored && !listedNow.has(s.id) ? s : s.id, userId);
       }));
     // BUG-224 (#355 review): sent even when the pull fails below: they are
     // this account's own (its pending list, or its cache as the pull started),
