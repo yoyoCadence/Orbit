@@ -542,3 +542,122 @@ describe('BUG-222: only the cache full (the snapshot stored), a task added here'
     expect(serverNames()).toEqual(['t1c', 't2', 't3']);
   });
 });
+
+// #363 review (Codex, third): the page read the list again (without it: the
+// cache never held it) and saved before the upload was confirmed. The save
+// took the change it kept for a task deleted here and sent its delete.
+describe('BUG-222: a task added here, the page reads its list again and saves before its upload is confirmed', () => {
+  async function addThenReread(fullKeys) {
+    const memory = both(task(1));
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], task(2)], OWNER);
+      await flush();
+    }, fullKeys);
+    const page = storage.getTasks();
+    expect(page.map(t => t.name)).toEqual(['t1']);
+    return page;
+  }
+
+  for (const [what, fullKeys] of [['only the cache full', ['tasks']], ['storage full', ['tasks', PENDING]]]) {
+    it(`${what}, its upload running: not deleted`, async () => {
+      server.writeMode = 'hold';
+      const page = await addThenReread(fullKeys);
+      await storageFull(async () => {
+        storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+        await flush();
+      }, fullKeys);
+      server.writeMode = 'ok';
+      while (server.heldWrites.length) {
+        server.heldWrites.splice(0).forEach(release => release());
+        await flush();
+      }
+
+      expect(server.deleted).toEqual([]);
+      expect(serverNames()).toEqual(['t1b', 't2']);
+      storage.saveTasks([{ ...page[0], name: 't1c' }], OWNER);
+      await flush();
+      expect(server.deleted).toEqual([]);
+      expect(serverNames()).toEqual(['t1c', 't2']);
+    });
+
+    it(`${what}, its upload failing: not deleted, and the next pull uploads it`, async () => {
+      server.writeMode = 'fail';
+      const page = await addThenReread(fullKeys);
+      await storageFull(async () => {
+        storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+        await flush();
+      }, fullKeys);
+      expect(server.deleted).toEqual([]);
+      expect(getPendingSyncSummary(OWNER).tasks).toBe(true);
+
+      server.writeMode = 'ok';
+      await db.loadFromRemote(OWNER);
+      expect(server.deleted).toEqual([]);
+      expect(serverNames()).toEqual(['t1b', 't2']);
+      expect(cachedNames()).toEqual(['t1b', 't2']);
+    });
+  }
+
+  it('storage full, deleted here and its delete failing, then the page reads its list again and saves: the next pull sends the delete', async () => {
+    const memory = both(task(1));
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], task(2)], OWNER);
+      await flush();
+      expect(serverNames()).toEqual(['t1', 't2']);
+      server.writeMode = 'fail';
+      storage.saveTasks([memory[0]], OWNER);
+      await flush();
+      const page = storage.getTasks();
+      storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+
+    server.writeMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['t1b']);
+    expect(cachedNames()).toEqual(['t1b']);
+  });
+
+  it('only the cache full, another tab writes it into the cache after the page read its list: two saves later, not deleted', async () => {
+    server.writeMode = 'hold';
+    const page = await addThenReread(['tasks']);
+    lsSet('tasks', [task(1), task(2)]);
+    await storageFull(async () => {
+      storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+      await flush();
+      storage.saveTasks([{ ...page[0], name: 't1c' }], OWNER);
+      await flush();
+    }, ['tasks']);
+    server.writeMode = 'ok';
+    while (server.heldWrites.length) {
+      server.heldWrites.splice(0).forEach(release => release());
+      await flush();
+    }
+
+    expect(server.deleted).toEqual([]);
+    expect(serverNames()).toEqual(['t1c', 't2']);
+  });
+
+  it('deleted here before the page reads its list again: the delete is still sent', async () => {
+    const memory = both(task(1));
+    server.writeMode = 'hold';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], task(2)], OWNER);
+      await flush();
+      storage.saveTasks([memory[0]], OWNER);
+      await flush();
+    }, ['tasks']);
+    const page = storage.getTasks();
+    storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+    await flush();
+    server.writeMode = 'ok';
+    while (server.heldWrites.length) {
+      server.heldWrites.splice(0).forEach(release => release());
+      await flush();
+    }
+
+    expect(serverNames()).toEqual(['t1b']);
+    await db.loadFromRemote(OWNER);
+    expect(cachedNames()).toEqual(['t1b']);
+  });
+});
