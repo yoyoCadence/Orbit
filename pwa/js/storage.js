@@ -1384,8 +1384,14 @@ export const db = {
     // PRO-014E2: an offline opt-out of v1.41.17 or earlier (see
     // keepLegacyLeaderboardOptOut), sent before the pull below reads is_public
     // back. Kept until a row is confirmed updated, so a failure retries.
+    // BUG-227 (#370 Codex review): not once a choice made in settings
+    // superseded it, there or in another tab, which cannot clear what this
+    // page keeps in memory.
     const optOutKey = ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, userId);
-    if (get(optOutKey)?.ownerId === userId || _legacyOptOutsInMemory.has(userId)) {
+    if (madeLeaderboardChoice(userId)) {
+      remove(optOutKey);
+      _legacyOptOutsInMemory.delete(userId);
+    } else if (get(optOutKey)?.ownerId === userId || _legacyOptOutsInMemory.has(userId)) {
       await sendLeaderboardOptOut(userId);
       remove(optOutKey);
       _legacyOptOutsInMemory.delete(userId);

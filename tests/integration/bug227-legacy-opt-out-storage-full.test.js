@@ -451,6 +451,26 @@ describe('BUG-227: a choice made in settings while an upload that read the opt-o
     expect(server.profileUpserts).toEqual([100]);
   });
 
+  it('another tab keeps it in memory (a write error), the choice made here: that tab\'s next pull does not send it', async () => {
+    lsSet('profileSyncPending', holdingOptOut(100));
+    lsSet(PROFILE_OWN, { ownerId: OWNER, value: user(200), fields: 'pro014e2' });
+    vi.resetModules();
+    const other = await import('../../pwa/js/storage.js');
+    const failing = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('write error');
+    });
+    other.getPendingSyncSummary(OWNER);
+    failing.mockRestore();
+    expect(lsGet('profileSyncPending')).toBeNull();
+    vi.resetModules();
+    const here = await import('../../pwa/js/storage.js');
+    here.storage.clearLeaderboardOptOutPending(OWNER);
+    await (await other.db.loadFromRemote(OWNER)).backfilled;
+    expect(server.optOutsSent).toBe(0);
+    await (await other.db.loadFromRemote(OWNER)).backfilled;
+    expect(server.optOutsSent).toBe(0);
+  });
+
   it('the choice unstorable (storage full): kept in memory, this run does not send it', async () => {
     vi.resetModules();
     const run = await import('../../pwa/js/storage.js');
