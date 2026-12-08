@@ -341,6 +341,9 @@
 
 ## In Progress
 
+- [ ] **BUG-240** #372 獨立 review 的 P3：key 在拉取期間變得存得下、送出後又存的快照帶著選擇，送兩次；全域快照上傳期間被搬進帳號專屬的 key，選擇延到下一次拉取；文件的限制寫得不準（#372 的獨立 review，2026-12-08）
+  - In progress: 送出 key 之後也拿掉快照裡的選擇；全域快照被搬走時看帳號專屬的那一份；修正 tasks.md 與 CHANGELOG 的限制描述。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
