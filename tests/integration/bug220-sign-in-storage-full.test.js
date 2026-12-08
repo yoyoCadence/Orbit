@@ -20,7 +20,7 @@ vi.mock('../../pwa/js/supabase.js', () => ({
   supabase: { auth: { getSession: mockGetSession }, from: mockFrom, storage: { from: vi.fn() } },
 }));
 
-import { db, AccountCacheNotStoredError } from '../../pwa/js/storage.js';
+import { db, storage, AccountCacheNotStoredError } from '../../pwa/js/storage.js';
 
 const PREFIX = 'yoyo_';
 const OWNER = 'user-abc';
@@ -52,7 +52,9 @@ const SESSION_DB = {
  * `profile`, `energy`: the rows (null: none yet, a new account). `sessionRows`:
  * the sessions table; an insert that goes through is added to it.
  * `onSessionsQuery`: runs as the sessions query is answered (another tab,
- * meanwhile).
+ * meanwhile). `server.insertGate`: a promise the inserts wait for (one that
+ * never settles: the app closed while they upload). `server.goneTaskId`: a
+ * task the table no longer has (an insert linking it fails, BUG-151).
  */
 function makeServer({ profile = PROFILE_DB, energy = ENERGY_DB, sessionRows = [SESSION_DB], onSessionsQuery } = {}) {
   const server = { inserts: [], insertMode: 'ok', rows: new Map(sessionRows.map(row => [row.id, row])) };
@@ -67,9 +69,15 @@ function makeServer({ profile = PROFILE_DB, energy = ENERGY_DB, sessionRows = [S
       },
       insert: row => {
         server.inserts.push(row);
-        if (server.insertMode === 'fail') return Promise.resolve({ data: null, error: new Error('offline') });
-        server.rows.set(row.id, row);
-        return Promise.resolve({ data: null, error: null });
+        const answer = () => {
+          if (server.insertMode === 'fail') return { data: null, error: new Error('offline') };
+          if (server.goneTaskId && row.task_id === server.goneTaskId) {
+            return { data: null, error: { code: '23503', message: 'violates foreign key constraint "sessions_task_id_fkey"' } };
+          }
+          server.rows.set(row.id, row);
+          return { data: null, error: null };
+        };
+        return server.insertGate ? server.insertGate.then(answer) : Promise.resolve(answer());
       },
     };
     return chain;
@@ -100,6 +108,22 @@ function storageFullFor(...keys) {
   const setItem = Storage.prototype.setItem;
   const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
     if (keys.some(k => key === `${PREFIX}${k}`)) throw new globalThis.DOMException('full', 'QuotaExceededError');
+    return setItem.call(this, key, value);
+  });
+  return () => full.mockRestore();
+}
+
+/**
+ * The sessions write fails, and so does this account's pending list while the
+ * cache holds anyone's data: it fits once a pull that fails has removed it.
+ */
+function storageFullUntilCacheRemoved() {
+  const setItem = Storage.prototype.setItem;
+  const cacheHeld = () => ['user', 'tasks', 'sessions', 'energy'].some(k => localStorage.getItem(PREFIX + k) !== null);
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+    if (key === `${PREFIX}sessions` || (key === `${PREFIX}sessionSyncPending:${OWNER}` && cacheHeld())) {
+      throw new globalThis.DOMException('full', 'QuotaExceededError');
+    }
     return setItem.call(this, key, value);
   });
   return () => full.mockRestore();
@@ -165,7 +189,7 @@ describe.each([
     storageBack();
 
     expectNoOnesCache();
-    // What fails on main is above (the pull went on, and theirs stayed
+    // What fails before #355 is above (the pull went on, and theirs stayed
     // under this account's user); this is the retry, storage back.
     expect(await nextPullSends()).toEqual([]);
     expect(lsGet('user')?.id).toBe(OWNER);
@@ -356,5 +380,110 @@ describe('BUG-224: no one\'s user in the cache, storage full', () => {
     storageBack();
 
     expectNoOnesCache();
+  });
+});
+
+// #356 review: the session only the cache marked as waiting (BUG-224's case)
+// was sent, but if its upload failed it was still lost: the failure looked it
+// up by id in the cache the pull had removed, and the pending list, which
+// could not be written while the cache held its data, was not written again.
+describe('BUG-226: a pull that fails, the session only the cache marked as waiting', () => {
+  const PENDING = `sessionSyncPending:${OWNER}`;
+  function cacheOnlySession(session = makeSession('own-cacheonly')) {
+    lsSet('user', { id: OWNER, name: 'Alice' });
+    lsSet('sessions', [session]);
+    server = makeServer({ onSessionsQuery: () => lsSet('user', { id: GUEST, name: 'Guest' }) });
+  }
+
+  it('its upload failing once there is room again: kept in the pending list, and the next pull sends it', async () => {
+    cacheOnlySession();
+    server.insertMode = 'fail';
+    let answer;
+    server.insertGate = new Promise(resolve => { answer = resolve; });
+    const storageBack = storageFullFor('sessions', PENDING);
+    await expect(db.loadFromRemote(OWNER)).rejects.toThrow(AccountCacheNotStoredError);
+    storageBack();
+    answer();
+    await flush();
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['own-cacheonly']);
+    server.insertMode = 'ok';
+    server.insertGate = null;
+    await nextPullSends();
+    expect(server.rows.has('own-cacheonly')).toBe(true);
+    expect(ids(lsGet('sessions'))).toEqual(['own-cacheonly', 'x1']);
+  });
+
+  it('the pending list fitting once the cache is removed: written then, before its upload settles', async () => {
+    cacheOnlySession();
+    server.insertGate = new Promise(() => {});   // the app closed while it uploads
+    const storageBack = storageFullUntilCacheRemoved();
+    await expect(db.loadFromRemote(OWNER)).rejects.toThrow(AccountCacheNotStoredError);
+    await flush();
+    storageBack();
+
+    expectNoOnesCache();
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['own-cacheonly']);
+  });
+
+  // One added to the pending list meanwhile (its save, in another tab of this
+  // account, is sending it) stays there too.
+  it('the pending list written again: it keeps one added meanwhile', async () => {
+    const realSetItem = Storage.prototype.setItem;
+    lsSet('user', { id: OWNER, name: 'Alice' });
+    lsSet('sessions', [makeSession('own-cacheonly')]);
+    server = makeServer({
+      onSessionsQuery: () => {
+        lsSet('user', { id: GUEST, name: 'Guest' });
+        realSetItem.call(localStorage, `${PREFIX}${PENDING}`, JSON.stringify({ ownerId: OWNER, value: [makeSession('added-meanwhile')] }));
+      },
+    });
+    server.insertGate = new Promise(() => {});
+    const storageBack = storageFullUntilCacheRemoved();
+    await expect(db.loadFromRemote(OWNER)).rejects.toThrow(AccountCacheNotStoredError);
+    await flush();
+    storageBack();
+
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['added-meanwhile', 'own-cacheonly']);
+    expect(server.inserts.map(row => row.id)).toEqual(['own-cacheonly']);
+  });
+
+  // BUG-151's retry (the link dropped) needs the cache to say the task is
+  // gone; with the cache removed it waits for the next pull.
+  it('its task deleted, the upload failing for it: kept, and the next pull sends it without the link', async () => {
+    const GONE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    cacheOnlySession({ ...makeSession('own-cacheonly'), taskId: GONE });
+    server.goneTaskId = GONE;
+    let answer;
+    server.insertGate = new Promise(resolve => { answer = resolve; });
+    const storageBack = storageFullFor('sessions', PENDING);
+    await expect(db.loadFromRemote(OWNER)).rejects.toThrow(AccountCacheNotStoredError);
+    storageBack();
+    answer();
+    await flush();
+    expect(server.rows.has('own-cacheonly')).toBe(false);
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['own-cacheonly']);
+
+    server.insertGate = null;
+    await nextPullSends();
+    expect(server.rows.get('own-cacheonly')?.task_id).toBeNull();
+  });
+
+  // As before: a pull that stored the cache looks the session up there, so
+  // one undone here while its upload ran is not put back to wait.
+  it('a pull that stored the cache: one undone here while its upload ran, the upload failing, is not put back', async () => {
+    lsSet('user', { id: OWNER, name: 'Alice' });
+    lsSet('sessions', [makeSession('own-cacheonly')]);
+    server.insertMode = 'fail';
+    let answer;
+    server.insertGate = new Promise(resolve => { answer = resolve; });
+    const { backfilled } = await db.loadFromRemote(OWNER);
+    const page = storage.getSessions({ forPage: true });
+    storage.saveSessions(page.filter(session => session.id !== 'own-cacheonly'), OWNER);
+    answer();
+    await backfilled;
+
+    expect(ids(lsGet('sessions'))).toEqual(['x1']);
+    expect(ids(lsGet(PENDING)?.value)).toEqual([]);
   });
 });
