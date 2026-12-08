@@ -319,12 +319,21 @@
 ## Done
 
 - [x] **BUG-219** `saveEnergy()`、`writeProfileSnapshot()` 不遷移 v1.21 的全域待同步快照：寫入帳號專屬的快照後，全域的留著，之後的拉取可能送出它（#351 的獨立 review，2026-12-07；main 上原本就有；P3；v1.42.52）
-  - 情況：`loadOwnerPendingSnapshot()` 只在沒有帳號專屬的快照時遷移全域的（v1.21 之前的版本留下）。寫入帳號專屬的、上傳成功後清掉它，下一次拉取就遷移全域的、送出舊的值：伺服器與快取回到舊的。只在拉取遷移它之前存的才會碰到。
-  - 修正（`storage.js`）：寫入帳號專屬的快照時，全域的若是這個帳號的就移除（`dropLegacyPendingSnapshot()`）；是另一個帳號的就留著。
-    - 個人資料（`writeProfileSnapshot()`，`saveUser()`、`saveUserAndSync()`、取消的恢復都經過它）：移除的全域快照裡的「不上排行榜」選擇照樣保留（PRO-014E2，`keepLegacyLeaderboardOptOut()`）。
-    - 能量：新的 `writeEnergySnapshot()`，`saveEnergy()` 與取消的恢復（`recoverPendingSessionDeletions()`）都經過它。
-  - 測試（新的 `tests/integration/bug219-legacy-snapshots.test.js`，8 個）：能量與個人資料，上傳成功或失敗，之後兩次拉取都只送新的值；取消的恢復也移除它；另一個帳號的全域快照留著；舊的個人資料裡的「不上排行榜」選擇保留。
-  - 變異測試：6 種都被抓到：個人資料不移除全域的、移除時不保留選擇、連另一個帳號的也移除、能量不移除全域的、恢復時直接寫入、讀出全域的卻不移除。
+  - 情況：`loadOwnerPendingSnapshot()` 只在沒有帳號專屬的快照時遷移全域的。寫入帳號專屬的、上傳成功後清掉它，下一次讀取（拉取，或同步狀態 `getPendingSyncSummary()`、`energyWaiting()`）就遷移全域的，之後的拉取送出舊的值：伺服器與快取回到舊的。
+    - 全域快照只有 v1.21 的預覽版（沒有正式發布）寫過：v1.20.6 沒有這兩個 key，v1.21.0（068af89）一開始就寫帳號專屬的。所以只有執行過預覽版的裝置會有，實際上幾乎碰不到。
+    - #362 的獨立 review：v1.21.0 到 v1.42.51 的版本在全域快照還在時寫入帳號專屬的，裝置上就同時有兩個：拉取送出帳號專屬的、清掉它，同一次（能量）或下一次讀取（個人資料）就遷移全域的，再下一次拉取送出舊的（probe P-RESIDUAL-ENERGY／PROFILE；main 與 PR 第一版相同）。
+  - 修正（`storage.js`）：這個帳號的全域快照（`dropOwnersLegacySnapshot()`；另一個帳號的留著），在這些時候移除：
+    - 這個帳號較新的快照存下時（`writeOwnerPendingSnapshot()`；`writeProfileSnapshot()` 與新的 `writeEnergySnapshot()` 都經過它，`saveUser()`、`saveUserAndSync()`、`saveEnergy()` 與取消的恢復 `recoverPendingSessionDeletions()` 都用這兩個）。存不下（空間滿）時不移除：PR 第一版先移除再寫，兩個都沒留下，下一次拉取不送、以伺服器的值寫回這裡（Codex，#362）。
+    - 較新的值上傳成功時（`settleOwnerPendingSnapshot()`）：快照存不下時，靠這個移除。
+    - 讀取時已經有這個帳號的快照（`loadOwnerPendingSnapshot()`，只限個人資料與能量）：舊版本留下兩個的情況。
+    - 移除的全域快照裡沒送出的「不上排行榜」選擇照樣保留（PRO-014E2，`keepLegacyLeaderboardOptOut()`）。
+    - 空間滿、新的快照存不下、上傳也失敗時，全域的（舊的值）留著，下一次拉取送出它，和 main 相同；最新的值在這種情況本來就會遺失。
+  - 測試（新的 `tests/integration/bug219-legacy-snapshots.test.js`，19 個，13 個在 main 上失敗、5 個在 PR 第一版失敗）：
+    - 能量與個人資料存在這裡，上傳成功或失敗：之後兩次拉取都只送新的值；取消的恢復（能量與個人資料）也移除它；舊的個人資料裡的「不上排行榜」選擇保留。
+    - 空間滿、這個帳號的快照存不下：上傳失敗時全域的不先移除；上傳成功時才移除，之後的拉取不再送。
+    - 同時有兩個：之後的拉取只送這個帳號的；同步狀態先讀到時也移除，保留選擇。
+    - 另一個帳號的全域快照，各種情況都留著。
+  - 變異測試：13 種都被抓到：先移除再寫、存下後不移除、上傳成功後不移除、移除時不保留選擇、連另一個帳號的也移除、讀取時不移除（或只移除個人資料、只移除能量）、`saveUser()`／`saveUserAndSync()`／`saveEnergy()` 成功時只清自己的、恢復時直接寫入能量或個人資料。
   - 一起處理 #361 的獨立 review 留下的 P3（BUG-221 的後續）：
     - 空間滿、清單寫不進去時，拉取期間完成的紀錄：拉取的 `backfilled` 只等待同步清單裡新增的上傳（`changed.addedPending`，#339 的規則），不等只在快取標記的；同步狀態從 v1.42.50 起算它，`_reportSyncResult`、開機的 `_reportBootLoadLeftovers` 在上傳結束前讀到 1 筆，顯示同步失敗並設 `_needsResync`，上傳稍後成功也不更新。修正：`backfilled` 也等 `changed.added` 裡的上傳（`_sessionInserts`）。測試 2 個（`bug221-cache-marked-summary.test.js`）：上傳成功，拉取等它、結束時不算；上傳失敗，結束時算 1 筆。兩個在 v1.42.50 都失敗。
     - 測試缺口：已確認（`remoteConfirmedAt`）、還沒清掉的取消紀錄，它的紀錄仍在快取標記或待同步清單時，同步狀態不算它（拉取也不送，`filterDeletedSessions` 排除所有取消紀錄）。補 2 個測試（也確認拉取不送出）；「只排除還沒確認的」變異現在被抓到。

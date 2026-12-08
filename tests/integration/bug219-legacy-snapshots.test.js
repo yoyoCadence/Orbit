@@ -66,6 +66,20 @@ async function pull() {
   await (await db.loadFromRemote(OWNER)).backfilled;
 }
 
+/** These keys cannot be stored (storage full) while `run` runs. */
+async function storageFull(keys, run) {
+  const setItem = Storage.prototype.setItem;
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+    if (keys.some(k => key === `${PREFIX}${k}`)) throw new globalThis.DOMException('full', 'QuotaExceededError');
+    return setItem.call(this, key, value);
+  });
+  try {
+    return await run();
+  } finally {
+    full.mockRestore();
+  }
+}
+
 let server;
 beforeEach(() => {
   localStorage.clear();
@@ -172,5 +186,133 @@ describe('BUG-219: the profile saved here over a v1.21 global snapshot of this a
 
     expect(lsGet('profileSyncPending')).toBeNull();
     expect(lsGet(`leaderboardOptOutPending:${OWNER}`)).toEqual({ ownerId: OWNER });
+  });
+});
+
+// #362 review (Codex): removed before the new one was stored, storage full,
+// neither was left. Now it goes once the new one is stored, or sent.
+describe('#362 review: this account\'s own snapshot cannot be stored (storage full)', () => {
+  it('energy, its upload failing: the global one is not removed first', async () => {
+    lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
+    server.upsertMode = 'fail';
+    await storageFull([`energySyncPending:${OWNER}`], async () => {
+      storage.saveEnergy(energy(30), OWNER);
+      await flush();
+    });
+
+    expect(lsGet('energySyncPending')).toEqual({ ownerId: OWNER, value: energy(60) });
+  });
+
+  it('energy, its upload going through: then it goes, and no pull sends it', async () => {
+    lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
+    await storageFull([`energySyncPending:${OWNER}`], async () => {
+      storage.saveEnergy(energy(30), OWNER);
+      await flush();
+    });
+    expect(server.energyUpserts).toEqual([30]);
+    expect(lsGet('energySyncPending')).toBeNull();
+
+    await pull();
+    expect(server.energyUpserts).toEqual([30]);
+  });
+
+  it('the profile, saved through saveUserAndSync, its upload failing: the global one is not removed first', async () => {
+    lsSet('profileSyncPending', { ownerId: OWNER, value: user(100) });
+    server.upsertMode = 'fail';
+    await storageFull([`profileSyncPending:${OWNER}`], async () => {
+      await expect(storage.saveUserAndSync(user(200))).rejects.toThrow('offline');
+    });
+
+    expect(lsGet('profileSyncPending')).toEqual({ ownerId: OWNER, value: user(100) });
+  });
+
+  it('the profile, saved through saveUserAndSync, its upload going through: then it goes', async () => {
+    lsSet('profileSyncPending', { ownerId: OWNER, value: user(100) });
+    await storageFull([`profileSyncPending:${OWNER}`], async () => {
+      await storage.saveUserAndSync(user(200));
+    });
+    expect(lsGet('profileSyncPending')).toBeNull();
+
+    await pull();
+    expect(server.profileUpserts).toEqual([200]);
+  });
+
+  it('the profile saved here, its upload going through: it goes, an opt-out it held kept', async () => {
+    lsSet('profileSyncPending', { ownerId: OWNER, value: { ...user(100), isPublic: false } });
+    await storageFull([`profileSyncPending:${OWNER}`], async () => {
+      storage.saveUser(user(200));
+      await flush();
+    });
+
+    expect(lsGet('profileSyncPending')).toBeNull();
+    expect(lsGet(`leaderboardOptOutPending:${OWNER}`)).toEqual({ ownerId: OWNER });
+  });
+
+  it('the global one another account\'s: left for that account', async () => {
+    lsSet('energySyncPending', { ownerId: 'user-b', value: energy(60) });
+    await storageFull([`energySyncPending:${OWNER}`], async () => {
+      storage.saveEnergy(energy(30), OWNER);
+      await flush();
+    });
+
+    expect(lsGet('energySyncPending')).toEqual({ ownerId: 'user-b', value: energy(60) });
+  });
+});
+
+// #362 review: builds from v1.21.0 on wrote the account's own snapshot while
+// a global one (v1.21 pre-release) was there. The pull sent the account's own
+// and cleared it; the next read migrated the global one and sent it.
+describe('#362 review: this account holds both its own snapshot and an older global one', () => {
+  it('energy: the next pulls send its own only', async () => {
+    lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
+    lsSet(`energySyncPending:${OWNER}`, { ownerId: OWNER, value: energy(30) });
+    lsSet('energy', energy(30));
+
+    await pull();
+    await pull();
+    expect(server.energyUpserts).toEqual([30]);
+    expect(server.energy.current_energy).toBe(30);
+    expect(lsGet('energySyncPending')).toBeNull();
+    expect(getPendingSyncSummary(OWNER).energy).toBe(false);
+  });
+
+  it('the profile: likewise', async () => {
+    lsSet('profileSyncPending', { ownerId: OWNER, value: user(100) });
+    lsSet(`profileSyncPending:${OWNER}`, { ownerId: OWNER, value: user(200) });
+    lsSet('user', user(200));
+
+    await pull();
+    await pull();
+    expect(server.profileUpserts).toEqual([200]);
+    expect(server.profile.total_xp).toBe(200);
+  });
+
+  it('read by the sync status first: the global one goes, an opt-out it held kept', () => {
+    lsSet('profileSyncPending', { ownerId: OWNER, value: { ...user(100), isPublic: false } });
+    lsSet(`profileSyncPending:${OWNER}`, { ownerId: OWNER, value: user(200) });
+
+    expect(getPendingSyncSummary(OWNER).profile).toBe(true);
+    expect(lsGet('profileSyncPending')).toBeNull();
+    expect(lsGet(`leaderboardOptOutPending:${OWNER}`)).toEqual({ ownerId: OWNER });
+  });
+
+  it('another account\'s global one: left for that account', () => {
+    lsSet('energySyncPending', { ownerId: 'user-b', value: energy(60) });
+    lsSet(`energySyncPending:${OWNER}`, { ownerId: OWNER, value: energy(30) });
+
+    expect(getPendingSyncSummary(OWNER).energy).toBe(true);
+    expect(lsGet('energySyncPending')).toEqual({ ownerId: 'user-b', value: energy(60) });
+  });
+});
+
+describe('#362 review: an undo\'s recovery writes the profile too', () => {
+  it('over a global profile snapshot of this account: it goes', () => {
+    lsSet('profileSyncPending', { ownerId: OWNER, value: user(100) });
+    lsSet('energy', energy(50));
+    recordSessionDeletion(OWNER, 's-gone', '2026-07-17T01:00:00.000Z', { targetTotalXP: 120, targetEnergyCurrent: 40 });
+    recoverPendingSessionDeletions(OWNER);
+
+    expect(lsGet(`profileSyncPending:${OWNER}`).value.totalXP).toBe(120);
+    expect(lsGet('profileSyncPending')).toBeNull();
   });
 });
