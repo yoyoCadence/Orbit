@@ -307,6 +307,8 @@ describe('#362 review: this account holds both its own snapshot and an older glo
 
 // #362 review (Codex): the opt-out a global profile snapshot held could not be
 // stored (storage full), and the snapshot, the only thing holding it, went.
+// Here only the opt-out's key fails, so removing the global one frees nothing
+// it can use: the global one is put back.
 describe('#362 review: the opt-out a global profile snapshot holds cannot be stored', () => {
   const OPT_OUT = `leaderboardOptOutPending:${OWNER}`;
   const holdingOptOut = { ownerId: OWNER, value: { ...user(100), isPublic: false } };
@@ -346,6 +348,92 @@ describe('#362 review: the opt-out a global profile snapshot holds cannot be sto
   });
 });
 
+/** Fills localStorage up to jsdom's real quota: not one more character fits. */
+function fillStorage() {
+  let lo = 0;
+  let hi = 6_000_000;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    try { localStorage.setItem('zz_fill', 'x'.repeat(mid)); lo = mid; } catch { hi = mid - 1; }
+  }
+  localStorage.setItem('zz_fill', 'x'.repeat(lo));
+  expect(() => localStorage.setItem('z', 'x')).toThrow();
+}
+
+// #362 second review: the opt-out could not be stored because storage was
+// full, and the global snapshot was kept whole for it. Once this account's own
+// snapshot was cleared, a pull migrated it and sent it, putting back the older
+// XP (never recomputed from sessions). isPublic defaults to false, so most
+// global snapshots hold one. Removing it frees the space the opt-out needs.
+describe('#362 review: storage full, the global one holding an opt-out', () => {
+  const OPT_OUT = `leaderboardOptOutPending:${OWNER}`;
+  const holdingOptOut = { ownerId: OWNER, value: { ...user(100), isPublic: false } };
+  let optOutSent;
+  beforeEach(() => {
+    optOutSent = 0;
+    const base = mockFrom.getMockImplementation();
+    mockFrom.mockImplementation(name => {
+      const chain = base(name);
+      if (name !== 'profiles') return chain;
+      const update = { eq: () => update, select: () => { optOutSent += 1; return Promise.resolve({ data: [{ user_id: OWNER }], error: null }); } };
+      return { ...chain, update: () => update };
+    });
+  });
+
+  it('the profile saved here, its upload going through: the opt-out is kept, the older one never sent', async () => {
+    lsSet('profileSyncPending', holdingOptOut);
+    fillStorage();
+    storage.saveUser(user(200));
+    await flush();
+
+    expect(server.profileUpserts).toEqual([200]);
+    expect(lsGet('profileSyncPending')).toBeNull();
+    expect(lsGet(OPT_OUT)).toEqual({ ownerId: OWNER });
+
+    await pull();
+    expect(server.profileUpserts).toEqual([200]);
+    expect(server.profile.total_xp).toBe(200);
+    expect(optOutSent).toBe(1);
+  });
+
+  it('the opt-out fitting only once it is removed: it does not come back', async () => {
+    lsSet('profileSyncPending', holdingOptOut);
+    lsSet(`profileSyncPending:${OWNER}`, { ownerId: OWNER, value: user(200), fields: 'pro014e2' });
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === PREFIX + OPT_OUT && this.getItem(`${PREFIX}profileSyncPending`) !== null) {
+        throw new globalThis.DOMException('full', 'QuotaExceededError');
+      }
+      return setItem.call(this, key, value);
+    });
+    try {
+      getPendingSyncSummary(OWNER);
+    } finally {
+      full.mockRestore();
+    }
+
+    expect(lsGet(OPT_OUT)).toEqual({ ownerId: OWNER });
+    expect(lsGet('profileSyncPending')).toBeNull();
+  });
+
+  it('read by the sync status with this account\'s own: likewise', async () => {
+    lsSet('profileSyncPending', holdingOptOut);
+    lsSet(`profileSyncPending:${OWNER}`, { ownerId: OWNER, value: user(200), fields: 'pro014e2' });
+    lsSet('user', user(200));
+    fillStorage();
+    expect(getPendingSyncSummary(OWNER).profile).toBe(true);
+
+    expect(lsGet('profileSyncPending')).toBeNull();
+    expect(lsGet(OPT_OUT)).toEqual({ ownerId: OWNER });
+
+    await pull();
+    await pull();
+    expect(server.profileUpserts).toEqual([200]);
+    expect(server.profile.total_xp).toBe(200);
+    expect(optOutSent).toBe(1);
+  });
+});
+
 describe('#362 review: an undo\'s recovery writes the profile too', () => {
   it('over a global profile snapshot of this account: it goes', () => {
     lsSet('profileSyncPending', { ownerId: OWNER, value: user(100) });
@@ -355,5 +443,33 @@ describe('#362 review: an undo\'s recovery writes the profile too', () => {
 
     expect(lsGet(`profileSyncPending:${OWNER}`).value.totalXP).toBe(120);
     expect(lsGet('profileSyncPending')).toBeNull();
+  });
+});
+
+describe('#362 review: only a global snapshot of this account, nothing newer', () => {
+  it('energy: the pull moves it to this account and sends it, once', async () => {
+    lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
+
+    await pull();
+    expect(server.energyUpserts).toEqual([60]);
+    expect(server.energy.current_energy).toBe(60);
+    expect(lsGet('energySyncPending')).toBeNull();
+    expect(lsGet(`energySyncPending:${OWNER}`)).toBeNull();
+
+    await pull();
+    expect(server.energyUpserts).toEqual([60]);
+  });
+
+  it('profile, read for the sync status first: likewise', async () => {
+    lsSet('profileSyncPending', { ownerId: OWNER, value: user(300) });
+    expect(getPendingSyncSummary(OWNER).profile).toBe(true);
+
+    await pull();
+    expect(server.profileUpserts).toEqual([300]);
+    expect(lsGet('profileSyncPending')).toBeNull();
+    expect(lsGet(`profileSyncPending:${OWNER}`)).toBeNull();
+
+    await pull();
+    expect(server.profileUpserts).toEqual([300]);
   });
 });

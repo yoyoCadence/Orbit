@@ -132,14 +132,21 @@ function writeEnergySnapshot(ownerId, energy) {
  * kept, a pull after the newer one is sent would migrate it and send the older
  * value. It goes once a newer one is stored (#362 review: not before, or with
  * storage full neither would be left), or sent (`settleOwnerPendingSnapshot`).
- * A leaderboard opt-out it held is kept (PRO-014E2); while that cannot be
- * stored (storage full), it stays: the only thing holding it (#362 review).
+ * A leaderboard opt-out it held is kept (PRO-014E2). With storage full, its
+ * own space is what that needs: it goes first, and comes back only while the
+ * opt-out still cannot be stored, the only thing holding it (#362 reviews:
+ * kept whole, it was sent later, putting back the older XP, streak and
+ * shields; isPublic defaults to false, so most of these hold one).
  */
 function dropOwnersLegacySnapshot(baseKey, ownerId) {
   const legacy = get(baseKey);
   if (!ownerId || legacy?.ownerId !== ownerId) return;
-  if (!keepLegacyLeaderboardOptOut(ownerId, legacy)) return;
-  clearPendingSnapshot(baseKey, legacy);
+  if (keepLegacyLeaderboardOptOut(ownerId, legacy)) {
+    clearPendingSnapshot(baseKey, legacy);
+    return;
+  }
+  remove(baseKey);
+  if (!keepLegacyLeaderboardOptOut(ownerId, legacy)) set(baseKey, legacy);
 }
 
 /** Stores the owner's pending snapshot; returns its key. */
