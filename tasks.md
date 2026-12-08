@@ -332,6 +332,12 @@
 
 ## In Progress
 
+- [ ] **BUG-236** #370 獨立 review 的 P3（2026-12-08；v1.42.60 的後續）
+  - 拉取送出的舊選擇，較早那次儲存的上傳之後才確認，又把選擇放回 key，下一次拉取再送一次（probe R3）。
+  - 選擇的記錄存不下時只記在記憶體；在 BUG-227 的情況裡這幾乎是一般情況，重新載入之後舊選擇仍會送出。
+  - 拉取依選擇的記錄擋下 key 的那一半，沒有測試抓得到（delta review 的變異 Ma、Mb）。
+  - 一起記下：BUG-228 的取代遇到連續兩次存不下（probe R10），以及新的快照覆寫不了較舊的快照時送出舊值（probe R9）。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
