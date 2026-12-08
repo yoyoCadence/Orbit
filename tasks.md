@@ -32,11 +32,6 @@
   - 跨帳號的資料寫入，所以要先確認。可能碰不到的原因：Supabase 的登入狀態在分頁之間共用；另一個帳號寫入使用者時，舊分頁收到 storage 事件、或回到前景時，會重新載入（HW-112D(b)）。要碰到，舊分頁得在這之前寫入使用者（例如開機時的 `processYesterdayStreak`、XP 的儲存）。
   - 方向：先以兩個分頁的 e2e 或 probe 確認碰得到；碰得到的話，像任務、紀錄、能量的儲存一樣（`refusesStoredOwner()`），快取是別的帳號時不寫，並讓頁面知道。
 
-- [ ] **BUG-222** 空間滿時新增的任務（快取與待同步快照都寫不進去），上傳確認後在這裡刪除：刪除不會送出，任務留在伺服器上，之後的拉取把它帶回來（#354 的第二次獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
-  - 情況：`saveTasks()` 的快取寫不進去時不更新頁面記得的清單（`rememberPageTasks()`），讓下一次儲存仍看得到這裡的修改；新增的任務只記在 `_unstoredTaskChanges`。上傳確認後 `forgetConfirmedTaskChanges()` 忘掉它，頁面記得的清單也沒有它：之後在這裡刪除時，`removedIds` 是空的，儲存什麼都不送、不寫快照，同步狀態也顯示沒有等著的。伺服器與其他裝置留著它，空間恢復後的拉取把它寫回這裡。
-  - 空間通常就是這樣滿的（新增任務讓快取與快照都變大），所以比 BUG-217 的情況更可能碰到。
-  - 方向：上傳確認、忘掉記住的修改時，也把它記進頁面記得的清單（只有在快取寫不進去時才需要）。先寫測試確認現況（probe P-2、P-2b：刪除時空間恢復或仍滿，都不送出）。
-
 - [ ] **BUG-223** 拉取期間、空間滿時新增的任務（快取與待同步快照都寫不進去、上傳也失敗）：拉取寫回時不留它，app 重新讀取後就沒有它，下一次儲存還把它當成刪除送出，任務在這裡與伺服器上都不見（#354 的第二次獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
   - 情況：快取有任務清單時，`loadFromRemote()` 只以快取的版本留下這裡等著上傳的任務（`cachedTaskById`）；只記在 `_unstoredTaskChanges` 的（快取寫不進去）不在裡面，拉取寫回的清單沒有它。app 重新讀取後頁面也沒有它，下一次儲存把這個記住的變更當成清單已經沒有的，以刪除送出（`removedIds`）。同步狀態顯示沒有等著的。
   - 是 BUG-217 在 #354 第二次 review 修正的情況（等著的刪除被拉取留下）在新增這一側的鏡像，需要很窄的時間點。
@@ -324,6 +319,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-222** 空間滿時新增的任務（快取與待同步快照都寫不進去），上傳確認後在這裡刪除：刪除不會送出，任務留在伺服器上，之後的拉取把它帶回來（#354 的第二次獨立 review 以 probe 確認，2026-12-07；main 上原本就有）
+  - 情況：`saveTasks()` 的快取寫不進去時不更新頁面記得的清單（`rememberPageTasks()`），讓下一次儲存仍看得到這裡的修改；新增的任務只記在 `_unstoredTaskChanges`。上傳確認後 `forgetConfirmedTaskChanges()` 忘掉它，頁面記得的清單也沒有它：之後在這裡刪除時，`removedIds` 是空的，儲存什麼都不送、不寫快照，同步狀態也顯示沒有等著的。伺服器與其他裝置留著它，空間恢復後的拉取把它寫回這裡。
+  - 空間通常就是這樣滿的（新增任務讓快取與快照都變大），所以比 BUG-217 的情況更可能碰到。
+  - 方向：上傳確認、忘掉記住的修改時，也把它記進頁面記得的清單（只有在快取寫不進去時才需要）。先寫測試確認現況（probe P-2、P-2b：刪除時空間恢復或仍滿，都不送出）。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
