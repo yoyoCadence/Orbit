@@ -311,17 +311,23 @@
 
 ## In Progress
 
-- [ ] **BUG-219** `saveEnergy()`、`writeProfileSnapshot()` 不遷移 v1.21 的全域待同步快照：寫入帳號專屬的快照後，全域的留著，之後的拉取可能送出它（#351 的獨立 review，2026-12-07；main 上原本就有；P3）
-  - 情況：只有在拉取遷移之前存的才會碰到（v1.21 之前的版本留下的全域快照，之後每次拉取都會遷移）。probe P-LEGACY-ENERGY：PR 版本第二次拉取後伺服器與快取 60（舊的），`getPendingSyncSummary().energy` 一直是 true。實際上幾乎碰不到。
-  - 方向：像 `saveOwnerPendingTasks()` 一樣，寫入時遷移或清掉全域的。
-  - 一起處理 #361 的獨立 review 留下的 P3（BUG-221 的後續）：空間滿、拉取期間完成的紀錄上傳還在進行時，`backfilled` 不等它，同步狀態卻已經算它，橫幅顯示同步失敗直到下一次同步；已確認、還沒清掉的取消紀錄，它的紀錄仍在清單或快取標記時，同步狀態不算它，沒有測試。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-219** `saveEnergy()`、`writeProfileSnapshot()` 不遷移 v1.21 的全域待同步快照：寫入帳號專屬的快照後，全域的留著，之後的拉取可能送出它（#351 的獨立 review，2026-12-07；main 上原本就有；P3；v1.42.51）
+  - 情況：`loadOwnerPendingSnapshot()` 只在沒有帳號專屬的快照時遷移全域的（v1.21 之前的版本留下）。寫入帳號專屬的、上傳成功後清掉它，下一次拉取就遷移全域的、送出舊的值：伺服器與快取回到舊的。只在拉取遷移它之前存的才會碰到。
+  - 修正（`storage.js`）：寫入帳號專屬的快照時，全域的若是這個帳號的就移除（`dropLegacyPendingSnapshot()`）；是另一個帳號的就留著。
+    - 個人資料（`writeProfileSnapshot()`，`saveUser()`、`saveUserAndSync()`、取消的恢復都經過它）：移除的全域快照裡的「不上排行榜」選擇照樣保留（PRO-014E2，`keepLegacyLeaderboardOptOut()`）。
+    - 能量：新的 `writeEnergySnapshot()`，`saveEnergy()` 與取消的恢復（`recoverPendingSessionDeletions()`）都經過它。
+  - 測試（新的 `tests/integration/bug219-legacy-snapshots.test.js`，8 個）：能量與個人資料，上傳成功或失敗，之後兩次拉取都只送新的值；取消的恢復也移除它；另一個帳號的全域快照留著；舊的個人資料裡的「不上排行榜」選擇保留。
+  - 變異測試：6 種都被抓到：個人資料不移除全域的、移除時不保留選擇、連另一個帳號的也移除、能量不移除全域的、恢復時直接寫入、讀出全域的卻不移除。
+  - 一起處理 #361 的獨立 review 留下的 P3（BUG-221 的後續）：
+    - 空間滿、清單寫不進去時，拉取期間完成的紀錄：拉取的 `backfilled` 只等待同步清單裡新增的上傳（`changed.addedPending`，#339 的規則），不等只在快取標記的；同步狀態從 v1.42.50 起算它，`_reportSyncResult`、開機的 `_reportBootLoadLeftovers` 在上傳結束前讀到 1 筆，顯示同步失敗並設 `_needsResync`，上傳稍後成功也不更新。修正：`backfilled` 也等 `changed.added` 裡的上傳（`_sessionInserts`）。測試 2 個（`bug221-cache-marked-summary.test.js`）：上傳成功，拉取等它、結束時不算；上傳失敗，結束時算 1 筆。兩個在 v1.42.50 都失敗。
+    - 測試缺口：已確認（`remoteConfirmedAt`）、還沒清掉的取消紀錄，它的紀錄仍在快取標記或待同步清單時，同步狀態不算它（拉取也不送，`filterDeletedSessions` 排除所有取消紀錄）。補 2 個測試（也確認拉取不送出）；「只排除還沒確認的」變異現在被抓到。
 
 - [x] **BUG-221** 只在快取標記為等著上傳的紀錄（BUG-212、BUG-215），同步狀態不算它：顯示已同步，但它不在伺服器上（#352 的獨立 review，2026-12-07；main 上原本就有；P3；v1.42.50）
   - 情況：`getPendingSyncSummary()` 只數待同步清單（`sessionSyncPending:<owner>`）。清單寫不進去（空間滿）時，紀錄只在快取裡標記 `_syncPending`，下一次拉取會送出（BUG-212），但同步狀態不算它：

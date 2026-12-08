@@ -16,7 +16,7 @@ vi.mock('../../pwa/js/supabase.js', () => ({
 }));
 
 import { storage, db, getPendingSyncSummary } from '../../pwa/js/storage.js';
-import { recordSessionDeletion } from '../../pwa/js/platform/sessionDeletionLog.js';
+import { recordSessionDeletion, recordSessionDeletionRemoteConfirmed } from '../../pwa/js/platform/sessionDeletionLog.js';
 
 const PREFIX = 'yoyo_';
 const OWNER = 'user-abc';
@@ -34,15 +34,27 @@ const PROFILE_DB = { user_id: OWNER, name: 'Alice', avatar_url: null, total_xp: 
 const ENERGY_DB = { current_energy: 80, max_energy: 100, last_reset_date: '2026-04-13' };
 
 function makeServer() {
-  const server = { rows: new Map(), insertMode: 'ok', inserts: [] };
+  const server = { rows: new Map(), insertMode: 'ok', inserts: [], waiting: [], onQuery: null };
+  // insertMode 'hold': the insert answers when the test calls answer(i, ok).
+  server.answer = (i, ok) => {
+    const { row, resolve } = server.waiting[i];
+    if (ok) server.rows.set(row.id, row);
+    resolve(ok ? { data: null, error: null } : { data: null, error: new Error('offline') });
+  };
   const sessions = () => {
     const chain = {
       select: () => chain,
       in: () => chain,
       eq: () => chain,
-      order: () => Promise.resolve({ data: [...server.rows.values()], error: null }),
+      order: () => {
+        const run = server.onQuery;
+        server.onQuery = null;
+        run?.();
+        return Promise.resolve({ data: [...server.rows.values()], error: null });
+      },
       insert: row => {
         server.inserts.push(row.id);
+        if (server.insertMode === 'hold') return new Promise(resolve => server.waiting.push({ row, resolve }));
         if (server.insertMode === 'fail') return Promise.resolve({ data: null, error: new Error('offline') });
         server.rows.set(row.id, row);
         return Promise.resolve({ data: null, error: null });
@@ -173,5 +185,77 @@ describe('BUG-221: the sync status, a session only the cache marks as waiting', 
     lsSet('sessions', [marked('s1')]);
 
     expect(getPendingSyncSummary(null)).toMatchObject({ sessions: 0, total: 0 });
+  });
+});
+
+describe('#361 review: a session completed while a pull runs, the pending list full', () => {
+  // Its save's upload is still running when the pull settles: the caller reads
+  // the sync status then (`_reportSyncResult`, the boot's leftovers).
+  async function pullWithSaveDuringIt() {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'hold';
+    let full = null;
+    server.onQuery = () => {
+      const setItem = Storage.prototype.setItem;
+      full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+        if (key === `${PREFIX}${PENDING}`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+        return setItem.call(this, key, value);
+      });
+      storage.saveSessions([makeSession({ id: 'during' }), ...memory], OWNER);
+    };
+    try {
+      const loaded = await db.loadFromRemote(OWNER);
+      let settled = false;
+      const done = loaded.backfilled.then(() => { settled = true; });
+      await flush();
+      return { settled: () => settled, done };
+    } finally {
+      full?.mockRestore();
+    }
+  }
+
+  it('the pull waits for its upload: once it settles, the status no longer counts it', async () => {
+    const { settled, done } = await pullWithSaveDuringIt();
+    expect(lsGet(PENDING)).toBeNull();
+    expect(server.waiting).toHaveLength(1);
+    expect(settled()).toBe(false);
+
+    server.answer(0, true);
+    await done;
+    expect(getPendingSyncSummary(OWNER)).toMatchObject({ sessions: 0, total: 0 });
+  });
+
+  it('its upload failing: the pull settles with it counted as waiting', async () => {
+    const { settled, done } = await pullWithSaveDuringIt();
+    expect(settled()).toBe(false);
+
+    server.answer(0, false);
+    await done;
+    expect(getPendingSyncSummary(OWNER)).toMatchObject({ sessions: 1, total: 1 });
+  });
+});
+
+describe('#361 review: undone here, its deletion confirmed but its entry not cleared yet', () => {
+  // The pull sends no session the deletion log holds, confirmed or not.
+  it('the cache still marking it: counted neither as waiting nor as a deletion', async () => {
+    lsSet('sessions', [marked('s1')]);
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    recordSessionDeletionRemoteConfirmed(OWNER, 's1', '2026-07-17T01:00:01.000Z');
+
+    expect(getPendingSyncSummary(OWNER)).toMatchObject({ sessions: 0, deletions: 0, total: 0 });
+    await (await db.loadFromRemote(OWNER)).backfilled;
+    expect(server.inserts).not.toContain('s1');
+  });
+
+  it('still in the pending list: likewise', async () => {
+    lsSet('sessions', []);
+    lsSet(PENDING, { ownerId: OWNER, value: [makeSession({ id: 's1' })] });
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    recordSessionDeletionRemoteConfirmed(OWNER, 's1', '2026-07-17T01:00:01.000Z');
+
+    expect(getPendingSyncSummary(OWNER)).toMatchObject({ sessions: 0, deletions: 0, total: 0 });
+    await (await db.loadFromRemote(OWNER)).backfilled;
+    expect(server.inserts).not.toContain('s1');
   });
 });

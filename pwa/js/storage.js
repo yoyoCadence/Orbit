@@ -117,6 +117,30 @@ function writeProfileSnapshot(ownerId, user) {
   const pending = createProfileSnapshot(ownerId, user);
   if (key) {
     keepLegacyLeaderboardOptOut(ownerId, get(key));
+    keepLegacyLeaderboardOptOut(ownerId, dropLegacyPendingSnapshot(PROFILE_SYNC_PENDING_KEY, ownerId));
+    set(key, pending);
+  }
+  return { key, pending };
+}
+
+/**
+ * BUG-219: the owner's v1.21 global snapshot (see loadOwnerPendingSnapshot) is
+ * older than the one written now, which replaces it: it goes, or a pull after
+ * the new one is sent would migrate it and send the older value. Returns it.
+ */
+function dropLegacyPendingSnapshot(baseKey, ownerId) {
+  const legacy = get(baseKey);
+  if (!ownerId || legacy?.ownerId !== ownerId) return null;
+  clearPendingSnapshot(baseKey, legacy);
+  return legacy;
+}
+
+/** The owner's energy snapshot, replacing a v1.21 global one (BUG-219). */
+function writeEnergySnapshot(ownerId, energy) {
+  const key = ownerSyncPendingKey(ENERGY_SYNC_PENDING_KEY, ownerId);
+  const pending = createPendingSnapshot(ownerId, energy);
+  if (key) {
+    dropLegacyPendingSnapshot(ENERGY_SYNC_PENDING_KEY, ownerId);
     set(key, pending);
   }
   return { key, pending };
@@ -825,10 +849,7 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
   set('energy', energy);
   if (unsettledEntries.length) {
     if (user) writeProfileSnapshot(ownerId, user);
-    set(
-      ownerSyncPendingKey(ENERGY_SYNC_PENDING_KEY, ownerId),
-      createPendingSnapshot(ownerId, energy),
-    );
+    writeEnergySnapshot(ownerId, energy);
     // BUG-218 (#353 review): energy written here, as `saveEnergy` marks it.
     markEnergySavedHere(ownerId);
   }
@@ -1402,8 +1423,11 @@ export const db = {
     // this account's own (its pending list, or its cache as the pull started),
     // and one only the cache marked as waiting is in neither any more.
     if (notStored) throw new AccountCacheNotStoredError(userId);
-    // Left waiting for their save's upload (#339 review).
-    const uploading = changed.addedPending.map(s => _sessionInserts.get(s.id)).filter(Boolean);
+    // Left waiting for their save's upload (#339 review); also one only the
+    // cache marks (its list not written, storage full): the sync status counts
+    // it until its upload answers (BUG-221), so the caller reading it when this
+    // settles would report one sent a moment later as failed (#361 review).
+    const uploading = changed.added.map(s => _sessionInserts.get(s.id)).filter(Boolean);
     return { backfilled: Promise.all([...backfills, ...uploading]) };
   },
 
@@ -1940,10 +1964,8 @@ export const storage = {
     const saved = set('energy', e);
     const ownerId = get('user')?.id;
     if (ownerId) markEnergySavedHere(ownerId);
-    const pending = ownerId ? createPendingSnapshot(ownerId, e) : null;
-    const pendingKey = ownerSyncPendingKey(ENERGY_SYNC_PENDING_KEY, ownerId);
-    if (pendingKey) set(pendingKey, pending);
     if (!ownerId) return saved;
+    const { key: pendingKey, pending } = writeEnergySnapshot(ownerId, e);
     db.upsertEnergy(e, ownerId)
       .then(synced => {
         if (synced && pending) clearPendingSnapshot(pendingKey, pending);
