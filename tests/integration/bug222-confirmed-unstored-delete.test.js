@@ -296,6 +296,55 @@ describe('BUG-222: storage full, a task added here, its upload confirmed, then d
 });
 
 describe('BUG-222: another account stored meanwhile, this page not reading its list', () => {
+  // #363 review (Codex): the page read the list again (without it: the cache
+  // never held it) while its upload ran; confirmed after, it was taken for a
+  // task this page had, and the next save deleted it on the server.
+  it('the page reads the list again while its upload runs: the next save does not delete it', async () => {
+    const memory = both(task(1));
+    server.writeMode = 'hold';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], task(2)], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    const page = storage.getTasks();
+    expect(page.map(t => t.name)).toEqual(['t1']);
+    server.writeMode = 'ok';
+    server.heldWrites.splice(0).forEach(release => release());
+    await flush();
+    expect(serverNames()).toEqual(['t1', 't2']);
+
+    storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+    await flush();
+    expect(server.deleted).toEqual([]);
+    expect(serverNames()).toEqual(['t1b', 't2']);
+  });
+
+  it('the page reads the list again while a pull sends it: the next save does not delete it', async () => {
+    const memory = both(task(1));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], task(2)], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    server.writeMode = 'hold';
+    let page;
+    await storageFull(async () => {
+      const pull = db.loadFromRemote(OWNER).catch(() => {});
+      await vi.waitFor(() => expect(server.heldWrites.length).toBe(1));
+      page = storage.getTasks();
+      server.writeMode = 'ok';
+      server.heldWrites.splice(0).forEach(release => release());
+      await pull;
+    }, ['tasks', PENDING]);
+    expect(page.map(t => t.name)).toEqual(['t1']);
+    expect(serverNames()).toEqual(['t1', 't2']);
+
+    storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+    await flush();
+    expect(server.deleted).toEqual([]);
+    expect(serverNames()).toEqual(['t1b', 't2']);
+  });
+
   it('a save of that account\'s tasks does not send it as a delete', async () => {
     const page = both(task(1));
     await storageFull(async () => {
