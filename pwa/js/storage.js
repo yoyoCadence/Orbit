@@ -564,9 +564,13 @@ function taskView(list) {
  * instead, and folds its changes into the cache.
  */
 let _pageTasks = null;
+/** Counts the lists the page read or stored (`rememberPageTasks`). */
+let _pageTaskReads = 0;
 
 function rememberPageTasks(ownerId, list) {
   _pageTasks = { ownerId: ownerId ?? null, view: taskView(list) };
+  _pageTaskReads += 1;
+  _confirmedUnstoredTaskIds.clear();
 }
 
 /** What this page holds for this owner; the cache when it has read nothing of theirs. */
@@ -654,10 +658,60 @@ function mergeSessionsIntoCache(list, seen, cached) {
  * What the page last saved already holds them, so the next save's diff would
  * not see them again; they are kept here, in this page's memory, and sent with every save
  * and before every pull until the server confirms them, or a snapshot that
- * holds them is stored (#335 review). Lost with the page, as the change would
- * have been before the snapshot existed.
+ * holds them is stored (#335 review) with the cache (#363 review). Lost with
+ * the page, as the change would have been before the snapshot existed.
  */
 const _unstoredTaskChanges = new Map();
+/** Per owner, task id → `_pageTaskReads` when the save that recorded its change above ran. */
+const _unstoredTaskReads = new Map();
+/**
+ * Per owner, those of the changes above a stored snapshot holds (only the
+ * cache could not be written, #363 review). The snapshot is the device's:
+ * another tab may since have sent it, or changed or deleted the task in it.
+ * Kept here to see the task deleted here, not to send it after the snapshot.
+ */
+const _unstoredTasksInSnapshot = new Map();
+
+/** Keeps these unstored changes ([id, task or null, read, inSnapshot]) for the owner; none: forgets theirs. */
+function keepUnstoredTaskChanges(ownerId, entries) {
+  if (!entries.length) {
+    _unstoredTaskChanges.delete(ownerId);
+    _unstoredTaskReads.delete(ownerId);
+    _unstoredTasksInSnapshot.delete(ownerId);
+    return;
+  }
+  _unstoredTaskChanges.set(ownerId, new Map(entries.map(([id, task]) => [id, task])));
+  _unstoredTaskReads.set(ownerId, new Map(entries.map(([id, , read]) => [id, read])));
+  _unstoredTasksInSnapshot.set(ownerId, new Set(entries.filter(([, , , held]) => held).map(([id]) => id)));
+}
+
+/** Forgets one unstored change of the owner's. */
+function forgetUnstoredTaskChange(ownerId, id) {
+  const unstored = _unstoredTaskChanges.get(ownerId);
+  unstored?.delete(id);
+  _unstoredTaskReads.get(ownerId)?.delete(id);
+  _unstoredTasksInSnapshot.get(ownerId)?.delete(id);
+  if (unstored && !unstored.size) keepUnstoredTaskChanges(ownerId, []);
+}
+
+/** Whether this page keeps a change of the owner's that no stored snapshot holds. */
+function keepsUnsnapshottedTaskChange(ownerId) {
+  const held = _unstoredTasksInSnapshot.get(ownerId);
+  return [...(_unstoredTaskChanges.get(ownerId)?.keys() ?? [])].some(id => !held?.has(id));
+}
+
+/**
+ * BUG-222: per owner, the tasks whose unstored change (above) the server has
+ * confirmed. What a save compares with (`_pageTasks`) is written only with the
+ * cache, so it may not hold one (added with storage full): deleted here after,
+ * the delete was not seen, nor sent, and a pull brought the task back. A save
+ * sends the delete of one no longer in its list. Until the page reads or
+ * stores a list again (`rememberPageTasks`), which then holds it, or not. One
+ * whose change was recorded before the page read a list again is not
+ * recorded (#363 reviews), whenever it is sent and confirmed: the list read
+ * may not hold it, and the next save would delete it.
+ */
+const _confirmedUnstoredTaskIds = new Map();
 
 /** Forgets the unstored changes the server has now confirmed in this version. */
 function forgetConfirmedTaskChanges(ownerId, sent) {
@@ -666,19 +720,30 @@ function forgetConfirmedTaskChanges(ownerId, sent) {
   const rowOf = task => JSON.stringify(toRow(TASK_FIELDS, task));
   for (const task of sent) {
     const kept = unstored.get(task?.id);
-    if (kept && rowOf(kept) === rowOf(task)) unstored.delete(task.id);
+    if (kept && rowOf(kept) === rowOf(task)) {
+      const recordedInThisRead = _unstoredTaskReads.get(ownerId)?.get(task.id) === _pageTaskReads;
+      forgetUnstoredTaskChange(ownerId, task.id);
+      if (!recordedInThisRead) continue;
+      if (!_confirmedUnstoredTaskIds.has(ownerId)) _confirmedUnstoredTaskIds.set(ownerId, new Set());
+      _confirmedUnstoredTaskIds.get(ownerId).add(task.id);
+    }
   }
-  if (!unstored.size) _unstoredTaskChanges.delete(ownerId);
 }
 
-/** BUG-217: forgets the unstored deletes the server has now confirmed. */
+/**
+ * BUG-217: forgets the unstored deletes the server has now confirmed.
+ * BUG-222: and those tasks among the confirmed ones, however the delete was
+ * sent (with a snapshot too), or every later save would send it again.
+ */
 function forgetConfirmedTaskDeletes(ownerId, deletedIds) {
-  const unstored = _unstoredTaskChanges.get(ownerId);
-  if (!unstored) return;
-  for (const id of deletedIds) {
-    if (unstored.has(id) && unstored.get(id) === null) unstored.delete(id);
+  const confirmed = _confirmedUnstoredTaskIds.get(ownerId);
+  if (confirmed) {
+    for (const id of deletedIds) confirmed.delete(id);
+    if (!confirmed.size) _confirmedUnstoredTaskIds.delete(ownerId);
   }
-  if (!unstored.size) _unstoredTaskChanges.delete(ownerId);
+  for (const id of deletedIds) {
+    if (_unstoredTaskChanges.get(ownerId)?.get(id) === null) forgetUnstoredTaskChange(ownerId, id);
+  }
 }
 
 /**
@@ -710,13 +775,21 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = []) {
     ...(own && Array.isArray(previous.value) ? previous.value : []),
     ...changed,
   ].map(task => task?.id).filter(Boolean));
+  // A task present locally again is no longer a tombstone.
+  const deletedIds = [...new Set([...carried, ...(removedIds ?? [])])]
+    .filter(id => id && !liveIds.has(id));
+  // #363 review (Codex): one waiting that the device's list does not hold,
+  // and not deleted, still waits, as it was: the cache never held it (storage
+  // full), and the page that added it read a list without it since. Dropped,
+  // no one sent it; and the page, trusting the snapshot, did not either.
+  const unlisted = own && Array.isArray(previous.value)
+    ? previous.value.filter(task => task?.id && !liveIds.has(task.id) && !deletedIds.includes(task.id))
+    : [];
   const snapshot = {
     ownerId,
     // A task deleted here since is no longer sent: its tombstone is.
-    value: list.filter(task => waitingIds.has(task?.id)).map(syncableTask),
-    // A task present locally again is no longer a tombstone.
-    deletedIds: [...new Set([...carried, ...(removedIds ?? [])])]
-      .filter(id => id && !liveIds.has(id)),
+    value: [...list.filter(task => waitingIds.has(task?.id)).map(syncableTask), ...unlisted],
+    deletedIds,
   };
   if (!set(key, snapshot)) return null;
   return get(key);
@@ -822,7 +895,8 @@ export function getPendingSyncSummary(ownerId) {
   const deletions = Object.values(deletionLog)
     .filter(entry => !entry.remoteConfirmedAt).length;
   // Also changes kept in this page's memory, their snapshot not stored (BUG-206).
-  const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY) || _unstoredTaskChanges.has(ownerId);
+  // One a stored snapshot held waits with it, if it still does (#363 review).
+  const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY) || keepsUnsnapshottedTaskChange(ownerId);
   const profile = hasSnapshot(PROFILE_SYNC_PENDING_KEY);
   const energy = hasSnapshot(ENERGY_SYNC_PENDING_KEY);
   return {
@@ -1248,12 +1322,19 @@ export const db = {
         if (!upserted) throw new Error('No authenticated task sync session');
         const deleted = await this.deleteTasks(pendingTasks.deletedIds ?? [], userId);
         if (!deleted) throw new Error('No authenticated task sync session');
+        // This page's unstored changes it held, in that version (#363 review).
+        forgetConfirmedTaskChanges(userId, pendingTasks.value ?? []);
+        forgetConfirmedTaskDeletes(userId, pendingTasks.deletedIds ?? []);
         clearPendingSnapshot(pendingTasksKey, pendingTasks);
       } catch (err) {
         console.warn('Could not push pending local tasks before remote load:', err);
         throw err;
       }
     }
+    // #363 review: what this page kept that a stored snapshot held went with
+    // it, above or by another tab, which may have changed or deleted the task
+    // since: this page's copy is not sent after it.
+    for (const id of [...(_unstoredTasksInSnapshot.get(userId) ?? [])]) forgetUnstoredTaskChange(userId, id);
     // Changes a save could not record in its snapshot (storage full): the
     // pull below would overwrite them in the cache (#335 review).
     const unstored = [...(_unstoredTaskChanges.get(userId) ?? [])];
@@ -1844,11 +1925,20 @@ export const storage = {
     // Changes an earlier save could not record (storage full) and the server
     // has not confirmed (deletes included, BUG-217).
     const unstored = _unstoredTaskChanges.get(ownerId);
+    const unstoredReads = _unstoredTaskReads.get(ownerId);
+    const unstoredHeld = _unstoredTasksInSnapshot.get(ownerId);
+    const read = _pageTaskReads;
     // Those of a task deleted since (no longer in the list): sent as deletes
     // below. The cache may never have held one (its write failed too), and the
-    // next pull would bring it back.
-    const unstoredRemovedIds = [...(unstored?.keys() ?? [])]
-      .filter(id => !list.some(task => task?.id === id));
+    // next pull would bring it back. Likewise one the server has confirmed
+    // since, what this page compares with not holding it (BUG-222).
+    // #363 review (Codex): not a change recorded before the page read a list
+    // again (a delete is one still): the list read may not hold it (the cache
+    // never did), and the page has not shown it since.
+    const unstoredRemovedIds = [...new Set([
+      ...[...(unstored ?? [])].filter(([id, task]) => task === null || unstoredReads?.get(id) === read).map(([id]) => id),
+      ...(_confirmedUnstoredTaskIds.get(ownerId) ?? []),
+    ])].filter(id => !list.some(task => task?.id === id));
     // BUG-217 (#354 review): and they stay deleted, even if another tab's pull
     // wrote one back into the cache: kept, the next pull would keep it too,
     // and the snapshot would drop its tombstone (a live task) or this save
@@ -1856,7 +1946,8 @@ export const storage = {
     const merged = mergeTasksIntoCache(list, view, cached).filter(task => !unstoredRemovedIds.includes(task?.id));
     // Not stored (storage full): what this page changed is not in the cache,
     // so the next save must still see it as changed here.
-    if (set('tasks', merged)) rememberPageTasks(ownerId, list);
+    const cacheStored = set('tasks', merged);
+    if (cacheStored) rememberPageTasks(ownerId, list);
     if (!ownerId) return true;
     // Treat the list as unsynced until Supabase confirms it. loadFromRemote
     // overwrites the local task cache wholesale, so without this sidecar any
@@ -1888,16 +1979,31 @@ export const storage = {
     // The device's list now: what waits is sent in its latest version, and a
     // task deleted elsewhere since is not a live one.
     const pendingSnapshot = saveOwnerPendingTasks(ownerId, merged, changed, removedIds);
-    // The stored snapshot now holds every unstored change; otherwise this
-    // page keeps them, deletes included (BUG-217), until the server confirms
-    // them.
-    if (pendingSnapshot || (!changed.length && !removedIds.length)) _unstoredTaskChanges.delete(ownerId);
-    else {
-      _unstoredTaskChanges.set(ownerId, new Map([
-        ...removedIds.map(id => [id, null]),
-        ...changed.map(task => [task.id, syncableTask(task)]),
-      ]));
-    }
+    // The stored snapshot and cache now hold every unstored change; otherwise
+    // this page keeps them, deletes included (BUG-217), until the server
+    // confirms them. The cache too (#363 review): what this page compares
+    // with is written only with it, so a task added here and in the snapshot
+    // only, then deleted here, was not seen as deleted (nor sent), confirmed
+    // or not.
+    // An unstored change carried over keeps the read it was recorded in.
+    // A stored snapshot holds them (#363 review).
+    const held = Boolean(pendingSnapshot);
+    const recorded = (pendingSnapshot && cacheStored) || (!changed.length && !removedIds.length) ? [] : [
+      ...removedIds.map(id => [id, null, _pageTaskReads, held]),
+      ...changed.map(task => [
+        task.id, syncableTask(task), changedIds.has(task.id) ? _pageTaskReads : unstoredReads?.get(task.id), held,
+      ]),
+    ];
+    // #363 review (Codex): one recorded before the page read its list again,
+    // not in it: still sent before every pull until the server confirms it.
+    // Not one a stored snapshot held: the device's snapshot holds it still
+    // (`saveOwnerPendingTasks` keeps it), or it was sent, or deleted, by
+    // another tab since; not this page's to send (#363 reviews).
+    const carried = [...(unstored ?? [])]
+      .filter(([id, task]) => task && !merged.some(t => t?.id === id) && !removedIds.includes(id))
+      .filter(([id]) => !unstoredHeld?.has(id))
+      .map(([id, task]) => [id, task, unstoredReads?.get(id), false]);
+    keepUnstoredTaskChanges(ownerId, [...recorded, ...carried]);
     // Retries the whole backlog (earlier saves' changes and tombstones), not
     // just this save's.
     const upserts = pendingSnapshot?.value ?? changed;
@@ -1907,8 +2013,10 @@ export const storage = {
       db.deleteTasks(deletedIds, ownerId),
     ])
       .then(([upserted, deleted]) => {
-        if (upserted && !pendingSnapshot) forgetConfirmedTaskChanges(ownerId, upserts);
-        if (deleted && !pendingSnapshot) forgetConfirmedTaskDeletes(ownerId, deletedIds);
+        // With a snapshot too: the version sent is compared (#363 review).
+        if (upserted) forgetConfirmedTaskChanges(ownerId, upserts);
+        // A confirmed delete is confirmed whichever save's it was.
+        if (deleted) forgetConfirmedTaskDeletes(ownerId, deletedIds);
         if (upserted && deleted && pendingKey && pendingSnapshot) {
           clearPendingSnapshot(pendingKey, pendingSnapshot);
         }
