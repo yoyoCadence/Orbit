@@ -970,6 +970,19 @@ const isTourTask = task => task?.isTutorial === true || task?.id === TOUR_TASK_I
 
 // ─── Supabase async operations ────────────────────────────────────────────────
 
+/**
+ * BUG-224: a pull could not store the account's data in this device's cache
+ * (storage full) over another's, and left no one's (BUG-220). The app says so
+ * rather than asking to check the connection.
+ */
+export class AccountCacheNotStoredError extends Error {
+  constructor(ownerId) {
+    super('Could not store the account\'s data in this device\'s cache');
+    this.name = 'AccountCacheNotStoredError';
+    this.ownerId = ownerId;
+  }
+}
+
 export class OwnerSessionChangedError extends Error {
   constructor(expectedOwnerId, actualOwnerId = null) {
     super(`Authenticated owner changed during sync (expected ${expectedOwnerId}, received ${actualOwnerId || 'none'})`);
@@ -1351,11 +1364,9 @@ export const db = {
     // upload, stays as it is here; its upload brings the server up to date.
     const keepsCachedEnergy = cacheIsOwners && energyChangedDuringPull(userId, queriedEnergy, get('energy'));
     if (!keepsCachedEnergy && canonicalEnergy) stored.push(set('energy', canonicalEnergy));
-    if (replacing && stored.includes(false)) {
-      ACCOUNT_CACHE_KEYS.forEach(remove);
-      throw new Error('Could not store the account\'s data in this device\'s cache');
-    }
-    if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
+    const notStored = replacing && stored.includes(false);
+    if (notStored) ACCOUNT_CACHE_KEYS.forEach(remove);
+    else if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
 
     // Boot does not wait for these inserts; callers that report sync status
     // await `backfilled` before reading the pending queue.
@@ -1367,6 +1378,10 @@ export const db = {
         console.warn('Could not backfill local session after remote load:', err);
         markSessionSyncPending(s.id, userId);
       }));
+    // BUG-224 (#355 review): sent even when the pull fails below: they are
+    // this account's own (its pending list, or its cache as the pull started),
+    // and one only the cache marked as waiting is in neither any more.
+    if (notStored) throw new AccountCacheNotStoredError(userId);
     // Left waiting for their save's upload (#339 review).
     const uploading = changed.addedPending.map(s => _sessionInserts.get(s.id)).filter(Boolean);
     return { backfilled: Promise.all([...backfills, ...uploading]) };
