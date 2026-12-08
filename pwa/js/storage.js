@@ -252,6 +252,21 @@ function withoutLegacyOptOut(snapshot) {
 }
 
 /**
+ * BUG-236: the owner's profile snapshots no longer hold a legacy opt-out:
+ * superseded by a choice made in settings whose record cannot be stored, or
+ * sent (BUG-239). Stripped, smaller, so it fits with storage full; an upload or
+ * pull sending one still takes it for the one sent (isSnapshotAsSent).
+ */
+function stripLegacyOptOuts(ownerId) {
+  for (const key of [ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, ownerId), PROFILE_SYNC_PENDING_KEY]) {
+    const snapshot = get(key);
+    if (!key || snapshot?.ownerId !== ownerId) continue;
+    const stripped = withoutLegacyOptOut(snapshot);
+    if (JSON.stringify(stripped) !== JSON.stringify(snapshot)) set(key, stripped);
+  }
+}
+
+/**
  * BUG-236: whether the stored snapshot is the one sent, but for a legacy
  * opt-out a choice made in settings may have stripped since
  * (clearLeaderboardOptOutPending): it still goes once its value is confirmed.
@@ -1399,20 +1414,25 @@ export const db = {
       try {
         // PRO-014E2: keep a legacy opt-out this snapshot may hold before the
         // push below clears it (sent after this block).
-        const optOutKept = keepLegacyLeaderboardOptOut(userId, pendingProfile);
+        keepLegacyLeaderboardOptOut(userId, pendingProfile);
         const synced = await this.upsertProfile(pendingProfileValue, userId);
         if (!synced) throw new Error('No authenticated profile sync session');
         if (pendingProfile?.ownerId === userId) {
           // BUG-227: one that cannot be stored (storage full) is sent now,
           // before the snapshot, its only holder, goes; unless a choice made
           // in settings while the upload ran superseded it (#370 Codex
-          // review). BUG-236: read from the snapshot stored now, and only
-          // while it is the one sent: replaced since, the save that replaced
-          // it kept the opt-out, and the next pull sends it (sent here too, it
-          // went twice); a choice made in another tab may have stripped it.
-          const stored = get(pendingProfileKey);
-          if (!optOutKept && isSnapshotAsSent(stored, pendingProfile) && holdsLegacyOptOut(userId, stored)) {
+          // review). BUG-236/239: as the snapshot stored now holds it, not
+          // the one sent: a choice made in another tab may have stripped it;
+          // the one sent without it may hold it now (a v1.21 global one
+          // migrated here, an older version's tab), cleared unsent; replaced,
+          // the save that replaced it kept it, sent now (left to the next
+          // pull, this one read is_public back meanwhile). Gone, what removed
+          // it handled the opt-out.
+          if (!keepLegacyLeaderboardOptOut(userId, get(pendingProfileKey))) {
             await sendLeaderboardOptOut(userId);
+            // Sent: a save meanwhile kept it in the snapshot it wrote, which
+            // would send it again.
+            stripLegacyOptOuts(userId);
           }
           if (isSnapshotAsSent(get(pendingProfileKey), pendingProfile)) remove(pendingProfileKey);
         }
@@ -2063,14 +2083,8 @@ export const storage = {
     _leaderboardChoicesInMemory.add(ownerId);
     // BUG-236: memory goes with a reload, and here, the opt-out itself
     // unstorable, the record mostly cannot be stored either: the owner's
-    // snapshots no longer hold it, stripped (smaller, so it fits). An upload
-    // or pull sending one still takes it for the one sent (isSnapshotAsSent).
-    for (const key of [ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, ownerId), PROFILE_SYNC_PENDING_KEY]) {
-      const snapshot = get(key);
-      if (snapshot?.ownerId !== ownerId) continue;
-      const stripped = withoutLegacyOptOut(snapshot);
-      if (JSON.stringify(stripped) !== JSON.stringify(snapshot)) set(key, stripped);
-    }
+    // snapshots no longer hold it.
+    stripLegacyOptOuts(ownerId);
   },
   /** Local-only write — no Supabase sync（profile 樂觀更新）。 */
   saveUserLocal: (u) => {
