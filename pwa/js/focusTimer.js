@@ -390,6 +390,10 @@ function _tickFocus() {
     document.getElementById('focus-timer').textContent = '00:00';
     _stopFocusDeskMode();
     _stopFocusAmbient();
+    // BUG-160: the skip or early-end confirmation may still be open over the
+    // overlay; the result picker now settles the session, not them.
+    document.getElementById('skip-confirm')?.remove();
+    document.getElementById('early-end-confirm')?.remove();
     document.getElementById('focus-overlay').classList.add('hidden');
     document.getElementById('focus-pip').classList.add('hidden');
     _playFocusChime('end');
@@ -656,6 +660,8 @@ function _showResultPicker(durationMin) {
 
 /** Focus-timer teardown, then hand settlement to sessionFlow. */
 function _submitFocusResult(result, durationMin, note = '') {
+  // BUG-160: a session is settled once, whichever dialog is answered last.
+  if (!focus.active) return;
   _stopFocusDeskMode();
   _stopFocusAmbient();
   focus.active = false;

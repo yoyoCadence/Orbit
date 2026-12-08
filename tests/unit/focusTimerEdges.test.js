@@ -1,0 +1,274 @@
+// @vitest-environment jsdom
+/**
+ * focusTimerEdges.test.js — TEST-046: what focusTimer.test.js, focusTimerPro,
+ * focusDeskMode and focusAmbient leave out: a countdown that ends while the
+ * skip or early-end confirmation is open (BUG-160), the length chosen in the
+ * skip dialog, cancelling a skip, keeping going after an early end, the calls
+ * that do nothing without a session, a microphone request that fails after it
+ * was cancelled, and the default emoji.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockState = vi.hoisted(() => ({ user: null, tasks: [] }));
+const mockStorage = vi.hoisted(() => ({
+  isProUser: vi.fn(() => false),
+  saveUser: vi.fn(),
+}));
+const mockSubmit = vi.hoisted(() => vi.fn());
+const ambient = vi.hoisted(() => ({ start: null, stop: null }));
+
+vi.mock('../../pwa/js/state.js', () => ({ state: mockState }));
+vi.mock('../../pwa/js/storage.js', () => ({ storage: mockStorage }));
+vi.mock('../../pwa/js/sessionFlow.js', () => ({ submitFocusResult: mockSubmit }));
+vi.mock('../../pwa/js/ui/feedback.js', () => ({ showToast: vi.fn() }));
+vi.mock('../../pwa/js/platform/haptics.js', () => ({ haptic: vi.fn() }));
+vi.mock('../../pwa/js/platform/ambientNoise.js', () => ({
+  supportsAmbientNoise: () => true,
+  startAmbientNoiseMonitor: (...args) => ambient.start(...args),
+}));
+
+await import('../../pwa/js/focusTimer.js');
+
+// difficulty 0.4: at least 5 minutes; 0.8: at least 25 (engine.getMinEffectiveMinutes).
+const task = (overrides = {}) => ({
+  id: 't1', name: '寫報告', emoji: '📝', category: 'focus', impactType: 'task',
+  taskNature: 'growth', value: 'A', difficulty: 0.4, resistance: 1.0, ...overrides,
+});
+
+// As in index.html.
+const FIXTURE = `
+  <div id="focus-duration-picker" class="modal-overlay hidden">
+    <div class="modal-box">
+      <div class="focus-dur-presets">
+        <button class="focus-dur-btn" data-min="15">15 分</button>
+        <button class="focus-dur-btn" data-min="25">25 分</button>
+      </div>
+      <div class="focus-dur-custom-row"><input id="focus-dur-custom" type="number"></div>
+      <div class="focus-dur-actions">
+        <button id="focus-dur-confirm">開始倒數</button>
+        <button id="focus-dur-skip">自由計時</button>
+      </div>
+    </div>
+  </div>
+  <div id="focus-overlay" class="hidden">
+    <div class="focus-box">
+      <span id="focus-task-emoji"></span><span id="focus-task-name"></span>
+      <div id="focus-timer-mode"></div><div id="focus-timer"></div>
+      <div id="focus-min-effective"></div>
+      <button id="focus-pause-btn"></button><button id="focus-end-btn"></button>
+      <button class="focus-skip-btn"></button>
+    </div>
+  </div>
+  <div id="focus-pip" class="hidden"><span id="focus-pip-emoji"></span><span id="focus-pip-timer"></span></div>
+`;
+
+const $ = id => document.getElementById(id);
+const overlayShown = () => !$('focus-overlay').classList.contains('hidden');
+const flush = () => vi.advanceTimersByTimeAsync(0);
+
+/** A Pro countdown of `minutes` (one of the presets). */
+function startCountdown(minutes) {
+  mockStorage.isProUser.mockReturnValue(true);
+  window.startFocus('t1');
+  $('focus-duration-picker').querySelector(`.focus-dur-btn[data-min="${minutes}"]`).click();
+  $('focus-dur-confirm').click();
+}
+
+/** Ends whatever is running, so the next test starts with no session. */
+function drain() {
+  // A dialog a test left open goes first: jsdom looks `#skip-yes` up in the
+  // whole document, so an open one would hide the new dialog's button.
+  ['skip-confirm', 'early-end-confirm'].forEach(id => $(id)?.remove());
+  $('result-picker')?.querySelector('.result-btn')?.click();
+  if (!$('focus-pip').classList.contains('hidden')) window.restoreFocus();
+  if (overlayShown()) {
+    window.skipFocus();
+    $('skip-confirm')?.querySelector('#skip-yes')?.click();
+  }
+  ['skip-confirm', 'early-end-confirm', 'result-picker'].forEach(id => $(id)?.remove());
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  document.body.innerHTML = FIXTURE;
+  mockState.user = { streakDays: 0, focusSoundEnabled: false, focusDefaultMinutes: null };
+  mockState.tasks = [task()];
+  mockStorage.isProUser.mockReturnValue(false);
+  mockSubmit.mockClear();
+  ambient.stop = vi.fn();
+  ambient.start = vi.fn(async () => ({ stop: ambient.stop }));
+});
+
+afterEach(() => {
+  drain();
+  vi.useRealTimers();
+});
+
+// BUG-160: the countdown showed the result picker under a confirmation that
+// stayed open (z-index 200). Answering both settled the session twice.
+describe('a countdown that ends while a confirmation is open', () => {
+  it('closes the skip confirmation and settles once, through the result picker', () => {
+    startCountdown(15);
+    vi.advanceTimersByTime(5 * 60_000);
+    window.skipFocus();
+    expect($('skip-confirm')).not.toBeNull();
+
+    vi.advanceTimersByTime(10 * 60_000);
+    expect($('skip-confirm')).toBeNull();
+    expect(overlayShown()).toBe(false);
+    $('result-picker').querySelector('.result-btn[data-result="complete"]').click();
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).toHaveBeenCalledWith('t1', 900, 'complete', 15, '');
+  });
+
+  it('closes the early-end confirmation and settles once, through the result picker', () => {
+    mockState.tasks = [task({ difficulty: 0.8 })];   // at least 25 minutes
+    startCountdown(15);
+    vi.advanceTimersByTime(5 * 60_000);
+    window.endFocus();
+    expect($('early-end-confirm')).not.toBeNull();
+
+    vi.advanceTimersByTime(10 * 60_000);
+    expect($('early-end-confirm')).toBeNull();
+    $('result-picker').querySelector('.result-btn[data-result="partial"]').click();
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).toHaveBeenCalledWith('t1', 900, 'partial', 15, '');
+  });
+
+  it('settles the session once when both dialogs are answered', () => {
+    startCountdown(15);
+    vi.advanceTimersByTime(5 * 60_000);
+    window.skipFocus();
+    const confirmSkip = $('skip-confirm').querySelector('#skip-yes');
+    vi.advanceTimersByTime(10 * 60_000);
+
+    $('result-picker').querySelector('.result-btn[data-result="complete"]').click();
+    confirmSkip.click();
+    expect(mockSubmit).toHaveBeenCalledTimes(1);
+    expect(mockSubmit).toHaveBeenCalledWith('t1', 900, 'complete', 15, '');
+  });
+});
+
+describe('skipping', () => {
+  it('records the length chosen in the skip dialog', () => {
+    window.startFocus('t1');
+    vi.advanceTimersByTime(10_000);
+    window.skipFocus();
+    const modal = $('skip-confirm');
+    modal.querySelector('.skip-dur-btn[data-min="45"]').click();
+    expect([...modal.querySelectorAll('.skip-dur-btn.active')].map(btn => btn.dataset.min)).toEqual(['45']);
+
+    modal.querySelector('#skip-yes').click();
+    expect($('skip-confirm')).toBeNull();
+    expect(mockSubmit).toHaveBeenCalledWith('t1', 10, 'complete', 45, '');
+  });
+
+  it('offers 30 minutes first when the task needs at least 25', () => {
+    mockState.tasks = [task({ difficulty: 0.8 })];
+    window.startFocus('t1');
+    window.skipFocus();
+    expect($('skip-confirm').querySelector('.skip-dur-btn.active').dataset.min).toBe('30');
+  });
+
+  it('keeps the session running when the skip is cancelled', () => {
+    window.startFocus('t1');
+    vi.advanceTimersByTime(10_000);
+    window.skipFocus();
+    $('skip-confirm').querySelector('#skip-no').click();
+    expect($('skip-confirm')).toBeNull();
+    expect(overlayShown()).toBe(true);
+
+    vi.advanceTimersByTime(5_000);
+    expect($('focus-timer').textContent).toBe('00:15');
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe('ending early', () => {
+  it('keeps going from the early-end dialog, and ends with the result picker once the minimum is reached', () => {
+    window.startFocus('t1');
+    vi.advanceTimersByTime(2 * 60_000);
+    window.endFocus();
+    $('early-end-confirm').querySelector('#early-keep-going').click();
+    expect($('early-end-confirm')).toBeNull();
+    expect(overlayShown()).toBe(true);
+    expect(mockSubmit).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(3 * 60_000);
+    window.endFocus();
+    expect($('early-end-confirm')).toBeNull();
+    $('result-picker').querySelector('.result-btn[data-result="complete"]').click();
+    expect(mockSubmit).toHaveBeenCalledWith('t1', 300, 'complete', 5, '');
+  });
+});
+
+describe('without a session', () => {
+  it('does nothing on end, skip, pause, minimise, desk mode or the microphone', async () => {
+    window.endFocus();
+    window.skipFocus();
+    window.togglePauseFocus();
+    window.minimizeFocus();
+    await window.toggleFocusDeskMode();
+    await window.toggleFocusAmbient();
+
+    expect($('early-end-confirm')).toBeNull();
+    expect($('result-picker')).toBeNull();
+    expect($('skip-confirm')).toBeNull();
+    expect($('focus-pause-btn').textContent).toBe('');
+    expect($('focus-pip').classList.contains('hidden')).toBe(true);
+    expect(ambient.start).not.toHaveBeenCalled();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  });
+
+  it('asks for no motion permission and adds no sensor listener on desk mode', async () => {
+    const requestPermission = vi.fn(async () => 'granted');
+    window.DeviceOrientationEvent = Object.assign(function DeviceOrientationEvent() {}, { requestPermission });
+    const added = vi.spyOn(window, 'addEventListener');
+    try {
+      await window.toggleFocusDeskMode();
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(added.mock.calls.filter(([type]) => type === 'deviceorientation')).toEqual([]);
+    } finally {
+      added.mockRestore();
+      delete window.DeviceOrientationEvent;
+    }
+  });
+});
+
+describe('the microphone', () => {
+  it('shows no error for a request that was cancelled before it failed', async () => {
+    let fail;
+    ambient.start = vi.fn(() => new Promise((_resolve, reject) => { fail = reject; }));
+    window.startFocus('t1');
+    $('focus-ambient-btn').click();
+    expect($('focus-ambient-status').textContent).toBe('等待麥克風權限…');
+
+    $('focus-ambient-btn').click();   // cancel while the prompt is open
+    fail(new Error('NotAllowedError'));
+    await flush();
+    expect($('focus-ambient-status').textContent).toBe('');
+    expect($('focus-ambient-btn').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('stays on when the page becomes visible again', async () => {
+    window.startFocus('t1');
+    $('focus-ambient-btn').click();
+    await flush();
+    document.dispatchEvent(new Event('visibilitychange'));   // jsdom: document.hidden is false
+    expect(ambient.stop).not.toHaveBeenCalled();
+    expect($('focus-ambient-btn').getAttribute('aria-pressed')).toBe('true');
+  });
+});
+
+describe('a task without an emoji', () => {
+  it('shows 🎯 in the focus view and when minimised', () => {
+    mockState.tasks = [task({ emoji: undefined })];
+    window.startFocus('t1');
+    expect($('focus-task-emoji').textContent).toBe('🎯');
+
+    window.minimizeFocus();
+    expect($('focus-pip-emoji').textContent).toBe('🎯');
+    expect($('focus-pip').classList.contains('hidden')).toBe(false);
+  });
+});

@@ -30,13 +30,27 @@ export function createPixiSceneRuntime(options = {}) {
   let status = 'idle';
   let lifecycleRevision = 0;
   let renderRevision = 0;
+  // BUG-158: the mount still under way, and how many restores have redrawn
+  // the stage, so a mount can tell that a restore took its drawing over.
+  let mountingRevision = 0;
+  let restoreCount = 0;
+  // BUG-159: the last mount failed. The Orbit Window keeps the poster and its
+  // note after that, so a restore has no stage to bring back.
+  let mountFailed = false;
+
+  const isMounting = () => mountingRevision > 0 && mountingRevision === lifecycleRevision;
 
   async function mount(nextHost, model = {}) {
     if (!nextHost) throw new Error('Orbit Window runtime host is required');
     const mountRevision = ++lifecycleRevision;
+    mountingRevision = mountRevision;
+    mountFailed = false;
     host = nextHost;
+    // BUG-158: a restore that comes during this mount starts the stage for it.
+    if (contextLost) resumeAfterContextRestore = true;
     host.dataset.runtimeStatus = 'loading';
     host.closest('[data-orbit-window]')?.classList.remove('is-runtime-ready', 'is-runtime-fallback');
+    let restoresBefore = null;
 
     try {
       if (!pixi) {
@@ -89,18 +103,22 @@ export function createPixiSceneRuntime(options = {}) {
 
       if (app.canvas.parentElement !== host) host.appendChild(app.canvas);
       bindContextLifecycle();
+      restoresBefore = restoreCount;
       await render(model, mountRevision);
       if (mountRevision !== lifecycleRevision || host !== nextHost) return api;
       if (contextLost) {
         // BUG-157: the context was lost while the stage loaded, or before this
         // mount. Nothing usable is drawn: keep the poster, and let the restore
-        // draw the stage and start it, as this mount would have.
-        resumeAfterContextRestore = true;
+        // draw the stage. It starts it unless suspend() came after the loss
+        // (the loss during, or the start of, this mount asked it to).
         status = 'fallback';
         host.dataset.runtimeStatus = status;
         host.closest('[data-orbit-window]')?.classList.add('is-runtime-fallback');
         return api;
       }
+      // BUG-158: the context was lost and came back while the stage loaded. The
+      // restore redraws it and reveals it, or keeps the poster if it fails.
+      if (restoreCount !== restoresBefore) return api;
       // PS-211B: a retained canvas still holds the previous room until the next
       // tick; draw the new stage now, before is-runtime-ready reveals it.
       app.render();
@@ -112,10 +130,16 @@ export function createPixiSceneRuntime(options = {}) {
       return api;
     } catch (error) {
       if (mountRevision !== lifecycleRevision) return api;
+      // BUG-161: a restore redrew the stage while this one failed: as when it
+      // succeeds, the restore shows the stage or keeps the poster.
+      if (restoresBefore !== null && restoreCount !== restoresBefore) return api;
+      mountFailed = true;
       status = 'fallback';
       if (host) host.dataset.runtimeStatus = status;
       host?.closest('[data-orbit-window]')?.classList.add('is-runtime-fallback');
       throw error;
+    } finally {
+      if (mountingRevision === mountRevision) mountingRevision = 0;
     }
   }
 
@@ -424,7 +448,7 @@ export function createPixiSceneRuntime(options = {}) {
     contextLostHandler = event => {
       event.preventDefault();
       if (!contextLost) {
-        resumeAfterContextRestore = status === 'ready' || status === 'loading';
+        resumeAfterContextRestore = status === 'ready' || status === 'loading' || isMounting();
       }
       contextLost = true;
       renderRevision += 1;
@@ -443,6 +467,13 @@ export function createPixiSceneRuntime(options = {}) {
         status = 'suspended';
         return;
       }
+      if (mountFailed) {
+        // BUG-159: nothing was drawn here, and the page shows the poster with
+        // its note: keep them. The next mount draws as usual.
+        contextLost = false;
+        return;
+      }
+      restoreCount += 1;
       const restoreApp = app;
       const restoreHost = host;
       const restoreLifecycleRevision = lifecycleRevision;
