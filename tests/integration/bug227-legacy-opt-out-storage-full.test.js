@@ -482,3 +482,182 @@ describe('BUG-227: a choice made in settings while an upload that read the opt-o
     expect(server.profileUpserts).toEqual([100]);
   });
 });
+
+// BUG-236 (#370 independent review): an upload or pull reads the opt-out from
+// the snapshot stored when it ends, and only while that is the one it sent.
+describe('BUG-236: an opt-out a pull already sent, or a newer snapshot holds', () => {
+  it('a save\'s upload confirmed after a pull sent its snapshot\'s opt-out: not put back in the key; sent once', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    server.upsertMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      storage.saveUser(user(200));
+      await flush();
+      server.upsertMode = 'ok';
+      await pull();
+    });
+    expect(server.optOutsSent).toBe(1);
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+    server.heldResponses.splice(0).forEach(release => release());
+    await flush();
+    expect(lsGet(OPT_OUT)).toBeNull();
+    await pull();
+    expect(server.optOutsSent).toBe(1);
+  });
+
+  it('a save while the pull sends the snapshot, the key unstorable: the newer one holds the opt-out, and only the next pull sends it', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    server.upsertMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      const pulling = pull();
+      await vi.waitFor(() => expect(server.heldResponses.length).toBe(1));
+      server.upsertMode = 'ok';
+      storage.saveUser(user(200));
+      await flush();
+      expect(lsGet(PROFILE_OWN)).toMatchObject({ legacyOptOut: true, value: { totalXP: 200 } });
+      server.heldResponses.splice(0).forEach(release => release());
+      await pulling;
+      expect(server.optOutsSent).toBe(0);
+      await pull();
+    });
+    expect(server.optOutsSent).toBe(1);
+    expect(server.profileUpserts).toEqual([100, 200, 200]);
+    await pull();
+    expect(server.optOutsSent).toBe(1);
+  });
+});
+
+// #370 delta review: the key half of the pull's check (#370 second Codex review).
+describe('BUG-236: the opt-out key, written after a choice made in settings', () => {
+  const CHOICE = `leaderboardChoiceMade:${OWNER}`;
+
+  it('by an older version\'s tab, the choice recorded: the pull does not send it; the key goes', async () => {
+    storage.clearLeaderboardOptOutPending(OWNER);
+    lsSet(OPT_OUT, { ownerId: OWNER });
+    await pull();
+    expect(server.optOutsSent).toBe(0);
+    expect(lsGet(OPT_OUT)).toBeNull();
+  });
+
+  it('by another tab, the choice here only in memory: this page\'s pull does not send it; the key goes', async () => {
+    vi.resetModules();
+    const here = await import('../../pwa/js/storage.js');
+    lsSet('profileSyncPending', holdingOptOut(100));
+    await storageFull([CHOICE, 'profileSyncPending'], async () => here.storage.clearLeaderboardOptOutPending(OWNER));
+    expect(lsGet(CHOICE)).toBeNull();
+    expect(lsGet('profileSyncPending')).toEqual(holdingOptOut(100));
+    vi.resetModules();
+    const other = await import('../../pwa/js/storage.js');
+    other.storage.saveUser(user(200));
+    await flush();
+    expect(lsGet(OPT_OUT)).toEqual({ ownerId: OWNER });
+    await (await here.db.loadFromRemote(OWNER)).backfilled;
+    expect(server.optOutsSent).toBe(0);
+    expect(lsGet(OPT_OUT)).toBeNull();
+  });
+});
+
+// #370 independent review: with storage full, the choice's record mostly
+// cannot be stored either; memory alone went with a reload. Each tab is a
+// module of its own: a choice kept in memory would reach the tests after it.
+describe('BUG-236: a choice made in settings, its record unstorable (storage full)', () => {
+  const CHOICE = `leaderboardChoiceMade:${OWNER}`;
+  const tab = async () => {
+    vi.resetModules();
+    return import('../../pwa/js/storage.js');
+  };
+
+  it('this account\'s snapshot: after a reload, a save and a pull do not send the opt-out', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    const before = await tab();
+    await storageFull([CHOICE, OPT_OUT], async () => before.storage.clearLeaderboardOptOutPending(OWNER));
+    expect(lsGet(CHOICE)).toBeNull();
+    const later = await tab();
+    await storageFull([CHOICE, OPT_OUT], async () => {
+      later.storage.saveUser(user(200));
+      await flush();
+      await (await later.db.loadFromRemote(OWNER)).backfilled;
+    });
+    expect(server.optOutsSent).toBe(0);
+    expect(server.profileUpserts).toEqual([200]);
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+  });
+
+  it('a global one of this account: after a reload, the pull does not send it; its values are sent', async () => {
+    lsSet('profileSyncPending', holdingOptOut(100));
+    const before = await tab();
+    await storageFull([CHOICE, OPT_OUT], async () => before.storage.clearLeaderboardOptOutPending(OWNER));
+    const later = await tab();
+    await storageFull([CHOICE, OPT_OUT, PROFILE_OWN], async () => {
+      await (await later.db.loadFromRemote(OWNER)).backfilled;
+    });
+    expect(server.optOutsSent).toBe(0);
+    expect(server.profileUpserts).toEqual([100]);
+    expect(lsGet('profileSyncPending')).toBeNull();
+  });
+
+  it('a save\'s upload running: once confirmed, its snapshot goes; the next pull sends neither the opt-out nor the value again', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    const here = await tab();
+    server.upsertMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      here.storage.saveUser(user(200));
+      await flush();
+    });
+    expect(lsGet(PROFILE_OWN)).toMatchObject({ legacyOptOut: true });
+    await storageFull([CHOICE, OPT_OUT], async () => here.storage.clearLeaderboardOptOutPending(OWNER));
+    expect(lsGet(PROFILE_OWN)).not.toHaveProperty('legacyOptOut');
+    server.upsertMode = 'ok';
+    server.heldResponses.splice(0).forEach(release => release());
+    await flush();
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+    expect(lsGet(OPT_OUT)).toBeNull();
+    await (await here.db.loadFromRemote(OWNER)).backfilled;
+    expect(server.optOutsSent).toBe(0);
+    expect(server.profileUpserts).toEqual([200]);
+  });
+
+  it('another tab\'s save uploading: once confirmed, that tab does not put the opt-out in the key; its pull does not send it', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    const other = await tab();
+    server.upsertMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      other.storage.saveUser(user(200));
+      await flush();
+    });
+    const here = await tab();
+    await storageFull([CHOICE, OPT_OUT], async () => here.storage.clearLeaderboardOptOutPending(OWNER));
+    server.upsertMode = 'ok';
+    server.heldResponses.splice(0).forEach(release => release());
+    await flush();
+    expect(lsGet(OPT_OUT)).toBeNull();
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+    await (await other.db.loadFromRemote(OWNER)).backfilled;
+    expect(server.optOutsSent).toBe(0);
+  });
+
+  it('another account\'s global one: left as it is', async () => {
+    const theirs = { ownerId: 'user-b', value: { ...user(100), id: 'user-b', isPublic: false } };
+    lsSet('profileSyncPending', theirs);
+    const here = await tab();
+    await storageFull([CHOICE], async () => here.storage.clearLeaderboardOptOutPending(OWNER));
+    expect(lsGet('profileSyncPending')).toEqual(theirs);
+  });
+
+  it('another tab\'s pull sending the snapshot, the key unstorable: it does not send the opt-out; the snapshot goes', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    const other = await tab();
+    const here = await tab();
+    server.upsertMode = 'held';
+    await storageFull([CHOICE, OPT_OUT], async () => {
+      const pulling = other.db.loadFromRemote(OWNER);
+      await vi.waitFor(() => expect(server.heldResponses.length).toBe(1));
+      here.storage.clearLeaderboardOptOutPending(OWNER);
+      server.upsertMode = 'ok';
+      server.heldResponses.splice(0).forEach(release => release());
+      await (await pulling).backfilled;
+    });
+    expect(server.optOutsSent).toBe(0);
+    expect(server.profileUpserts).toEqual([100]);
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+  });
+});
