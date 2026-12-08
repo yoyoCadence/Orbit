@@ -450,6 +450,7 @@ describe('BUG-222: only the cache full (the snapshot stored), a task added here'
       await flush();
     }, ['tasks']);
     expect(lsGet(PENDING).deletedIds).toEqual([ID(2)]);
+    expect(lsGet(PENDING).value).toEqual([]);
     server.writeMode = 'ok';
     server.heldWrites.splice(0).forEach(release => release());
     await flush();
@@ -754,5 +755,62 @@ describe('BUG-222: only the cache full, another tab of this account meanwhile', 
     await db.loadFromRemote(OWNER);
     expect(serverNames()).toEqual(['t1b', 't2']);
     expect(server.upserted.filter(id => id === ID(2))).toHaveLength(2);
+  });
+});
+
+// #363 review (Codex, fourth): the page read its list again (without it)
+// and saved with storage working: the stored snapshot dropped the task, as
+// the device's list does not hold it.
+describe('BUG-222: only the cache full, a task added here, the page reads its list again and saves with storage working', () => {
+  async function addOfflineThenReread() {
+    const memory = both(task(1));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([memory[0], task(2)], OWNER);
+      await flush();
+    }, ['tasks']);
+    const page = storage.getTasks();
+    expect(page.map(t => t.name)).toEqual(['t1']);
+    return page;
+  }
+
+  it('its upload failing: the snapshot still holds it, and the next pull uploads it', async () => {
+    const page = await addOfflineThenReread();
+    storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+    await flush();
+    expect(lsGet(PENDING).value.map(t => t.name)).toEqual(['t1b', 't2']);
+
+    server.writeMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(server.deleted).toEqual([]);
+    expect(serverNames()).toEqual(['t1b', 't2']);
+    expect(cachedNames()).toEqual(['t1b', 't2']);
+  });
+
+  it('another tab sent the snapshot, then deleted the task: the next pull does not upload it again', async () => {
+    const page = await addOfflineThenReread();
+    server.rows.set(ID(2), row(task(2)));
+    localStorage.removeItem(PREFIX + PENDING);
+    server.rows.delete(ID(2));
+    storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+    await flush();
+
+    server.writeMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['t1b']);
+    expect(cachedNames()).toEqual(['t1b']);
+    expect(getPendingSyncSummary(OWNER).tasks).toBe(false);
+  });
+
+  it('deleted by another tab in the snapshot (its tombstone): not kept, not uploaded', async () => {
+    const page = await addOfflineThenReread();
+    lsSet(PENDING, { ownerId: OWNER, value: [], deletedIds: [ID(2)] });
+    storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+    await flush();
+    expect(lsGet(PENDING).value.map(t => t.name)).toEqual(['t1b']);
+
+    server.writeMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['t1b']);
   });
 });

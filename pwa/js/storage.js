@@ -775,13 +775,21 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = []) {
     ...(own && Array.isArray(previous.value) ? previous.value : []),
     ...changed,
   ].map(task => task?.id).filter(Boolean));
+  // A task present locally again is no longer a tombstone.
+  const deletedIds = [...new Set([...carried, ...(removedIds ?? [])])]
+    .filter(id => id && !liveIds.has(id));
+  // #363 review (Codex): one waiting that the device's list does not hold,
+  // and not deleted, still waits, as it was: the cache never held it (storage
+  // full), and the page that added it read a list without it since. Dropped,
+  // no one sent it; and the page, trusting the snapshot, did not either.
+  const unlisted = own && Array.isArray(previous.value)
+    ? previous.value.filter(task => task?.id && !liveIds.has(task.id) && !deletedIds.includes(task.id))
+    : [];
   const snapshot = {
     ownerId,
     // A task deleted here since is no longer sent: its tombstone is.
-    value: list.filter(task => waitingIds.has(task?.id)).map(syncableTask),
-    // A task present locally again is no longer a tombstone.
-    deletedIds: [...new Set([...carried, ...(removedIds ?? [])])]
-      .filter(id => id && !liveIds.has(id)),
+    value: [...list.filter(task => waitingIds.has(task?.id)).map(syncableTask), ...unlisted],
+    deletedIds,
   };
   if (!set(key, snapshot)) return null;
   return get(key);
@@ -1988,10 +1996,13 @@ export const storage = {
     ];
     // #363 review (Codex): one recorded before the page read its list again,
     // not in it: still sent before every pull until the server confirms it.
+    // Not one a stored snapshot held: the device's snapshot holds it still
+    // (`saveOwnerPendingTasks` keeps it), or it was sent, or deleted, by
+    // another tab since; not this page's to send (#363 reviews).
     const carried = [...(unstored ?? [])]
       .filter(([id, task]) => task && !merged.some(t => t?.id === id) && !removedIds.includes(id))
-      // Not in this save's snapshot, if stored: no longer held by one.
-      .map(([id, task]) => [id, task, unstoredReads?.get(id), !pendingSnapshot && unstoredHeld?.has(id)]);
+      .filter(([id]) => !unstoredHeld?.has(id))
+      .map(([id, task]) => [id, task, unstoredReads?.get(id), false]);
     keepUnstoredTaskChanges(ownerId, [...recorded, ...carried]);
     // Retries the whole backlog (earlier saves' changes and tombstones), not
     // just this save's.
