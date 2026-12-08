@@ -762,8 +762,15 @@ export function getPendingSyncSummary(ownerId) {
   const empty = { sessions: 0, deletions: 0, tasks: false, profile: false, energy: false, total: 0 };
   if (!ownerId) return empty;
   const hasSnapshot = baseKey => Boolean(loadOwnerPendingSnapshot(baseKey, ownerId).snapshot);
-  const sessions = loadOwnerPendingSessions(ownerId).length;
-  const deletions = Object.values(loadSessionDeletionLog(ownerId))
+  const deletionLog = loadSessionDeletionLog(ownerId);
+  // BUG-221: also those only the cache marks (the pending list could not be
+  // written: storage full), which the next pull sends (BUG-212), when the
+  // cache is this owner's; and, as the pull, none undone here.
+  const waitingSessionIds = new Set(loadOwnerPendingSessions(ownerId).map(session => session.id));
+  if (isCachedOwner(ownerId)) markedIdsOf(get('sessions')).forEach(id => waitingSessionIds.add(id));
+  const undoneIds = new Set(Object.keys(deletionLog));
+  const sessions = [...waitingSessionIds].filter(id => !undoneIds.has(id)).length;
+  const deletions = Object.values(deletionLog)
     .filter(entry => !entry.remoteConfirmedAt).length;
   // Also changes kept in this page's memory, their snapshot not stored (BUG-206).
   const tasks = hasSnapshot(TASK_SYNC_PENDING_KEY) || _unstoredTaskChanges.has(ownerId);
@@ -969,6 +976,19 @@ const TOUR_TASK_ID = 'tour-task';
 const isTourTask = task => task?.isTutorial === true || task?.id === TOUR_TASK_ID;
 
 // ─── Supabase async operations ────────────────────────────────────────────────
+
+/**
+ * BUG-224: a pull could not store the account's data in this device's cache
+ * (storage full) over another's, and left no one's (BUG-220). The app says so
+ * rather than asking to check the connection.
+ */
+export class AccountCacheNotStoredError extends Error {
+  constructor(ownerId) {
+    super('Could not store the account\'s data in this device\'s cache');
+    this.name = 'AccountCacheNotStoredError';
+    this.ownerId = ownerId;
+  }
+}
 
 export class OwnerSessionChangedError extends Error {
   constructor(expectedOwnerId, actualOwnerId = null) {
@@ -1351,11 +1371,16 @@ export const db = {
     // upload, stays as it is here; its upload brings the server up to date.
     const keepsCachedEnergy = cacheIsOwners && energyChangedDuringPull(userId, queriedEnergy, get('energy'));
     if (!keepsCachedEnergy && canonicalEnergy) stored.push(set('energy', canonicalEnergy));
-    if (replacing && stored.includes(false)) {
+    const notStored = replacing && stored.includes(false);
+    if (notStored) {
       ACCOUNT_CACHE_KEYS.forEach(remove);
-      throw new Error('Could not store the account\'s data in this device\'s cache');
-    }
-    if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
+      // BUG-226 (#356 review): written again now that the space is freed:
+      // with the cache gone, the pending list is the only place left for the
+      // sessions sent below (one only the cache marked was in neither).
+      saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
+    } else if (needsSessionSyncCutover) completeSessionSyncCutover(userId);
+    // What the pending list holds now (a pull that fails): see the catch below.
+    const listedNow = notStored ? sessionIdsOf(loadOwnerPendingSessions(userId)) : null;
 
     // Boot does not wait for these inserts; callers that report sync status
     // await `backfilled` before reading the pending queue.
@@ -1365,8 +1390,18 @@ export const db = {
       })
       .catch(err => {
         console.warn('Could not backfill local session after remote load:', err);
-        markSessionSyncPending(s.id, userId);
+        // By id it is found only where it is now: one undone meanwhile (gone
+        // from the cache and the pending list) stays gone. BUG-226: a pull
+        // that fails has removed the cache, so one it could not list either
+        // is put back by itself; not one it listed (#360 review: sent by a
+        // later pull and undone meanwhile, its upload failing here only now,
+        // it came back).
+        markSessionSyncPending(notStored && !listedNow.has(s.id) ? s : s.id, userId);
       }));
+    // BUG-224 (#355 review): sent even when the pull fails below: they are
+    // this account's own (its pending list, or its cache as the pull started),
+    // and one only the cache marked as waiting is in neither any more.
+    if (notStored) throw new AccountCacheNotStoredError(userId);
     // Left waiting for their save's upload (#339 review).
     const uploading = changed.addedPending.map(s => _sessionInserts.get(s.id)).filter(Boolean);
     return { backfilled: Promise.all([...backfills, ...uploading]) };

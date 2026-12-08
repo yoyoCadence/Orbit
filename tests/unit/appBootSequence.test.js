@@ -489,6 +489,33 @@ describe('app boot sequencing', () => {
     expect(db.startTrial).not.toHaveBeenCalled();
   });
 
+  // BUG-224: the pull could not store the account's data (storage full) and
+  // left no one's cache: the toast says so, not to check the connection.
+  it.each([
+    ['沒有', null],
+    ['只有其他帳號的', makeUser('owner-other')],
+  ])('儲存空間不足、帳號資料寫不進快取且%s快取時，提示清出儲存空間，不說檢查連線', async (_label, cachedUser) => {
+    cache.user = cachedUser;
+    cache.tasks = [];
+    auth.getSession.mockImplementation(
+      () => new Promise(resolve => { auth.sessionResolve = resolve; }),
+    );
+    const notStored = new Error('Could not store the account\'s data in this device\'s cache');
+    notStored.name = 'AccountCacheNotStoredError';
+    db.loadFromRemote.mockRejectedValueOnce(notStored);
+
+    await import('../../pwa/js/app.js');
+    await flush();
+    await auth.callback('SIGNED_IN', sessionFor('owner-no-cache'));
+    await flush();
+
+    expect(authFlow.showLoginScreen).toHaveBeenCalled();
+    expect(feedback.showToast).toHaveBeenCalledWith('這台裝置的儲存空間不足，無法載入帳號資料；請清出瀏覽器的儲存空間後重新整理。');
+    expect(feedback.showToast).not.toHaveBeenCalledWith('無法載入雲端資料，請檢查連線後重新整理。');
+    expect(document.getElementById('setup-screen').classList.contains('hidden')).toBe(true);
+    expect(storage.saveUser).not.toHaveBeenCalled();
+  });
+
   it('遠端載入失敗但有同帳號快取時，即使任務為空也只離線開機、不進 setup', async () => {
     cache.user = makeUser('owner-offline');
     cache.tasks = [];
