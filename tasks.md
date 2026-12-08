@@ -32,10 +32,6 @@
   - 情況：`mount()` 設成 loading 後同步呼叫 `import()`，Pixi 的請求在這時開始；observer 的回呼是 microtask，要等這段同步程式跑完才記下時間。斷言容許 5ms，那次差 11ms（同時在跑整套 vitest）；機器空下來重跑就通過。真正要驗證的「Pixi 在 DOMContentLoaded 之後才抓」不受影響。
   - 方向：不依 observer 的延遲，例如改為比較請求與 runtime host 出現的先後，或在設成 loading 的同一刻記下時間。
 
-- [ ] **BUG-219** `saveEnergy()`、`writeProfileSnapshot()` 不遷移 v1.21 的全域待同步快照：寫入帳號專屬的快照後，全域的留著，之後的拉取可能送出它（#351 的獨立 review，2026-12-07；main 上原本就有；P3）
-  - 情況：只有在拉取遷移之前存的才會碰到（v1.21 之前的版本留下的全域快照，之後每次拉取都會遷移）。probe P-LEGACY-ENERGY：PR 版本第二次拉取後伺服器與快取 60（舊的），`getPendingSyncSummary().energy` 一直是 true。實際上幾乎碰不到。
-  - 方向：像 `saveOwnerPendingTasks()` 一樣，寫入時遷移或清掉全域的。
-
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
@@ -314,6 +310,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-219** `saveEnergy()`、`writeProfileSnapshot()` 不遷移 v1.21 的全域待同步快照：寫入帳號專屬的快照後，全域的留著，之後的拉取可能送出它（#351 的獨立 review，2026-12-07；main 上原本就有；P3）
+  - 情況：只有在拉取遷移之前存的才會碰到（v1.21 之前的版本留下的全域快照，之後每次拉取都會遷移）。probe P-LEGACY-ENERGY：PR 版本第二次拉取後伺服器與快取 60（舊的），`getPendingSyncSummary().energy` 一直是 true。實際上幾乎碰不到。
+  - 方向：像 `saveOwnerPendingTasks()` 一樣，寫入時遷移或清掉全域的。
+  - 一起處理 #361 的獨立 review 留下的 P3（BUG-221 的後續）：空間滿、拉取期間完成的紀錄上傳還在進行時，`backfilled` 不等它，同步狀態卻已經算它，橫幅顯示同步失敗直到下一次同步；已確認、還沒清掉的取消紀錄，它的紀錄仍在清單或快取標記時，同步狀態不算它，沒有測試。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
