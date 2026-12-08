@@ -50,6 +50,7 @@ export function createPixiSceneRuntime(options = {}) {
     if (contextLost) resumeAfterContextRestore = true;
     host.dataset.runtimeStatus = 'loading';
     host.closest('[data-orbit-window]')?.classList.remove('is-runtime-ready', 'is-runtime-fallback');
+    let restoresBefore = null;
 
     try {
       if (!pixi) {
@@ -102,14 +103,14 @@ export function createPixiSceneRuntime(options = {}) {
 
       if (app.canvas.parentElement !== host) host.appendChild(app.canvas);
       bindContextLifecycle();
-      const restoresBefore = restoreCount;
+      restoresBefore = restoreCount;
       await render(model, mountRevision);
       if (mountRevision !== lifecycleRevision || host !== nextHost) return api;
       if (contextLost) {
         // BUG-157: the context was lost while the stage loaded, or before this
         // mount. Nothing usable is drawn: keep the poster, and let the restore
-        // draw the stage and start it, as this mount would have.
-        resumeAfterContextRestore = true;
+        // draw the stage. It starts it unless suspend() came after the loss
+        // (the loss during, or the start of, this mount asked it to).
         status = 'fallback';
         host.dataset.runtimeStatus = status;
         host.closest('[data-orbit-window]')?.classList.add('is-runtime-fallback');
@@ -129,6 +130,9 @@ export function createPixiSceneRuntime(options = {}) {
       return api;
     } catch (error) {
       if (mountRevision !== lifecycleRevision) return api;
+      // BUG-161: a restore redrew the stage while this one failed: as when it
+      // succeeds, the restore shows the stage or keeps the poster.
+      if (restoresBefore !== null && restoreCount !== restoresBefore) return api;
       mountFailed = true;
       status = 'fallback';
       if (host) host.dataset.runtimeStatus = status;
