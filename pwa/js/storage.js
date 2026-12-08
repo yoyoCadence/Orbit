@@ -567,6 +567,7 @@ let _pageTasks = null;
 
 function rememberPageTasks(ownerId, list) {
   _pageTasks = { ownerId: ownerId ?? null, view: taskView(list) };
+  _confirmedUnstoredTaskIds.clear();
 }
 
 /** What this page holds for this owner; the cache when it has read nothing of theirs. */
@@ -659,6 +660,16 @@ function mergeSessionsIntoCache(list, seen, cached) {
  */
 const _unstoredTaskChanges = new Map();
 
+/**
+ * BUG-222: per owner, the tasks whose unstored change (above) the server has
+ * confirmed. What a save compares with (`_pageTasks`) is written only with the
+ * cache, so it may not hold one (added with storage full): deleted here after,
+ * the delete was not seen, nor sent, and a pull brought the task back. A save
+ * sends the delete of one no longer in its list. Until the page reads or
+ * stores a list again (`rememberPageTasks`), which then holds it, or not.
+ */
+const _confirmedUnstoredTaskIds = new Map();
+
 /** Forgets the unstored changes the server has now confirmed in this version. */
 function forgetConfirmedTaskChanges(ownerId, sent) {
   const unstored = _unstoredTaskChanges.get(ownerId);
@@ -666,13 +677,26 @@ function forgetConfirmedTaskChanges(ownerId, sent) {
   const rowOf = task => JSON.stringify(toRow(TASK_FIELDS, task));
   for (const task of sent) {
     const kept = unstored.get(task?.id);
-    if (kept && rowOf(kept) === rowOf(task)) unstored.delete(task.id);
+    if (kept && rowOf(kept) === rowOf(task)) {
+      unstored.delete(task.id);
+      if (!_confirmedUnstoredTaskIds.has(ownerId)) _confirmedUnstoredTaskIds.set(ownerId, new Set());
+      _confirmedUnstoredTaskIds.get(ownerId).add(task.id);
+    }
   }
   if (!unstored.size) _unstoredTaskChanges.delete(ownerId);
 }
 
-/** BUG-217: forgets the unstored deletes the server has now confirmed. */
+/**
+ * BUG-217: forgets the unstored deletes the server has now confirmed.
+ * BUG-222: and those tasks among the confirmed ones, however the delete was
+ * sent (with a snapshot too), or every later save would send it again.
+ */
 function forgetConfirmedTaskDeletes(ownerId, deletedIds) {
+  const confirmed = _confirmedUnstoredTaskIds.get(ownerId);
+  if (confirmed) {
+    for (const id of deletedIds) confirmed.delete(id);
+    if (!confirmed.size) _confirmedUnstoredTaskIds.delete(ownerId);
+  }
   const unstored = _unstoredTaskChanges.get(ownerId);
   if (!unstored) return;
   for (const id of deletedIds) {
@@ -1248,6 +1272,7 @@ export const db = {
         if (!upserted) throw new Error('No authenticated task sync session');
         const deleted = await this.deleteTasks(pendingTasks.deletedIds ?? [], userId);
         if (!deleted) throw new Error('No authenticated task sync session');
+        forgetConfirmedTaskDeletes(userId, pendingTasks.deletedIds ?? []);
         clearPendingSnapshot(pendingTasksKey, pendingTasks);
       } catch (err) {
         console.warn('Could not push pending local tasks before remote load:', err);
@@ -1846,9 +1871,12 @@ export const storage = {
     const unstored = _unstoredTaskChanges.get(ownerId);
     // Those of a task deleted since (no longer in the list): sent as deletes
     // below. The cache may never have held one (its write failed too), and the
-    // next pull would bring it back.
-    const unstoredRemovedIds = [...(unstored?.keys() ?? [])]
-      .filter(id => !list.some(task => task?.id === id));
+    // next pull would bring it back. Likewise one the server has confirmed
+    // since, what this page compares with not holding it (BUG-222).
+    const unstoredRemovedIds = [...new Set([
+      ...(unstored?.keys() ?? []),
+      ...(_confirmedUnstoredTaskIds.get(ownerId) ?? []),
+    ])].filter(id => !list.some(task => task?.id === id));
     // BUG-217 (#354 review): and they stay deleted, even if another tab's pull
     // wrote one back into the cache: kept, the next pull would keep it too,
     // and the snapshot would drop its tombstone (a live task) or this save
@@ -1908,7 +1936,8 @@ export const storage = {
     ])
       .then(([upserted, deleted]) => {
         if (upserted && !pendingSnapshot) forgetConfirmedTaskChanges(ownerId, upserts);
-        if (deleted && !pendingSnapshot) forgetConfirmedTaskDeletes(ownerId, deletedIds);
+        // A confirmed delete is confirmed whichever save's it was.
+        if (deleted) forgetConfirmedTaskDeletes(ownerId, deletedIds);
         if (upserted && deleted && pendingKey && pendingSnapshot) {
           clearPendingSnapshot(pendingKey, pendingSnapshot);
         }

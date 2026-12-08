@@ -1,0 +1,332 @@
+// @vitest-environment jsdom
+/**
+ * BUG-222: a task added while storage is full (neither the cache nor the
+ * pending snapshot stored), its upload confirmed, then deleted here. The page
+ * kept the change until the server confirmed it, then forgot it; the list the
+ * page compares with (written only when the cache is) never had it: the
+ * delete was not seen, not sent, and a later pull brought the task back.
+ * The tasks table of bug217-storage-full-delete.test.js.
+ * Real storage.js; the Supabase client is faked.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const mockGetSession = vi.hoisted(() => vi.fn(() => Promise.resolve({ data: { session: null } })));
+const mockFrom = vi.hoisted(() => vi.fn());
+vi.mock('../../pwa/js/supabase.js', () => ({
+  supabase: { auth: { getSession: mockGetSession }, from: mockFrom, storage: { from: vi.fn() } },
+}));
+
+import { storage, db, getPendingSyncSummary } from '../../pwa/js/storage.js';
+
+const PREFIX = 'yoyo_';
+const OWNER = 'user-abc';
+const PENDING = `taskSyncPending:${OWNER}`;
+const lsGet = key => { try { return JSON.parse(localStorage.getItem(PREFIX + key)); } catch { return null; } };
+const lsSet = (key, val) => localStorage.setItem(PREFIX + key, JSON.stringify(val));
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+const PROFILE_DB = { user_id: OWNER, name: 'Alice', avatar_url: null, total_xp: 150, created_at: '2026-01-01' };
+const ENERGY_DB = { current_energy: 80, max_energy: 100, last_reset_date: '2026-04-13' };
+const ID = n => `00000000-0000-4000-8000-00000000000${n}`;
+const task = (n, name = `t${n}`) => ({
+  id: ID(n), name, category: 'focus', impactType: 'task', taskNature: 'growth', value: 'A',
+  difficulty: 1, resistance: 1, emoji: null, dailyXpCap: 100, cooldownMinutes: 0, minEffectiveMinutes: 0,
+  isDefault: false, reason: null, successCriteria: null, valueConfidence: 100, createdAt: '2026-03-01',
+});
+const row = t => ({
+  user_id: OWNER, id: t.id, name: t.name, category: t.category, impact_type: t.impactType,
+  task_nature: t.taskNature, value: t.value, difficulty: t.difficulty, resistance: t.resistance, emoji: null,
+  daily_xp_cap: 100, cooldown_minutes: 0, min_effective_minutes: 0, is_default: false, reason: null,
+  success_criteria: null, value_confidence: 100, created_at: t.createdAt,
+});
+/** The cached tasks, by name, in this device's order. */
+const cachedNames = () => (lsGet('tasks') ?? []).map(t => t.name);
+const serverNames = () => [...server.rows.values()].map(r => r.name);
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+/**
+ * The tasks table; `holdAnswer` and `holdEnergyPush` are deferreds the test
+ * releases; `writeMode` 'fail' refuses upserts and deletes, 'hold' keeps them
+ * in `heldWrites` until called. `upserted`: the ids of every upsert sent.
+ */
+function makeServer() {
+  const rows = new Map();
+  const server = {
+    rows, holdAnswer: null, holdEnergyPush: null, energyPushing: false,
+    writeMode: 'ok', heldWrites: [], queried: false, upserted: [], deleted: [],
+  };
+  const write = apply => {
+    if (server.writeMode === 'fail') return Promise.resolve({ data: null, error: new Error('offline') });
+    if (server.writeMode === 'hold') {
+      const reply = deferred();
+      server.heldWrites.push(() => { apply(); reply.resolve({ data: null, error: null }); });
+      return reply.promise;
+    }
+    apply();
+    return Promise.resolve({ data: null, error: null });
+  };
+  const tasks = () => {
+    let op = 'select';
+    let ids = [];
+    const chain = {
+      select: () => chain,
+      eq: () => chain,
+      in: (_column, values) => { ids = values; return chain; },
+      delete: () => { op = 'delete'; return chain; },
+      order: () => {
+        server.queried = true;
+        const read = [...rows.values()];
+        return (server.holdAnswer ? server.holdAnswer.promise : Promise.resolve()).then(() => ({ data: read, error: null }));
+      },
+      upsert: list => {
+        server.upserted.push(...[list].flat().map(r => r.id));
+        return write(() => { for (const r of [list].flat()) rows.set(r.id, r); });
+      },
+      then: (resolve, reject) => (op === 'delete'
+        ? (server.deleted.push(...ids), write(() => { for (const id of ids) rows.delete(id); }))
+        : Promise.resolve({ data: null, error: null })).then(resolve, reject),
+    };
+    return chain;
+  };
+  const table = data => {
+    const chain = {
+      select: () => chain,
+      eq: () => chain,
+      in: () => chain,
+      single: () => Promise.resolve({ data, error: null }),
+      order: () => Promise.resolve({ data: [], error: null }),
+      upsert: () => {
+        if (data !== ENERGY_DB || !server.holdEnergyPush) return Promise.resolve({ data: null, error: null });
+        server.energyPushing = true;
+        return server.holdEnergyPush.promise.then(() => ({ data: null, error: null }));
+      },
+    };
+    return chain;
+  };
+  mockFrom.mockImplementation(name => {
+    if (name === 'tasks') return tasks();
+    if (name === 'profiles') return table(PROFILE_DB);
+    if (name === 'energy') return table(ENERGY_DB);
+    return table(null);
+  });
+  return server;
+}
+
+let server;
+beforeEach(() => {
+  localStorage.clear();
+  vi.clearAllMocks();
+  mockGetSession.mockResolvedValue({ data: { session: { user: { id: OWNER } } } });
+  lsSet('user', { id: OWNER });
+  lsSet(`sessionSyncCutover:v1.21:${OWNER}`, { ownerId: OWNER, completed: true });
+  server = makeServer();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+// What this page keeps for a change it could not store (storage full) is
+// module state: a test failing before its last pull would hand it to the next
+// one. Saving no tasks, with storage working, stores them and forgets it
+// (#351 review).
+afterEach(() => {
+  vi.restoreAllMocks();
+  server.writeMode = 'fail';
+  lsSet('user', { id: OWNER });
+  storage.saveTasks([], OWNER);
+});
+
+/** The server and this device hold these tasks; returns the list the page keeps. */
+function both(...tasks) {
+  for (const t of tasks) server.rows.set(t.id, row(t));
+  lsSet('tasks', tasks);
+  return storage.getTasks();
+}
+
+
+/** These keys (by default the pending snapshot) cannot be stored (storage full) while `run` runs. */
+async function storageFull(run, keys = [PENDING]) {
+  const setItem = Storage.prototype.setItem;
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+    if (keys.some(k => key === `${PREFIX}${k}`)) throw new globalThis.DOMException('full', 'QuotaExceededError');
+    return setItem.call(this, key, value);
+  });
+  try {
+    await run();
+  } finally {
+    full.mockRestore();
+  }
+}
+
+
+describe('BUG-222: storage full, a task added here, its upload confirmed, then deleted here', () => {
+  async function addedWithStorageFull() {
+    const page = both(task(1));
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    expect(serverNames()).toEqual(['t1', 't2']);
+    return [...page, task(2)];
+  }
+
+  it('storage working again: the delete is sent', async () => {
+    const page = await addedWithStorageFull();
+    storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+    await flush();
+
+    expect(serverNames()).toEqual(['t1']);
+    expect(cachedNames()).toEqual(['t1']);
+    expect(getPendingSyncSummary(OWNER).tasks).toBe(false);
+    await db.loadFromRemote(OWNER);
+    expect(cachedNames()).toEqual(['t1']);
+  });
+
+  it('storage still full: the delete is sent', async () => {
+    const page = await addedWithStorageFull();
+    await storageFull(async () => {
+      storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+
+    expect(serverNames()).toEqual(['t1']);
+  });
+
+  it('the delete failing: it waits, and the next pull sends it', async () => {
+    const page = await addedWithStorageFull();
+    server.writeMode = 'fail';
+    storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+    await flush();
+    expect(getPendingSyncSummary(OWNER).tasks).toBe(true);
+
+    server.writeMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual(['t1']);
+    expect(cachedNames()).toEqual(['t1']);
+  });
+
+  it('saved again unchanged first (storage working): kept here, then the delete is sent', async () => {
+    const page = await addedWithStorageFull();
+    storage.saveTasks(page, OWNER);
+    await flush();
+    expect(cachedNames()).toEqual(['t1', 't2']);
+
+    storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+    await flush();
+    expect(serverNames()).toEqual(['t1']);
+  });
+
+  it('confirmed by a pull (its own upload failing): the delete is sent', async () => {
+    const page = both(task(1));
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    server.writeMode = 'ok';
+    await storageFull(() => db.loadFromRemote(OWNER), ['tasks', PENDING]);
+    expect(serverNames()).toEqual(['t1', 't2']);
+
+    storage.saveTasks(page, OWNER);
+    await flush();
+    expect(serverNames()).toEqual(['t1']);
+  });
+
+  it('deleted with storage still full, its delete confirmed: the next save does not send it again', async () => {
+    const page = await addedWithStorageFull();
+    await storageFull(async () => {
+      storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+      await flush();
+      expect(server.deleted).toEqual([ID(2)]);
+      storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+
+    expect(server.deleted).toEqual([ID(2)]);
+    expect(serverNames()).toEqual(['t1b']);
+  });
+
+  it('deleted with only the cache still full (the snapshot stored), its delete confirmed: the next save does not send it again', async () => {
+    const page = await addedWithStorageFull();
+    await storageFull(async () => {
+      storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+      await flush();
+      expect(server.deleted).toEqual([ID(2)]);
+      expect(lsGet(PENDING)).toBeNull();
+      storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+      await flush();
+    }, ['tasks']);
+
+    expect(server.deleted).toEqual([ID(2)]);
+    expect(serverNames()).toEqual(['t1b']);
+    expect(getPendingSyncSummary(OWNER).tasks).toBe(false);
+  });
+
+  it('deleted with only the cache still full, its delete failing: the pull sends it, and the next save does not again', async () => {
+    const page = await addedWithStorageFull();
+    await storageFull(async () => {
+      server.writeMode = 'fail';
+      storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+      await flush();
+      expect(lsGet(PENDING).deletedIds).toEqual([ID(2)]);
+
+      server.writeMode = 'ok';
+      await db.loadFromRemote(OWNER);
+      expect(server.deleted).toEqual([ID(2), ID(2)]);
+      storage.saveTasks([{ ...page[0], name: 't1b' }], OWNER);
+      await flush();
+    }, ['tasks']);
+
+    expect(server.deleted).toEqual([ID(2), ID(2)]);
+    expect(serverNames()).toEqual(['t1b']);
+  });
+
+  it('written into the cache by another tab meanwhile, then deleted here: not kept here, the delete sent', async () => {
+    const page = await addedWithStorageFull();
+    lsSet('tasks', [task(1), task(2)]);
+
+    storage.saveTasks(page.filter(t => t.id !== ID(2)), OWNER);
+    await flush();
+    expect(cachedNames()).toEqual(['t1']);
+    expect(serverNames()).toEqual(['t1']);
+  });
+});
+
+describe('BUG-222: another account stored meanwhile, this page not reading its list', () => {
+  it('a save of that account\'s tasks does not send it as a delete', async () => {
+    const page = both(task(1));
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    lsSet('user', { id: 'user-b' });
+    lsSet('tasks', []);
+    mockGetSession.mockResolvedValue({ data: { session: { user: { id: 'user-b' } } } });
+
+    storage.saveTasks([task(3)], 'user-b');
+    await flush();
+    expect(server.deleted).toEqual([]);
+    expect(serverNames()).toEqual(['t1', 't2', 't3']);
+  });
+});
+
+describe('BUG-222: the page reads its task list again before', () => {
+  it('the cache without it: a save deletes nothing (it never showed it)', async () => {
+    const page = both(task(1));
+    await storageFull(async () => {
+      storage.saveTasks([...page, task(2)], OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    expect(serverNames()).toEqual(['t1', 't2']);
+
+    const reread = storage.getTasks();
+    expect(reread.map(t => t.name)).toEqual(['t1']);
+    storage.saveTasks([{ ...reread[0], name: 't1b' }], OWNER);
+    await flush();
+    expect(server.deleted).toEqual([]);
+    expect(serverNames()).toEqual(['t1b', 't2']);
+  });
+});
