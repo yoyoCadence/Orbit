@@ -329,6 +329,124 @@ describe('BUG-207C: storage full', () => {
     expect(lsGet(EVENTS)).toBeNull();
   });
 
+  it('this page\'s uploads leave the total out: another device\'s gains stay (#378 reviews)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    server.ledger.set('session:b1', 30);
+    server.profile.total_xp = 130;                       // another device's +30; this cache 100
+    fillStorage();
+    await complete('s1', 40);
+    await complete('s2', 10);
+    server.ledger.set('session:b2', 20);
+    server.profile.total_xp += 20;
+    await complete('s3', 5);
+    expect(server.profile.total_xp).toBe(205);
+    expect(server.upserts.map(upsert => upsert.total_xp)).toEqual([undefined, undefined, undefined]);
+    expect(lsGet(PROFILE_PENDING)).toBeNull();
+  });
+
+  it('two uploads in flight cannot write an older total over a newer one (#378 reviews)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    fillStorage();
+    const apply = mockRpc.getMockImplementation();
+    const late = deferred();
+    let calls = 0;
+    mockRpc.mockImplementation(async (...args) => {
+      const first = calls++ === 0;
+      const result = await apply(...args);
+      if (first) await late.promise;                     // the first answer is slow
+      return result;
+    });
+    const user = storage.getUser();
+    user.totalXP += 40;
+    storage.recordXpEvent(OWNER, 'session:s1', 40);
+    storage.saveUser({ ...user });
+    user.totalXP += 10;
+    storage.recordXpEvent(OWNER, 'session:s2', 10);
+    storage.saveUser({ ...user });
+    for (let i = 0; i < 5; i += 1) await flush();
+    late.resolve();
+    for (let i = 0; i < 5; i += 1) await flush();
+    expect(server.profile.total_xp).toBe(150);
+    await db.loadFromRemote(OWNER);
+    expect(storage.getUser().totalXP).toBe(150);
+  });
+
+  it('the pull of this page sends its older snapshot without the total (#378 reviews)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    server.rpcMode = 'fail';
+    fillStorage();
+    await complete('s1', 40);                            // its event only here; the snapshot (140) stored
+    expect(lsGet(PROFILE_PENDING).value.totalXP).toBe(140);
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if ((key.includes('xpEventsPending') || key.includes('profileSyncPending'))
+        && value.length > (localStorage.getItem(key)?.length ?? 0)) throw new Error('QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    await complete('s2', 1000);                          // user 1140 stored; its snapshot (larger) is not
+    expect(storage.getUser().totalXP).toBe(1140);
+    expect(lsGet(PROFILE_PENDING).value.totalXP).toBe(140);
+    server.rpcMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(server.upserts.at(-1)).not.toHaveProperty('total_xp');
+    expect(server.profile.total_xp).toBe(1140);
+    expect(storage.getUser().totalXP).toBe(1140);
+  });
+
+  it('a save over this page\'s own such snapshot: one of its own too (not one carrying an older total)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    signedOut();
+    fillStorage();
+    await complete('s1', 40);
+    await complete('s2', 10);                            // over the first one, still stored
+    expect(lsGet(PROFILE_PENDING).value.totalXP).toBe(150);
+    signedIn();
+    server.ledger.set('session:b1', 30);
+    server.profile.total_xp += 30;                       // another device's gain meanwhile
+    await db.loadFromRemote(OWNER);
+    expect(server.upserts.at(-1)).not.toHaveProperty('total_xp');
+    expect(server.profile.total_xp).toBe(180);
+  });
+
+  it('saveUserAndSync leaves it out too', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    server.ledger.set('session:b1', 30);
+    server.profile.total_xp = 130;                       // another device's +30; this cache 100
+    fillStorage();
+    storage.recordXpEvent(OWNER, 'session:s1', 40);
+    expect(await storage.saveUserAndSync({ ...storage.getUser(), totalXP: 140 })).toBe(true);
+    expect(server.upserts.at(-1)).not.toHaveProperty('total_xp');
+    expect(server.profile.total_xp).toBe(170);
+  });
+
+  it('once they are sent, a later snapshot that cannot be stored leaves its own: still sent without the total', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    signedOut();
+    fillStorage();
+    await complete('s1', 40);                            // its snapshot holds the total, for a reload
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    signedIn();
+    await db.sendXpEvents(OWNER);                        // sent: nothing held here now
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key.includes('profileSyncPending') && value.length > (localStorage.getItem(key)?.length ?? 0)) {
+        throw new Error('QuotaExceededError');
+      }
+      return setItem.call(this, key, value);
+    });
+    signedOut();
+    storage.saveUser({ ...storage.getUser(), name: 'Alice B' });   // marked: larger, not stored
+    await flush();
+    expect(lsGet(PROFILE_PENDING).xp).toBeUndefined();
+    signedIn();
+    server.ledger.set('session:b1', 30);
+    server.profile.total_xp += 30;                       // another device's gain meanwhile
+    await db.loadFromRemote(OWNER);
+    expect(server.upserts.at(-1)).not.toHaveProperty('total_xp');
+    expect(server.profile.total_xp).toBe(170);
+  });
+
   it('if even that write fails, this page passes the sent one over', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     signedOut();
@@ -575,19 +693,23 @@ describe('BUG-207C: an undo replayed from the deletion log', () => {
     expect(lsGet(EVENTS).events).toEqual({ 'undo:s1': -40, 'undo:s2': -25 });
   });
 
-  it('an undo journaled before BUG-207C, its session gone: no event; the snapshot carries the total (#378 review)', async () => {
-    // It stopped after it saved the sessions, before it saved the user.
-    server.profile.total_xp = 140;
+  it('an undo journaled before BUG-207C, its session gone: no event, no total; the gains since stay (#378 reviews)', async () => {
+    // The undo saved the user (100) and its upload was confirmed; its log's
+    // checkpoint could not be stored (storage full), so each launch replays
+    // it. Gains since: +40 here (an event), +30 on another device.
+    server.profile.total_xp = 170;
+    server.ledger.set('session:s9', 40);
+    server.ledger.set('session:b1', 30);
     lsSet('user', { id: OWNER, name: 'Alice', totalXP: 140 });
     lsSet('sessions', []);
     recordSessionDeletion(OWNER, 's1', '2026-12-08T10:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 50 });
     recoverPendingSessionDeletions(OWNER);
     expect(lsGet(EVENTS)).toBeNull();
-    expect(lsGet(PROFILE_PENDING).xp).toBeUndefined();
+    expect(lsGet(PROFILE_PENDING).xp).toBe('bug207c');
     await db.loadFromRemote(OWNER);
-    expect(server.upserts[0].total_xp).toBe(100);
-    expect(server.profile.total_xp).toBe(100);
-    expect(storage.getUser().totalXP).toBe(100);
+    expect(server.upserts[0]).not.toHaveProperty('total_xp');
+    expect(server.profile.total_xp).toBe(170);
+    expect(storage.getUser().totalXP).toBe(170);
   });
 
   it('one with its event: the snapshot leaves the total out', () => {

@@ -98,14 +98,29 @@ const PROFILE_SNAPSHOT_FIELDS = 'pro014e2';
 // confirmed (carriesTotalXP), as it holds that total too.
 const PROFILE_SNAPSHOT_XP = 'bug207c';
 
+// #378 reviews: one written without it while this page holds events it could
+// not store (storage full): its total holds them for a reload, which loses
+// them. This page's own uploads of it leave the total out, its events going:
+// sent whole each save, it wrote over the other devices' gains, and two in
+// flight landed in either order. Each one this page wrote: one that could not
+// be stored leaves the one before (the pull sends that).
+const _reloadOnlyTotals = new Map();   // ownerId -> Set(snapshot as JSON, see reloadOnlyForm)
+const reloadOnlyForm = snapshot => JSON.stringify(withoutLegacyOptOut(snapshot));
+
 function createProfileSnapshot(ownerId, user, { carriesTotal = false } = {}) {
   const snapshot = { ...createPendingSnapshot(ownerId, user), fields: PROFILE_SNAPSHOT_FIELDS };
   return carriesTotal ? snapshot : { ...snapshot, xp: PROFILE_SNAPSHOT_XP };
 }
 
-/** BUG-207C: whether the owner's profile snapshot uploads total_xp (see PROFILE_SNAPSHOT_XP). */
+/** BUG-207C: whether the owner's profile snapshot holds total_xp (see PROFILE_SNAPSHOT_XP). */
 function carriesTotalXP(ownerId, snapshot) {
   return Boolean(ownerId) && snapshot?.ownerId === ownerId && snapshot.xp !== PROFILE_SNAPSHOT_XP;
+}
+
+/** Whether this page's upload of the owner's snapshot carries total_xp (see _reloadOnlyTotals). */
+function uploadsTotalXP(ownerId, snapshot) {
+  if (!carriesTotalXP(ownerId, snapshot)) return false;
+  return !_reloadOnlyTotals.get(ownerId)?.has(reloadOnlyForm(snapshot));
 }
 
 // An unmarked snapshot whose isPublic is false may hold a leaderboard opt-out
@@ -161,21 +176,22 @@ function keepLegacyLeaderboardOptOut(ownerId, snapshot) {
   return set(ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, ownerId), { ownerId });
 }
 
-/**
- * Replace the owner's pending profile snapshot, keeping a legacy opt-out it
- * held. `carriesTotal`: its upload carries total_xp (see PROFILE_SNAPSHOT_XP).
- */
-function writeProfileSnapshot(ownerId, user, { carriesTotal: withTotal = false } = {}) {
+/** Replace the owner's pending profile snapshot, keeping a legacy opt-out it held. */
+function writeProfileSnapshot(ownerId, user) {
   const scopedKey = ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, ownerId);
   // BUG-227: one that could not be stored goes on in the new snapshot.
   const optOutKept = !scopedKey || keepLegacyLeaderboardOptOut(ownerId, get(scopedKey));
-  // BUG-207C: so does the total of one written before XP went as events; and
-  // the total holds events a reload loses, while this page holds some it
-  // could not store (#378 review).
-  const carriesTotal = withTotal || _unstoredXpEvents.has(ownerId)
-    || [scopedKey, PROFILE_SYNC_PENDING_KEY].some(key => key && carriesTotalXP(ownerId, get(key)));
-  const snapshot = createProfileSnapshot(ownerId, user, { carriesTotal });
+  // BUG-207C: so does the total of one written before XP went as events.
+  const holdsTotal = [scopedKey, PROFILE_SYNC_PENDING_KEY]
+    .some(key => key && uploadsTotalXP(ownerId, get(key)));
+  // And, for a reload, while this page holds events it could not store.
+  const forReload = !holdsTotal && _unstoredXpEvents.has(ownerId);
+  const snapshot = createProfileSnapshot(ownerId, user, { carriesTotal: holdsTotal || forReload });
   const pending = optOutKept ? snapshot : { ...snapshot, [LEGACY_OPT_OUT_FIELD]: true };
+  if (forReload) {
+    if (!_reloadOnlyTotals.has(ownerId)) _reloadOnlyTotals.set(ownerId, new Set());
+    _reloadOnlyTotals.get(ownerId).add(reloadOnlyForm(pending));
+  }
   return { key: writeOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, ownerId, pending), pending };
 }
 
@@ -1047,8 +1063,8 @@ function legacyUndoEnergyTarget(session, energy) {
 // which then leaves total_xp out: the server adds each key once, so an event
 // sent twice (a retry, another tab, both devices' weekly bonus) counts once.
 // Kept per owner until the server confirms them; in this page's memory when
-// they cannot be stored (storage full), and the profile snapshot then carries
-// the total (writeProfileSnapshot).
+// they cannot be stored (storage full), and the profile snapshot then holds
+// the total for a reload (_reloadOnlyTotals).
 // Until 021 is applied (the RPC is missing, PGRST202), the upload carries
 // total_xp as before, and the events its total holds go once it is confirmed:
 // sent after 021 is applied, they would count twice. Design:
@@ -1108,7 +1124,7 @@ function storeXpEvents(ownerId, events) {
   // (sent) go, a smaller write: else a reload sends them again, counted once,
   // but a pull adds them to a total that holds them. If even that fails, this
   // page passes them over. A reload loses only the new ones: the profile
-  // snapshot carries the total meanwhile (writeProfileSnapshot).
+  // snapshot holds the total for it meanwhile (_reloadOnlyTotals).
   const stored = Object.entries(storedXpEvents(ownerId));
   const kept = stored.filter(([eventKey, delta]) => events[eventKey] === delta);
   let stale = new Map();
@@ -1220,10 +1236,6 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
   const energy = get('energy') ?? { currentEnergy: 100, maxEnergy: 100, lastResetDate: '' };
   const recoveredIds = [];
   const unsettledEntries = entryList.filter(entry => !entry.localSettledAt);
-  // #378 review: one from before BUG-207C, its Session gone, has no event:
-  // the snapshot then carries the total (that undo may have stopped before it
-  // wrote its own).
-  let totalWithoutEvent = false;
 
   for (const entry of entryList) {
     const session = sessions.find(candidate => candidate?.id === entry.sessionId);
@@ -1237,8 +1249,13 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
       // BUG-207C: the undo's event, as the undo records it (it may not have
       // been stored before it stopped); sent again, it counts once.
       const xpDelta = entry.recovery?.xpDelta ?? (session ? -(session.finalXP || 0) : null);
+      // One from before BUG-207C, its Session gone, has none: the undo saved
+      // the user, its snapshot then the old one, carrying the total (#378
+      // reviews: unless it stopped right before, a thrown write; the server
+      // then keeps that Session's XP. Its total written here instead went
+      // over every gain since, at each launch while its log's checkpoint
+      // could not be stored).
       if (Number.isFinite(xpDelta)) recordXpEvent(ownerId, `undo:${entry.sessionId}`, xpDelta);
-      else if (user && Number.isFinite(targetTotalXP)) totalWithoutEvent = true;
       if (Number.isFinite(targetEnergyCurrent)) energy.currentEnergy = Math.min(
         energy.maxEnergy,
         Math.max(0, targetEnergyCurrent),
@@ -1255,7 +1272,7 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
   if (user) set('user', user);
   set('energy', energy);
   if (unsettledEntries.length) {
-    if (user) writeProfileSnapshot(ownerId, user, { carriesTotal: totalWithoutEvent });
+    if (user) writeProfileSnapshot(ownerId, user);
     writeEnergySnapshot(ownerId, energy);
     // BUG-218 (#353 review): energy written here, as `saveEnergy` marks it.
     markEnergySavedHere(ownerId);
@@ -1585,7 +1602,7 @@ export const db = {
         // BUG-207C: its XP as events, then the row; with total_xp when it was
         // written before they were (the cached user's mark, as old).
         const synced = await this.syncProfile(pendingProfileValue, userId, {
-          wholeRow: pendingProfile?.ownerId === userId ? carriesTotalXP(userId, pendingProfile) : true,
+          wholeRow: pendingProfile?.ownerId === userId ? uploadsTotalXP(userId, pendingProfile) : true,
         });
         if (!synced) throw new Error('No authenticated profile sync session');
         if (pendingProfile?.ownerId === userId) {
@@ -2333,7 +2350,7 @@ export const storage = {
     const ownerId = u?.id;
     if (!ownerId) return saved;
     const { key: pendingKey, pending } = writeProfileSnapshot(ownerId, u);
-    db.syncProfile(u, ownerId, { wholeRow: carriesTotalXP(ownerId, pending) })
+    db.syncProfile(u, ownerId, { wholeRow: uploadsTotalXP(ownerId, pending) })
       .then(synced => {
         if (synced) settleOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, ownerId, pendingKey, pending);
       })
@@ -2366,7 +2383,7 @@ export const storage = {
   saveUserAndSync: async (u) => {
     set('user', u);
     const { key: pendingKey, pending } = writeProfileSnapshot(u?.id, u);
-    const synced = await db.syncProfile(u, u?.id, { wholeRow: carriesTotalXP(u?.id, pending) });
+    const synced = await db.syncProfile(u, u?.id, { wholeRow: uploadsTotalXP(u?.id, pending) });
     if (synced && pendingKey) {
       settleOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, u.id, pendingKey, pending);
     } else if (!synced && (get('user')?.id ?? null) === (u?.id ?? null)) {
