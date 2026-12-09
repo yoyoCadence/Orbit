@@ -161,14 +161,19 @@ function keepLegacyLeaderboardOptOut(ownerId, snapshot) {
   return set(ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, ownerId), { ownerId });
 }
 
-/** Replace the owner's pending profile snapshot, keeping a legacy opt-out it held. */
-function writeProfileSnapshot(ownerId, user) {
+/**
+ * Replace the owner's pending profile snapshot, keeping a legacy opt-out it
+ * held. `carriesTotal`: its upload carries total_xp (see PROFILE_SNAPSHOT_XP).
+ */
+function writeProfileSnapshot(ownerId, user, { carriesTotal: withTotal = false } = {}) {
   const scopedKey = ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, ownerId);
   // BUG-227: one that could not be stored goes on in the new snapshot.
   const optOutKept = !scopedKey || keepLegacyLeaderboardOptOut(ownerId, get(scopedKey));
-  // BUG-207C: so does the total of one written before XP went as events.
-  const carriesTotal = [scopedKey, PROFILE_SYNC_PENDING_KEY]
-    .some(key => key && carriesTotalXP(ownerId, get(key)));
+  // BUG-207C: so does the total of one written before XP went as events; and
+  // the total holds events a reload loses, while this page holds some it
+  // could not store (#378 review).
+  const carriesTotal = withTotal || _unstoredXpEvents.has(ownerId)
+    || [scopedKey, PROFILE_SYNC_PENDING_KEY].some(key => key && carriesTotalXP(ownerId, get(key)));
   const snapshot = createProfileSnapshot(ownerId, user, { carriesTotal });
   const pending = optOutKept ? snapshot : { ...snapshot, [LEGACY_OPT_OUT_FIELD]: true };
   return { key: writeOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, ownerId, pending), pending };
@@ -1042,7 +1047,8 @@ function legacyUndoEnergyTarget(session, energy) {
 // which then leaves total_xp out: the server adds each key once, so an event
 // sent twice (a retry, another tab, both devices' weekly bonus) counts once.
 // Kept per owner until the server confirms them; in this page's memory when
-// they cannot be stored (storage full).
+// they cannot be stored (storage full), and the profile snapshot then carries
+// the total (writeProfileSnapshot).
 // Until 021 is applied (the RPC is missing, PGRST202), the upload carries
 // total_xp as before, and the events its total holds go once it is confirmed:
 // sent after 021 is applied, they would count twice. Design:
@@ -1051,7 +1057,9 @@ const XP_EVENTS_PENDING_KEY = 'xpEventsPending';
 const XP_EVENT_KEY = /^[a-z]{1,20}:[A-Za-z0-9_.:-]{1,100}$/;   // 021's CHECK
 const XP_EVENT_MAX_DELTA = 100000;                             // 021's CHECK
 const XP_EVENTS_PER_CALL = 200;                                // 021's limit
-const _unstoredXpEvents = new Map();   // ownerId -> Map(key -> delta)
+// ownerId -> { events: Map(key -> delta), stale: Map(key -> delta) }: the
+// events this page holds, and those stored that it no longer waits for.
+const _unstoredXpEvents = new Map();
 // Not called again until the app is opened next (as BUG-128's s_since).
 let _xpEventsRpcMissing = false;
 // This page's calls per owner, started and answered: a pull's answer is
@@ -1072,8 +1080,12 @@ function storedXpEvents(ownerId) {
 /** The owner's XP events waiting for the server: stored, and those only this page holds. */
 function pendingXpEvents(ownerId) {
   if (!ownerId) return new Map();
-  const events = new Map(Object.entries(storedXpEvents(ownerId)));
-  for (const [key, delta] of _unstoredXpEvents.get(ownerId) ?? []) events.set(key, delta);
+  const held = _unstoredXpEvents.get(ownerId);
+  const events = new Map();
+  for (const [key, delta] of Object.entries(storedXpEvents(ownerId))) {
+    if (held?.stale.get(key) !== delta) events.set(key, delta);
+  }
+  for (const [key, delta] of held?.events ?? []) events.set(key, delta);
   return events;
 }
 
@@ -1090,20 +1102,36 @@ function storeXpEvents(ownerId, events) {
     _unstoredXpEvents.delete(ownerId);
     return;
   }
-  // Storage full: this page sends them (pendingXpEvents); a reload loses
-  // them, as it loses the user it could not store either.
-  remove(key);
-  _unstoredXpEvents.set(ownerId, new Map(entries));
+  // Storage full: this page holds them all and sends them (pendingXpEvents).
+  // Those stored stay for a reload (#378 review: dropped, a reload lost them,
+  // the user's total holding them); those this page no longer waits for
+  // (sent) go, a smaller write: else a reload sends them again, counted once,
+  // but a pull adds them to a total that holds them. If even that fails, this
+  // page passes them over. A reload loses only the new ones: the profile
+  // snapshot carries the total meanwhile (writeProfileSnapshot).
+  const stored = Object.entries(storedXpEvents(ownerId));
+  const kept = stored.filter(([eventKey, delta]) => events[eventKey] === delta);
+  let stale = new Map();
+  if (kept.length < stored.length) {
+    const written = kept.length ? set(key, { ownerId, events: Object.fromEntries(kept) }) : (remove(key), true);
+    if (!written) stale = new Map(stored.filter(([eventKey, delta]) => events[eventKey] !== delta));
+  }
+  _unstoredXpEvents.set(ownerId, { events: new Map(entries), stale });
 }
 
 /**
  * BUG-207C: records a change of the owner's XP, to be sent (see above). The
  * same key again replaces it: it is the same change (an undo replayed from
- * the deletion log). Not for a guest (no owner), nor a key or delta the
- * server would refuse: the change then stays only in this device's total.
+ * the deletion log). Not without an owner, nor a key or delta the server
+ * would refuse: the change then stays only in this device's total; nor while
+ * a dev override backup exists: resetting it discards the XP gained meanwhile
+ * (PRO-014Q; #378 review: sent, a pull brought it back). A guest's local user
+ * has an id: its events stay here unsent, as its sessions do (signing in
+ * replaces a guest's data, BUG-155).
  */
 export function recordXpEvent(ownerId, key, delta) {
   if (!ownerId || !Number.isFinite(delta)) return;
+  if (localStorage.getItem(FLAG_DEV_BACKUP)) return;
   const value = Math.round(delta);   // the server keeps whole XP
   if (value === 0) return;
   if (!XP_EVENT_KEY.test(key) || Math.abs(value) > XP_EVENT_MAX_DELTA) {
@@ -1192,6 +1220,10 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
   const energy = get('energy') ?? { currentEnergy: 100, maxEnergy: 100, lastResetDate: '' };
   const recoveredIds = [];
   const unsettledEntries = entryList.filter(entry => !entry.localSettledAt);
+  // #378 review: one from before BUG-207C, its Session gone, has no event:
+  // the snapshot then carries the total (that undo may have stopped before it
+  // wrote its own).
+  let totalWithoutEvent = false;
 
   for (const entry of entryList) {
     const session = sessions.find(candidate => candidate?.id === entry.sessionId);
@@ -1206,6 +1238,7 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
       // been stored before it stopped); sent again, it counts once.
       const xpDelta = entry.recovery?.xpDelta ?? (session ? -(session.finalXP || 0) : null);
       if (Number.isFinite(xpDelta)) recordXpEvent(ownerId, `undo:${entry.sessionId}`, xpDelta);
+      else if (user && Number.isFinite(targetTotalXP)) totalWithoutEvent = true;
       if (Number.isFinite(targetEnergyCurrent)) energy.currentEnergy = Math.min(
         energy.maxEnergy,
         Math.max(0, targetEnergyCurrent),
@@ -1222,7 +1255,7 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
   if (user) set('user', user);
   set('energy', energy);
   if (unsettledEntries.length) {
-    if (user) writeProfileSnapshot(ownerId, user);
+    if (user) writeProfileSnapshot(ownerId, user, { carriesTotal: totalWithoutEvent });
     writeEnergySnapshot(ownerId, energy);
     // BUG-218 (#353 review): energy written here, as `saveEnergy` marks it.
     markEnergySavedHere(ownerId);

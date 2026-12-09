@@ -160,7 +160,7 @@ describe('BUG-207C: a save sends the XP as events, then the profile without its 
     expect(server.upserts[0]).not.toHaveProperty('total_xp');
   });
 
-  it('an undo and the weekly bonus go as events of their own; a guest records none', async () => {
+  it('an undo and the weekly bonus go as events of their own; none without an owner', async () => {
     await complete('s1', 40);
     storage.recordXpEvent(OWNER, 'undo:s1', -40);
     storage.recordXpEvent(OWNER, 'weekly:2026-12-07', 60);
@@ -277,6 +277,76 @@ describe('BUG-207C: storage full', () => {
     expect(server.calls).toEqual([[{ key: 'session:s1', delta: 40 }]]);
     expect(getPendingSyncSummary(OWNER).profile).toBe(false);
   });
+
+  /** Storage full: a write of the events that adds to them throws; one no longer fails. */
+  function fillStorage() {
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key.includes('xpEventsPending') && value.length > (localStorage.getItem(key)?.length ?? 0)) {
+        throw new Error('QuotaExceededError');
+      }
+      return setItem.call(this, key, value);
+    });
+  }
+
+  it('those stored stay when one cannot be stored, and the snapshot carries the total: a reload loses nothing (#378 review)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    server.rpcMode = 'fail';
+    await complete('s1', 40);                               // stored: user 140, its event, the snapshot
+    expect(lsGet(PROFILE_PENDING).xp).toBe('bug207c');
+    fillStorage();
+    await complete('s2', 10);                               // user 150 stored; its event only here
+    expect(lsGet(EVENTS).events).toEqual({ 'session:s1': 40 });
+    expect(lsGet(PROFILE_PENDING).xp).toBeUndefined();
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+
+    // Reload (iOS closing the app), then online.
+    vi.resetModules();
+    ({ storage, db } = await import('../../pwa/js/storage.js'));
+    server.rpcMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(server.calls.at(-1)).toEqual([{ key: 'session:s1', delta: 40 }]);
+    expect(server.upserts.at(-1).total_xp).toBe(150);
+    expect(server.profile.total_xp).toBe(150);
+    expect(storage.getUser().totalXP).toBe(150);
+    expect(lsGet(EVENTS)).toBeNull();
+  });
+
+  it('a stored one sent meanwhile goes from storage (a reload would add it to a total that holds it)', async () => {
+    signedOut();
+    storage.recordXpEvent(OWNER, 'session:s1', 40);
+    storage.recordXpEvent(OWNER, 'session:s2', 10);
+    fillStorage();
+    storage.recordXpEvent(OWNER, 'session:s3-long-id', 5);
+    expect(lsGet(EVENTS).events).toEqual({ 'session:s1': 40, 'session:s2': 10 });
+    signedIn();
+    await db.sendXpEvents(OWNER, new Map([['session:s1', 40]]));   // s1 confirmed
+    expect(lsGet(EVENTS).events).toEqual({ 'session:s2': 10 });
+    expect(getPendingSyncSummary(OWNER).profile).toBe(true);
+    await db.sendXpEvents(OWNER);
+    expect(server.calls.at(-1)).toEqual([{ key: 'session:s2', delta: 10 }, { key: 'session:s3-long-id', delta: 5 }]);
+    expect(server.profile.total_xp).toBe(155);
+    expect(lsGet(EVENTS)).toBeNull();
+  });
+
+  it('if even that write fails, this page passes the sent one over', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    signedOut();
+    storage.recordXpEvent(OWNER, 'session:s1', 40);
+    storage.recordXpEvent(OWNER, 'session:s2', 10);
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key.includes('xpEventsPending')) throw new Error('QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    storage.recordXpEvent(OWNER, 'session:s3', 5);
+    signedIn();
+    await db.sendXpEvents(OWNER, new Map([['session:s1', 40]]));
+    expect(lsGet(EVENTS).events).toEqual({ 'session:s1': 40, 'session:s2': 10 });   // as stored
+    await db.sendXpEvents(OWNER);
+    expect(server.calls.at(-1)).toEqual([{ key: 'session:s2', delta: 10 }, { key: 'session:s3', delta: 5 }]);
+    expect(server.profile.total_xp).toBe(155);
+  });
 });
 
 describe('BUG-207C: until 021 is applied (PGRST202)', () => {
@@ -360,6 +430,23 @@ describe('BUG-207C: a profile snapshot written before XP went as events', () => 
     expect(lsGet(PROFILE_PENDING).xp).toBe('bug207c');
   });
 
+  it('a save online sends it with its total (#378 review)', async () => {
+    lsSet(PROFILE_PENDING, legacySnapshot(130));
+    storage.saveUser({ id: OWNER, name: 'Alice', totalXP: 130 });
+    await flush();
+    await flush();
+    expect(server.upserts).toHaveLength(1);
+    expect(server.upserts[0].total_xp).toBe(130);
+  });
+
+  it('one in the v1.21 global key: a save keeps the mark off too (#378 review)', async () => {
+    signedOut();
+    lsSet('profileSyncPending', { ownerId: OWNER, value: { id: OWNER, name: 'Alice', totalXP: 130 } });
+    storage.saveUser({ id: OWNER, name: 'Alice B', totalXP: 130 });
+    await flush();
+    expect(lsGet(PROFILE_PENDING).xp).toBeUndefined();
+  });
+
   it('events recorded with it go first; the row then sets the total it holds', async () => {
     lsSet(PROFILE_PENDING, legacySnapshot(170));
     lsSet('user', { id: OWNER, name: 'Alice', totalXP: 170, _syncPending: true });
@@ -417,6 +504,31 @@ describe('BUG-207C: the total a pull writes', () => {
     expect(storage.getUser().totalXP).toBe(340);
   });
 
+  it('the cache\'s, when a call sent before the queries is answered while they run (#378 review)', async () => {
+    // As above, but the server applies the events only after the query read
+    // the total: the answer, back before the pull writes, has left the event
+    // gone from those waiting.
+    lsSet(`energySyncPending:${OWNER}`, { ownerId: OWNER, value: { currentEnergy: 70, maxEnergy: 100, lastResetDate: '2026-12-08' } });
+    server.profile.total_xp = 300;
+    server.holdEnergy = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.energyPushing).toBe(true));
+    const gate = deferred();
+    const apply = mockRpc.getMockImplementation();
+    mockRpc.mockImplementationOnce(async (...args) => { await gate.promise; return apply(...args); });
+    server.holdQuery = deferred();
+    await complete('s1', 40);                            // cache 140; the call waits, not applied
+    server.holdEnergy.resolve();
+    await vi.waitFor(() => expect(server.queried).toBe(true));   // read 300
+    gate.resolve();                                      // applied (340) and answered
+    await flush();
+    await flush();
+    expect(lsGet(EVENTS)).toBeNull();
+    server.holdQuery.resolve();
+    await pull;
+    expect(storage.getUser().totalXP).toBe(140);       // not 300, without the 40
+  });
+
   it('the cache\'s, when this page sent events while it ran (the answer may or may not have them)', async () => {
     server.profile.total_xp = 300;
     server.holdQuery = deferred();
@@ -463,10 +575,39 @@ describe('BUG-207C: an undo replayed from the deletion log', () => {
     expect(lsGet(EVENTS).events).toEqual({ 'undo:s1': -40, 'undo:s2': -25 });
   });
 
-  it('an undo journaled before BUG-207C, its session gone: no event (the snapshot it wrote carries the total)', () => {
+  it('an undo journaled before BUG-207C, its session gone: no event; the snapshot carries the total (#378 review)', async () => {
+    // It stopped after it saved the sessions, before it saved the user.
+    server.profile.total_xp = 140;
+    lsSet('user', { id: OWNER, name: 'Alice', totalXP: 140 });
     lsSet('sessions', []);
-    recordSessionDeletion(OWNER, 's1', '2026-12-08T10:00:00.000Z', { targetTotalXP: 60, targetEnergyCurrent: 50 });
+    recordSessionDeletion(OWNER, 's1', '2026-12-08T10:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 50 });
     recoverPendingSessionDeletions(OWNER);
     expect(lsGet(EVENTS)).toBeNull();
+    expect(lsGet(PROFILE_PENDING).xp).toBeUndefined();
+    await db.loadFromRemote(OWNER);
+    expect(server.upserts[0].total_xp).toBe(100);
+    expect(server.profile.total_xp).toBe(100);
+    expect(storage.getUser().totalXP).toBe(100);
+  });
+
+  it('one with its event: the snapshot leaves the total out', () => {
+    lsSet('sessions', []);
+    recordSessionDeletion(OWNER, 's1', '2026-12-08T10:00:00.000Z', { targetTotalXP: 60, targetEnergyCurrent: 50, xpDelta: -40 });
+    recoverPendingSessionDeletions(OWNER);
+    expect(lsGet(PROFILE_PENDING).xp).toBe('bug207c');
+  });
+});
+
+describe('BUG-207C: a dev override backup (PRO-014Q)', () => {
+  it('no event is recorded while it exists: resetting it discards the XP gained meanwhile (#378 review)', async () => {
+    localStorage.setItem('orbit_dev_backup', JSON.stringify({ id: OWNER, name: 'Alice', totalXP: 100 }));
+    await complete('s1', 40);
+    expect(lsGet(EVENTS)).toBeNull();
+    expect(server.calls).toEqual([]);
+    storage.discardDevSimulation();
+    await db.loadFromRemote(OWNER);
+    expect(server.calls).toEqual([]);
+    expect(server.profile.total_xp).toBe(100);
+    expect(storage.getUser().totalXP).toBe(100);
   });
 });
