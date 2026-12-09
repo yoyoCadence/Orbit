@@ -167,16 +167,19 @@ export function recordSessionDeletionLocalSettled(ownerId, sessionId, settledAt)
  * recorded) not yet safe: stored nowhere but this page's memory. The entry
  * stays to replay the event alone, its targets gone: replayed, they set this
  * device's XP and Energy back over what changed since (#379 review). A
- * smaller write: it fits with storage full.
+ * smaller write: it fits with storage full. Also while its Session is still
+ * in the stored list (#380 review: the list could not be written).
  */
 export function recordSessionDeletionTargetsApplied(ownerId, sessionId, xpDelta) {
   const id = requireIdentifier(sessionId, 'sessionId');
   const entries = loadSessionDeletionLog(ownerId);
   const current = entries[id];
   if (!current || current.localSettledAt || current.recovery?.applied) return current ?? null;
+  // Its own, when none is given (its event stored: #380 review).
+  const delta = Number.isFinite(xpDelta) ? xpDelta : current.recovery?.xpDelta;
   entries[id] = {
     ...current,
-    recovery: { applied: true, ...(Number.isFinite(xpDelta) ? { xpDelta } : {}) },
+    recovery: { applied: true, ...(Number.isFinite(delta) ? { xpDelta: delta } : {}) },
   };
   persistEntries(ownerId, entries);
   return entries[id];

@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
     recordSessionDeletionAttempt: vi.fn(),
     recordSessionDeletionLocalSettled: vi.fn(),
     recordSessionDeletionRemoteConfirmed: vi.fn(),
+    recordSessionDeletionTargetsApplied: vi.fn(),
   },
 }));
 
@@ -52,9 +53,14 @@ vi.mock('../../pwa/js/storage.js', () => ({
     saveEnergy: mocks.saveEnergy,
     saveUser: mocks.saveUser,
     recordXpEvent: mocks.recordXpEvent,
-    // As storage's, its XP event stored: settled now (in the log).
-    settleSessionDeletion: (...args) => {
-      mocks.log.recordSessionDeletionLocalSettled(...args);
+    // As storage's, its XP event stored: settled now (in the log), unless
+    // the list could not be stored (#380 review).
+    settleSessionDeletion: (ownerId, sessionId, settledAt, { sessionsStored = true } = {}) => {
+      if (!sessionsStored) {
+        mocks.log.recordSessionDeletionTargetsApplied(ownerId, sessionId);
+        return false;
+      }
+      mocks.log.recordSessionDeletionLocalSettled(ownerId, sessionId, settledAt);
       return true;
     },
     getUser: () => mocks.storedUser,
@@ -510,6 +516,19 @@ describe('deleteSession', () => {
     state.sessions = [saved({ id: 'three' })];
     window.deleteSession('three');
     expect(mocks.log.recordSessionDeletionLocalSettled).toHaveBeenCalledWith('owner-1', 'three', expect.any(String));
+  });
+
+  it('#380 review: its list not stored (storage full), its user and energy are: the entry keeps its event alone, not settled', () => {
+    mocks.saveSessions.mockReturnValueOnce(false);
+    state.sessions = [saved({ id: 'one' })];
+    expect(window.deleteSession('one')).toBe(true);
+    expect(mocks.log.recordSessionDeletionLocalSettled).not.toHaveBeenCalled();
+    expect(mocks.log.recordSessionDeletionTargetsApplied).toHaveBeenCalledWith('owner-1', 'one');
+    mocks.saveSessions.mockReturnValueOnce(false);
+    mocks.saveUser.mockReturnValueOnce(false);
+    state.sessions = [saved({ id: 'two' })];
+    window.deleteSession('two');
+    expect(mocks.log.recordSessionDeletionTargetsApplied).toHaveBeenCalledTimes(1);   // its targets stay
   });
 
   it('a guest (no account id): no deletion log, and the photo goes only from this device', () => {

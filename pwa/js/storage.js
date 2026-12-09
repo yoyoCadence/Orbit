@@ -242,13 +242,57 @@ function replaceOwnersLegacySnapshot(baseKey, ownerId, pending) {
   set(baseKey, optOutKept ? pending : { ...pending, [LEGACY_OPT_OUT_FIELD]: true });
 }
 
+/**
+ * BUG-246: the owner's newer snapshot this page could not store (storage
+ * full, it is larger) over an older one of theirs, still stored: key ->
+ * { stored, pending }. Kept, the older one is sent by a later pull, after the
+ * newer one (setting the server back) or instead of it (its upload failed).
+ * The pull sends the newer one in its place; either sent, the older one goes
+ * (settleUnstoredSnapshot). Only while the stored one is still that one: one
+ * written since (another tab) is newer than both, or as new.
+ */
+const _unstoredSnapshots = new Map();
+
 /** Stores the owner's pending snapshot; returns its key. */
 function writeOwnerPendingSnapshot(baseKey, ownerId, pending) {
   const key = ownerSyncPendingKey(baseKey, ownerId);
   if (!key) return null;
-  if (set(key, pending)) dropOwnersLegacySnapshot(baseKey, ownerId);
-  else replaceOwnersLegacySnapshot(baseKey, ownerId, pending);
+  const stored = get(key);
+  if (set(key, pending)) {
+    _unstoredSnapshots.delete(key);
+    dropOwnersLegacySnapshot(baseKey, ownerId);
+  } else {
+    replaceOwnersLegacySnapshot(baseKey, ownerId, pending);
+    if (stored?.ownerId === ownerId) _unstoredSnapshots.set(key, { stored, pending });
+    else _unstoredSnapshots.delete(key);
+  }
   return key;
+}
+
+/** BUG-246: the newer snapshot this page holds in place of the one stored, if any. */
+function unstoredInPlaceOf(key, stored) {
+  const unstored = key ? _unstoredSnapshots.get(key) : null;
+  return unstored && isSnapshotAsSent(stored, unstored.stored) ? unstored.pending : null;
+}
+
+/**
+ * BUG-246: `sent`, the server confirmed, is the newer snapshot this page could
+ * not store over the one stored: that one goes too. A total it holds, the
+ * server has: one this page wrote for a reload (see _reloadOnlyTotals) holds
+ * events it held, all sent before this one's row (syncProfile); one from
+ * before BUG-207C made this one carry the total (writeProfileSnapshot). As
+ * settleOwnerPendingSnapshot, unless it holds a leaderboard opt-out that still
+ * cannot be stored: the next pull sends it, this one in its place.
+ */
+function settleUnstoredSnapshot(ownerId, key, sent) {
+  const unstored = key ? _unstoredSnapshots.get(key) : null;
+  if (!unstored || unstored.pending !== sent) return;
+  const stored = get(key);
+  if (isSnapshotAsSent(stored, unstored.stored)) {
+    if (!keepLegacyLeaderboardOptOut(ownerId, stored)) return;
+    remove(key);
+  }
+  _unstoredSnapshots.delete(key);
 }
 
 /**
@@ -265,6 +309,7 @@ function writeOwnerPendingSnapshot(baseKey, ownerId, pending) {
 function settleOwnerPendingSnapshot(baseKey, ownerId, key, pending) {
   const stored = get(key);
   if (isSnapshotAsSent(stored, pending) && keepLegacyLeaderboardOptOut(ownerId, stored)) remove(key);
+  else settleUnstoredSnapshot(ownerId, key, pending);
   dropOwnersLegacySnapshot(baseKey, ownerId);
 }
 
@@ -1248,18 +1293,27 @@ export function getPendingSyncSummary(ownerId) {
  * its XP event is only in this page's memory (storage full): settled, a
  * reload lost the undo (#379 review). It then settles once the server
  * confirms the event (forgetXpEvents); until then a reload replays it.
+ * Nor while its Session is still in the stored list (`sessionsStored` false:
+ * the list could not be written): the next launch's replay drops it there,
+ * then settles. Settled, the entry was cleared once the cloud confirmed the
+ * deletion, and the Session came back here (#380 review).
  * Throws when the log cannot be written.
  * @returns {boolean} whether it was settled now
  */
-export function settleSessionDeletion(ownerId, sessionId, settledAt = new Date().toISOString()) {
+export function settleSessionDeletion(ownerId, sessionId, settledAt = new Date().toISOString(), {
+  sessionsStored = true,
+} = {}) {
   const key = `undo:${sessionId}`;
-  if (xpEventHeldOnly(ownerId, key)) {
-    if (!_settleOnXpConfirm.has(ownerId)) _settleOnXpConfirm.set(ownerId, new Map());
-    _settleOnXpConfirm.get(ownerId).set(key, sessionId);
-    // BUG-248: what a reload replays meanwhile is that event alone (the one
+  const heldOnly = xpEventHeldOnly(ownerId, key);
+  if (heldOnly || !sessionsStored) {
+    if (heldOnly && sessionsStored) {
+      if (!_settleOnXpConfirm.has(ownerId)) _settleOnXpConfirm.set(ownerId, new Map());
+      _settleOnXpConfirm.get(ownerId).set(key, sessionId);
+    }
+    // BUG-248: what a reload replays meanwhile is its XP event alone (the one
     // held: from the Session when the entry had none), not its targets.
     try {
-      recordSessionDeletionTargetsApplied(ownerId, sessionId, _unstoredXpEvents.get(ownerId).events.get(key));
+      recordSessionDeletionTargetsApplied(ownerId, sessionId, _unstoredXpEvents.get(ownerId)?.events.get(key));
     } catch (error) {
       console.warn('Session deletion recovery checkpoint could not be updated.', error);
     }
@@ -1622,8 +1676,10 @@ export const db = {
     const localUser = get('user');
     const {
       key: pendingProfileKey,
-      snapshot: pendingProfile,
+      snapshot: storedProfile,
     } = loadOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, userId);
+    // BUG-246: a newer one this page could not store goes in its place.
+    const pendingProfile = unstoredInPlaceOf(pendingProfileKey, storedProfile) ?? storedProfile;
     const sessionDeletionLog = loadSessionDeletionLog(userId);
     const deletedSessionIds = new Set(Object.keys(sessionDeletionLog));
     // BUG-211: what this device had when the pull started; compared with what
@@ -1664,10 +1720,13 @@ export const db = {
         // BUG-207C: its XP as events, then the row; with total_xp when it was
         // written before they were (the cached user's mark, as old).
         const synced = await this.syncProfile(pendingProfileValue, userId, {
-          // BUG-245: the cached user's, as the snapshot this page wrote of it.
+          // BUG-245: the cached user's, as the snapshot this page wrote of it;
+          // BUG-247: as its mark says that snapshot was.
           wholeRow: uploadsTotalXP(userId, pendingProfile?.ownerId === userId
             ? pendingProfile
-            : createProfileSnapshot(userId, pendingProfileValue, { carriesTotal: true })),
+            : createProfileSnapshot(userId, pendingProfileValue, {
+              carriesTotal: localUser._syncPending !== PROFILE_SNAPSHOT_XP,
+            })),
         });
         if (!synced) throw new Error('No authenticated profile sync session');
         if (pendingProfile?.ownerId === userId) {
@@ -1702,6 +1761,7 @@ export const db = {
             stripLegacyOptOuts(userId);
           }
           if (isSnapshotAsSent(get(storedKey), pendingProfile)) remove(storedKey);
+          else settleUnstoredSnapshot(userId, pendingProfileKey, pendingProfile);
         }
       } catch (err) {
         console.warn('Could not push pending local profile before remote load:', err);
@@ -1743,13 +1803,16 @@ export const db = {
     // on the server.
     const {
       key: pendingEnergyKey,
-      snapshot: pendingEnergy,
+      snapshot: storedEnergy,
     } = loadOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, userId);
+    // BUG-246: as the profile's above.
+    const pendingEnergy = unstoredInPlaceOf(pendingEnergyKey, storedEnergy) ?? storedEnergy;
     if (pendingEnergy?.ownerId === userId) {
       try {
         const synced = await this.upsertEnergy(pendingEnergy.value, userId);
         if (!synced) throw new Error('No authenticated Energy sync session');
         clearPendingSnapshot(pendingEnergyKey, pendingEnergy);
+        settleUnstoredSnapshot(userId, pendingEnergyKey, pendingEnergy);
       } catch (err) {
         console.warn('Could not push pending local Energy before remote load:', err);
         throw err;
@@ -2456,7 +2519,11 @@ export const storage = {
       // No active session — mark so loadFromRemote can push before pulling.
       // BUG-139: only while this account is still the one stored here; a
       // late result must not put one account's user over another's.
-      set('user', { ...u, _syncPending: true });
+      // BUG-247: marked as the snapshot written for it: with storage full the
+      // mark may be all that is stored, and a pull sending a total it left
+      // out wrote over the other devices' gains. `true` (a total) is also
+      // what one marked before reads as.
+      set('user', { ...u, _syncPending: pending?.xp === PROFILE_SNAPSHOT_XP ? PROFILE_SNAPSHOT_XP : true });
     }
     return synced;
   },
@@ -2608,7 +2675,9 @@ export const storage = {
   },
   /**
    * @param {string|null} [expectedOwnerId] the account the sessions in memory belong to
-   * @returns {boolean} false only when refused: the stored account is another one.
+   * @returns {boolean} whether the cache was written (see `set`); false also
+   *   when refused because the stored account is another one. Its uploads
+   *   start either way.
    */
   saveSessions: (s, expectedOwnerId) => {
     if (refusesStoredOwner(expectedOwnerId, 'sessions')) return false;
@@ -2623,9 +2692,10 @@ export const storage = {
     const newIds = new Set([...listed].filter(id => !seen.has(id)));
     const removedIds = new Set([...seen].filter(id => !listed.has(id)));
     const merged = mergeSessionsIntoCache(s, seen, cached);
-    if (set('sessions', merged)) rememberPageSessions(ownerId, s);
+    const stored = set('sessions', merged);
+    if (stored) rememberPageSessions(ownerId, s);
     // Only INSERT the newly added sessions (not the whole array)
-    if (!ownerId) return true;
+    if (!ownerId) return stored;
     // The pending list is shared with the other tabs: keep theirs (#336 review),
     // but none this account undid on this device. A session added while the
     // cache could not be written was never this page's (not in removedIds), and
@@ -2649,7 +2719,7 @@ export const storage = {
         });
       _sessionInserts.set(ns.id, upload);
     });
-    return true;
+    return stored;
   },
 
   // ── Energy ───────────────────────────────────────────────────────────────────

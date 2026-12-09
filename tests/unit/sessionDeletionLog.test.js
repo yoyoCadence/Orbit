@@ -225,6 +225,13 @@ describe('session deletion log: identifiers and stored values', () => {
     expect(recordSessionDeletionTargetsApplied('owner-a', 'missing', -40)).toBeNull();
   });
 
+  it('#380 review: given no event value (its event stored), the entry keeps its own; one without none', () => {
+    recordSessionDeletion('owner-a', 'one', '2026-07-17T01:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 50, xpDelta: -40 });
+    recordSessionDeletion('owner-a', 'old', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 0 });
+    expect(recordSessionDeletionTargetsApplied('owner-a', 'one').recovery).toEqual({ applied: true, xpDelta: -40 });
+    expect(recordSessionDeletionTargetsApplied('owner-a', 'old').recovery).toEqual({ applied: true });
+  });
+
   it('BUG-248: cleared only once settled here, when asked so', () => {
     recordSessionDeletion('owner-a', 'one', '2026-07-17T01:00:00.000Z');
     expect(clearSessionDeletion('owner-a', 'one', { onlySettled: true })).toBe(false);

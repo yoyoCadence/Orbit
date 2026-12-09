@@ -1045,6 +1045,7 @@ describe('saveUserAndSync after an account switch (BUG-139)', () => {
   it('still marks this account to push later when it is not signed in', async () => {
     vi.spyOn(db, 'upsertProfile').mockResolvedValueOnce(false);
     await storage.saveUserAndSync({ id: 'uid-a', name: 'A' });
-    expect(storage.getUser()).toEqual({ id: 'uid-a', name: 'A', _syncPending: true });
+    // BUG-247: marked as its snapshot, which leaves the total out.
+    expect(storage.getUser()).toEqual({ id: 'uid-a', name: 'A', _syncPending: 'bug207c' });
   });
 });
