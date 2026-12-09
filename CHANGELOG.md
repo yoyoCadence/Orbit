@@ -3,6 +3,17 @@
 所有版本記錄於此。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.0.0/)。
 版本號遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.42.68] - 2026-12-09
+
+### Fixed
+- 同一個帳號在兩台裝置（或一台開著幾天沒重新載入的 app）得到的 XP 不再互相覆蓋（BUG-207C）：完成、撤銷與週獎勵各自以事件送出（`apply_xp_events()`，migration 021），同一個事件只算一次；個人資料上傳不再帶 XP 總數。正式環境還沒套用 021 時照舊整列寫入，同步不受影響；套用之後（BUG-207A）才生效。
+- 開發工具的模擬期間做的儲存，不會在還原之後送出（PRO-014Q；改為先送 XP 事件時找到）。
+
+### Tests
+- XP 事件的整合測試與兩台裝置的 e2e（含 021 不存在時退回整列寫入）；資料庫測試加上 `xp_events` 外鍵的斷言（#374 review 的 P3）。
+
+---
+
 ## [1.42.67] - 2026-12-09
 
 ### Added

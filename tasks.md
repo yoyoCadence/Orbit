@@ -14,6 +14,11 @@
 
 ## Backlog
 
+- [ ] **BUG-243** 同一台裝置的另一個分頁送出 XP 事件、server 已套用還沒確認時，這個頁面的拉取把那些事件算兩次：這台顯示的總數多出它們，到下一次拉取恢復（BUG-207C 實作時找到，2026-12-09；只影響本機顯示；P3）
+  - 送出的進度（`_xpSends`）是每個頁面各自的，待送清單在 localStorage、各分頁共用。另一個分頁的呼叫在 server 已套用、還沒從清單移除時，這個頁面的查詢讀到含它們的總數，又加上清單裡的它們。
+  - RPC 存在時上傳不帶總數，不會寫回 server；只有退回整列寫入時（021 被回滾）才可能把多出來的寫回去。
+  - 方向：以跨分頁的鎖（`navigator.locks`）包住送出與拉取的讀取，或在清單裡記下「送出中」。依停止規則記下，不另開 PR。
+
 - [ ] **BUG-242** 兩個分頁同時拉取、都在對方拿掉選擇之前讀到帳號專屬的快照：舊的「不上排行榜」選擇送出兩次（#373 的獨立 review，probe R240-C、R240-C2，2026-12-09；同類的競態 main 上就有；P3）
   - R240-C：這頁從全域快照拉取，另一個分頁把它搬進帳號專屬的 key、從那裡拉取：BUG-240 之後送 2 次（main 1 次）。R240-C2（兩個分頁都從帳號專屬的 key 拉取）：main 與 BUG-240 都送 2 次。
   - 多送的是同一個 `is_public=false`：最壞是把兩次送出之間剛選的「上排行榜」改回去，不會讓人在不願意時公開。
@@ -78,7 +83,7 @@
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
   - 進度（2026-12-09）：依使用者「核准項目先做建議的做法、在 PR 說明風險、production 由擁有者執行」的指示進行，設計見 `docs/bug-207-xp-events.md`。
     - BUG-207S（server：`xp_events` 帳本與 `apply_xp_events()`，migration 021）：完成，見 Done。
-    - BUG-207C（client 改送事件，RPC 不存在時退回整列寫入；兩台裝置的 e2e）：進行中（2026-12-09）。
+    - BUG-207C（client 改送事件，RPC 不存在時退回整列寫入；兩台裝置的 e2e）：完成，見 Done。
     - BUG-207A（擁有者）：在 production 套用 021。
     - `energy` 也是整列，不在這一輪。
 
@@ -367,6 +372,16 @@
 ---
 
 ## Done
+
+- [x] **BUG-207C** BUG-207 的 client 端：XP 以事件送出（`apply_xp_events()`），個人資料上傳不再帶 `total_xp`；RPC 不存在時退回整列寫入（2026-12-09；v1.42.68）
+  - 事件：完成 `session:<id>`、撤銷 `undo:<id>`（含拉取時重播刪除紀錄；刪除紀錄多存 `xpDelta`）、週獎勵 `weekly:<日期>`。每個帳號一份待送清單（`xpEventsPending:<owner>`），空間不足時記在記憶體；每批 200 個；確認後只移除還是送出時那個值的事件。
+  - RPC 不存在（021 還沒套用）或沒有 profile 那一列：整列寫入，確認後移除它包含的事件；這個頁面記住 RPC 不存在，下次打開 app 再試。BUG-207C 之前寫的個人資料快照帶總數送出，送出前的儲存延續這個標記。
+  - 拉取：先送出待送的事件（送不出去就中止）；寫入 server 的總數加上還沒確認的；查詢期間這個頁面送過事件（或有送出還沒回應）時保留快取的總數。
+  - PRO-014Q：`syncProfile` 在任何 await 之前檢查開發工具的模擬。先送事件、再 upsert 時，原本在 `upsertProfile` 才檢查，模擬期間的儲存會在還原之後送出（實作時被 `pro014qDevReset` 抓到）。
+  - e2e：`support/taskDevices.js` 等拉取後的 Pro 檢查改成只認 `my_pro_status`（拉取前送出的 `apply_xp_events` 也是 RPC，會讓它提早放行）；fake 的 `holdRpc` 不擋 `apply_xp_events`。
+  - 測試：整合 27 個（`tests/integration/bug207c-xp-events.test.js`）、兩台裝置與退回整列寫入的 e2e（fake 照 021 套用事件）；`storage.js` 的變異 22 種，21 種抓到、1 種等價（`expected_owner` 改成 session 的帳號：送出前剛確認兩者相同）。設計：`docs/bug-207-xp-events.md` 第 4 節。
+  - 一起處理 #374（BUG-207S）獨立 review 的 P3：DB 測試第 1 節加上外鍵的斷言（P3-a：拿掉外鍵原本只有單元測試抓得到，「存活的兩種都等價」不精確）；`tests/database/README.md` 列出 `support/bug207-concurrency.sh`（P3-b）。
+  - 留下的：同一台裝置的另一個分頁送出中時，拉取可能把那些事件算兩次（只影響這台顯示的總數，BUG-243，Backlog）。BUG-207 本身要等 021 套用到 production（BUG-207A）。
 
 - [x] **BUG-207S** BUG-207 的 server 端：XP 以事件累加（`xp_events` 帳本與 `apply_xp_events()`，migration 021），同一個事件只算一次（2026-12-09；v1.42.67）
   - 為什麼先做 BUG-207，不做 BUG-235 等空間不足的情況：兩台裝置（或開著幾天沒重新載入的 app）很常見，被蓋掉的 XP 不會恢復；空間不足又多個分頁、時間點剛好的情況很少見。
