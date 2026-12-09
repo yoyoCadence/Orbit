@@ -302,8 +302,10 @@ describe('session settlement safety', () => {
     expect(mocks.recordXpEvent.mock.invocationCallOrder.at(-1))
       .toBeLessThan(mocks.saveUser.mock.invocationCallOrder.at(-1));
     expect(state.user.totalXP).toBe(500);
-    expect(loadSessionDeletionLog('owner-1')['session-1'].recovery)
-      .toEqual({ targetTotalXP: 500, targetEnergyCurrent: 100, xpDelta: -40 });
+    // Settled here: its targets (and xpDelta) went with it (BUG-244).
+    expect(loadSessionDeletionLog('owner-1')['session-1']).toMatchObject({
+      localSettledAt: expect.any(String), recovery: null,
+    });
   });
 
   it('BUG-207C: the undo takes the session\'s XP off, though this device\'s total stops at 0', () => {

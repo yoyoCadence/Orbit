@@ -1242,19 +1242,24 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
     if (!entry.localSettledAt) {
       const targetTotalXP = entry.recovery?.targetTotalXP;
       const targetEnergyCurrent = entry.recovery?.targetEnergyCurrent;
-      if (user && Number.isFinite(targetTotalXP)) user.totalXP = targetTotalXP;
-      else if (user && session) {
-        user.totalXP = Math.max(0, (user.totalXP || 0) - (session.finalXP || 0));
+      // BUG-245: only while its Session is still here, the undo stopped
+      // before it saved the user. Gone, it may have saved it, and gains since
+      // count: set back to the target, a snapshot carrying the total (a reload
+      // after storage was full) wrote that over them on the server. The XP
+      // there goes as the event below; a pull brings this device's in line.
+      if (user && session) {
+        user.totalXP = Number.isFinite(targetTotalXP)
+          ? targetTotalXP
+          : Math.max(0, (user.totalXP || 0) - (session.finalXP || 0));
       }
       // BUG-207C: the undo's event, as the undo records it (it may not have
       // been stored before it stopped); sent again, it counts once.
       const xpDelta = entry.recovery?.xpDelta ?? (session ? -(session.finalXP || 0) : null);
       // One from before BUG-207C, its Session gone, has none: the undo saved
       // the user, its snapshot then the old one, carrying the total (#378
-      // reviews: unless it stopped right before, a thrown write; the server
-      // then keeps that Session's XP. Its total written here instead went
-      // over every gain since, at each launch while its log's checkpoint
-      // could not be stored).
+      // reviews: unless it stopped right before, a thrown write; this device
+      // and the server then keep that Session's XP. Its total written here
+      // instead went over every gain since).
       if (Number.isFinite(xpDelta)) recordXpEvent(ownerId, `undo:${entry.sessionId}`, xpDelta);
       if (Number.isFinite(targetEnergyCurrent)) energy.currentEnergy = Math.min(
         energy.maxEnergy,
@@ -1602,7 +1607,10 @@ export const db = {
         // BUG-207C: its XP as events, then the row; with total_xp when it was
         // written before they were (the cached user's mark, as old).
         const synced = await this.syncProfile(pendingProfileValue, userId, {
-          wholeRow: pendingProfile?.ownerId === userId ? uploadsTotalXP(userId, pendingProfile) : true,
+          // BUG-245: the cached user's, as the snapshot this page wrote of it.
+          wholeRow: uploadsTotalXP(userId, pendingProfile?.ownerId === userId
+            ? pendingProfile
+            : createProfileSnapshot(userId, pendingProfileValue, { carriesTotal: true })),
         });
         if (!synced) throw new Error('No authenticated profile sync session');
         if (pendingProfile?.ownerId === userId) {

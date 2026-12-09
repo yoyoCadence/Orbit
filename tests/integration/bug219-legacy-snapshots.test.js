@@ -448,7 +448,9 @@ describe('#362 review: an undo\'s recovery writes the profile too', () => {
   it('over a global profile snapshot of this account: it goes', () => {
     lsSet('profileSyncPending', { ownerId: OWNER, value: user(100) });
     lsSet('energy', energy(50));
-    recordSessionDeletion(OWNER, 's-gone', '2026-07-17T01:00:00.000Z', { targetTotalXP: 120, targetEnergyCurrent: 40 });
+    // Its session still here: the undo stopped before it saved the user (#378 review).
+    lsSet('sessions', [{ id: 's-undone', finalXP: 30 }]);
+    recordSessionDeletion(OWNER, 's-undone', '2026-07-17T01:00:00.000Z', { targetTotalXP: 120, targetEnergyCurrent: 40 });
     recoverPendingSessionDeletions(OWNER);
 
     expect(lsGet(`profileSyncPending:${OWNER}`).value.totalXP).toBe(120);
