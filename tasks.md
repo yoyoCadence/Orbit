@@ -375,6 +375,9 @@
 
 ## In Progress
 
+- [ ] **BUG-246** + **BUG-247** 存不下的較新快照與只有快取 user 的標記；一併處理 #380（BUG-248）獨立 review 的 P3（2026-12-09）
+  - In progress: 記下這個頁面存不下的較新快照（個人資料與能量），拉取以它取代存著的較舊快照，送出後移除較舊的；`saveUserAndSync` 的 `_syncPending` 標記照快照記下要不要帶總數；`saveSessions` 回報快取有沒有寫進去，撤銷的清單寫不進去時紀錄只留事件。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
