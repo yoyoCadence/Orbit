@@ -107,6 +107,7 @@ let db;
 let getPendingSyncSummary;
 let recoverPendingSessionDeletions;
 let recordSessionDeletion;
+let loadSessionDeletionLog;
 let server;
 
 beforeEach(async () => {
@@ -114,7 +115,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   vi.resetModules();
   ({ storage, db, getPendingSyncSummary, recoverPendingSessionDeletions } = await import('../../pwa/js/storage.js'));
-  ({ recordSessionDeletion } = await import('../../pwa/js/platform/sessionDeletionLog.js'));
+  ({ recordSessionDeletion, loadSessionDeletionLog } = await import('../../pwa/js/platform/sessionDeletionLog.js'));
   signedIn();
   server = makeServer();
   lsSet('user', { id: OWNER, name: 'Alice', totalXP: 100 });
@@ -149,7 +150,7 @@ function fillKeys(names) {
 async function reload() {
   vi.resetModules();
   ({ storage, db, getPendingSyncSummary, recoverPendingSessionDeletions } = await import('../../pwa/js/storage.js'));
-  ({ recordSessionDeletion } = await import('../../pwa/js/platform/sessionDeletionLog.js'));
+  ({ recordSessionDeletion, loadSessionDeletionLog } = await import('../../pwa/js/platform/sessionDeletionLog.js'));
 }
 
 describe('BUG-207C: a save sends the XP as events, then the profile without its total', () => {
@@ -876,6 +877,77 @@ describe('BUG-207C: an undo replayed from the deletion log', () => {
     await reload();
     expect(recoverPendingSessionDeletions(OWNER)).toEqual({ recoveredIds: [], settledIds: [] });
     expect(lsGet('energy').currentEnergy).toBe(70);
+  });
+
+  it('...meanwhile the entry keeps that event alone: a reload does not set the energy back (BUG-248)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    server.ledger.set('session:s1', 40);
+    server.profile.total_xp = 140;
+    lsSet('user', { id: OWNER, name: 'Alice', totalXP: 100 });
+    lsSet('sessions', []);
+    lsSet('energy', { currentEnergy: 50, maxEnergy: 100, lastResetDate: '2026-12-08' });
+    recordSessionDeletion(OWNER, 's1', '2026-12-08T10:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 50, xpDelta: -40 });
+    fillKeys(['xpEventsPending']);
+    expect(recoverPendingSessionDeletions(OWNER).settledIds).toEqual([]);
+    expect(loadSessionDeletionLog(OWNER).s1).toMatchObject({ localSettledAt: null, recovery: { applied: true, xpDelta: -40 } });
+    lsSet('energy', { currentEnergy: 30, maxEnergy: 100, lastResetDate: '2026-12-08' });   // used since
+    await reload();
+    expect(recoverPendingSessionDeletions(OWNER).recoveredIds).toEqual(['s1']);   // its event, again
+    await reload();
+    recoverPendingSessionDeletions(OWNER);
+    expect(lsGet('energy').currentEnergy).toBe(30);
+    expect(storage.getUser().totalXP).toBe(100);
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    await db.loadFromRemote(OWNER);
+    expect(server.profile.total_xp).toBe(100);
+    expect(loadSessionDeletionLog(OWNER).s1.localSettledAt).toEqual(expect.any(String));
+  });
+
+  it('...its Session back meanwhile (a pull before the server deleted it): dropped, its XP not taken again, no snapshot written (BUG-248)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    lsSet('user', { id: OWNER, name: 'Alice', totalXP: 100 });
+    lsSet('sessions', []);
+    lsSet('energy', { currentEnergy: 50, maxEnergy: 100, lastResetDate: '2026-12-08' });
+    recordSessionDeletion(OWNER, 's1', '2026-12-08T10:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 50, xpDelta: -40 });
+    fillKeys(['xpEventsPending']);
+    recoverPendingSessionDeletions(OWNER);
+    expect(loadSessionDeletionLog(OWNER).s1.recovery).toEqual({ applied: true, xpDelta: -40 });
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    lsSet('sessions', [{ id: 's1', finalXP: 40 }]);      // back from the server
+    lsSet('energy', { currentEnergy: 30, maxEnergy: 100, lastResetDate: '2026-12-08' });   // used since
+    for (const key of [PROFILE_PENDING, `energySyncPending:${OWNER}`, `energySavedHere:${OWNER}`]) {
+      localStorage.removeItem(PREFIX + key);             // sent, as a sync would
+    }
+    await reload();
+    expect(recoverPendingSessionDeletions(OWNER)).toEqual({ recoveredIds: ['s1'], settledIds: ['s1'] });
+    expect(lsGet('sessions')).toEqual([]);
+    expect(storage.getUser().totalXP).toBe(100);
+    expect(lsGet('energy').currentEnergy).toBe(30);
+    expect(lsGet(EVENTS).events).toEqual({ 'undo:s1': -40 });
+    // Nothing of its own to send: a snapshot here would push this device's
+    // profile and energy over newer ones from another.
+    expect(lsGet(PROFILE_PENDING)).toBeNull();
+    expect(lsGet(`energySyncPending:${OWNER}`)).toBeNull();
+    expect(lsGet(`energySavedHere:${OWNER}`)).toBeNull();
+  });
+
+  it('one from before BUG-207C keeps the event its Session gave: replayed once the Session is gone (BUG-248)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    server.ledger.set('session:s1', 40);
+    server.profile.total_xp = 140;
+    lsSet('user', { id: OWNER, name: 'Alice', totalXP: 140 });   // it stopped before it saved the user
+    lsSet('sessions', [{ id: 's1', finalXP: 40 }]);
+    recordSessionDeletion(OWNER, 's1', '2026-12-08T10:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 50 });
+    fillKeys(['xpEventsPending']);
+    recoverPendingSessionDeletions(OWNER);
+    expect(storage.getUser().totalXP).toBe(100);
+    expect(loadSessionDeletionLog(OWNER).s1.recovery).toEqual({ applied: true, xpDelta: -40 });
+    await reload();                                      // the event only in memory: gone
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    expect(recoverPendingSessionDeletions(OWNER).settledIds).toEqual(['s1']);
+    await db.loadFromRemote(OWNER);
+    expect(server.profile.total_xp).toBe(100);
+    expect(storage.getUser().totalXP).toBe(100);
   });
 
   it('its event stored before storage filled: settled at once', () => {

@@ -27,6 +27,7 @@ import {
 import {
   loadSessionDeletionLog,
   recordSessionDeletion,
+  recordSessionDeletionLocalSettled,
   recordSessionDeletionRemoteConfirmed,
 } from '../../pwa/js/platform/sessionDeletionLog.js';
 
@@ -471,6 +472,8 @@ describe('deleted Sources and the stored snapshot', () => {
     settle(days(1, 2));
     recordSessionDeletion(OWNER.id, 'day-1', `${dateAtOffset(2)}T09:00:00.000Z`);
     recordSessionDeletion(OWNER.id, 'day-2', `${dateAtOffset(2)}T09:00:00.000Z`);
+    // As the undo does: settled here, then confirmed by the server.
+    recordSessionDeletionLocalSettled(OWNER.id, 'day-1', `${dateAtOffset(2)}T09:00:00.000Z`);
     recordSessionDeletionRemoteConfirmed(OWNER.id, 'day-1', `${dateAtOffset(2)}T09:01:00.000Z`);
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -491,6 +494,17 @@ describe('deleted Sources and the stored snapshot', () => {
     sync(days(1, 2));
     // Only the confirmed one goes; the other is still waiting for the server.
     expect(Object.keys(loadSessionDeletionLog(OWNER.id))).toEqual(['day-2']);
+  });
+
+  it('BUG-248: one the server confirmed but still to replay here stays (its XP event not yet safe)', () => {
+    settle(days(1));
+    recordSessionDeletion(OWNER.id, 'day-1', `${dateAtOffset(2)}T09:00:00.000Z`, { targetTotalXP: 0, targetEnergyCurrent: 50, xpDelta: -40 });
+    recordSessionDeletionRemoteConfirmed(OWNER.id, 'day-1', `${dateAtOffset(2)}T09:01:00.000Z`);
+    sync(days(1));
+    expect(loadSessionDeletionLog(OWNER.id)['day-1']).toMatchObject({ localSettledAt: null, recovery: { xpDelta: -40 } });
+    recordSessionDeletionLocalSettled(OWNER.id, 'day-1', `${dateAtOffset(2)}T09:02:00.000Z`);
+    sync(days(1));
+    expect(loadSessionDeletionLog(OWNER.id)).toEqual({});
   });
 
   it('the stored snapshot counts only this ruleset, by the entry\'s, then the state\'s ruleset', () => {

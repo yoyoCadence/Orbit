@@ -18,6 +18,7 @@ import {
   loadSessionDeletionLog,
   recordSessionDeletionAttempt,
   recordSessionDeletionLocalSettled,
+  recordSessionDeletionTargetsApplied,
   recordSessionDeletionRemoteConfirmed,
 } from './platform/sessionDeletionLog.js';
 
@@ -1255,6 +1256,13 @@ export function settleSessionDeletion(ownerId, sessionId, settledAt = new Date()
   if (xpEventHeldOnly(ownerId, key)) {
     if (!_settleOnXpConfirm.has(ownerId)) _settleOnXpConfirm.set(ownerId, new Map());
     _settleOnXpConfirm.get(ownerId).set(key, sessionId);
+    // BUG-248: what a reload replays meanwhile is that event alone (the one
+    // held: from the Session when the entry had none), not its targets.
+    try {
+      recordSessionDeletionTargetsApplied(ownerId, sessionId, _unstoredXpEvents.get(ownerId).events.get(key));
+    } catch (error) {
+      console.warn('Session deletion recovery checkpoint could not be updated.', error);
+    }
     return false;
   }
   recordSessionDeletionLocalSettled(ownerId, sessionId, settledAt);
@@ -1277,10 +1285,15 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
   const energy = get('energy') ?? { currentEnergy: 100, maxEnergy: 100, lastResetDate: '' };
   const recoveredIds = [];
   const unsettledEntries = entryList.filter(entry => !entry.localSettledAt);
+  // BUG-248: those whose targets were applied replay their XP event alone.
+  const targetsApplied = entry => entry.recovery?.applied === true;
 
   for (const entry of entryList) {
     const session = sessions.find(candidate => candidate?.id === entry.sessionId);
-    if (!entry.localSettledAt) {
+    if (!entry.localSettledAt && targetsApplied(entry)) {
+      if (Number.isFinite(entry.recovery.xpDelta)) recordXpEvent(ownerId, `undo:${entry.sessionId}`, entry.recovery.xpDelta);
+      recoveredIds.push(entry.sessionId);
+    } else if (!entry.localSettledAt) {
       const targetTotalXP = entry.recovery?.targetTotalXP;
       const targetEnergyCurrent = entry.recovery?.targetEnergyCurrent;
       // BUG-245: only while its Session is still here, the undo stopped
@@ -1321,7 +1334,7 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
     !user || set('user', user),
     set('energy', energy),
   ].every(Boolean);
-  if (unsettledEntries.length) {
+  if (unsettledEntries.some(entry => !targetsApplied(entry))) {
     if (user) writeProfileSnapshot(ownerId, user);
     writeEnergySnapshot(ownerId, energy);
     // BUG-218 (#353 review): energy written here, as `saveEnergy` marks it.
