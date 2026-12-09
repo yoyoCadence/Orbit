@@ -1418,6 +1418,15 @@ export const db = {
         const synced = await this.upsertProfile(pendingProfileValue, userId);
         if (!synced) throw new Error('No authenticated profile sync session');
         if (pendingProfile?.ownerId === userId) {
+          // BUG-240: sent from the v1.21 global key (the account's own could
+          // not be stored), it may have been migrated there meanwhile (a sync
+          // status read), and replaced there since: the account's own key
+          // then holds it. Nothing of theirs was there when this pull
+          // started, so whatever is there now came from it.
+          const storedKey = pendingProfileKey === PROFILE_SYNC_PENDING_KEY
+            && get(pendingProfileKey)?.ownerId !== userId
+            ? ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, userId)
+            : pendingProfileKey;
           // BUG-227: one that cannot be stored (storage full) is sent now,
           // before the snapshot, its only holder, goes; unless a choice made
           // in settings while the upload ran superseded it (#370 Codex
@@ -1426,15 +1435,16 @@ export const db = {
           // the one sent without it may hold it now (a v1.21 global one
           // migrated here, an older version's tab), cleared unsent; replaced,
           // the save that replaced it kept it, sent now (left to the next
-          // pull, this one read is_public back meanwhile). Gone, what removed
-          // it handled the opt-out.
-          if (!keepLegacyLeaderboardOptOut(userId, get(pendingProfileKey))) {
+          // pull, this one read is_public back meanwhile). Gone, a pull in
+          // another tab sent it, or an upload that settled stored it in the
+          // key, sent below.
+          if (!keepLegacyLeaderboardOptOut(userId, get(storedKey))) {
             await sendLeaderboardOptOut(userId);
             // Sent: a save meanwhile kept it in the snapshot it wrote, which
             // would send it again.
             stripLegacyOptOuts(userId);
           }
-          if (isSnapshotAsSent(get(pendingProfileKey), pendingProfile)) remove(pendingProfileKey);
+          if (isSnapshotAsSent(get(storedKey), pendingProfile)) remove(storedKey);
         }
       } catch (err) {
         console.warn('Could not push pending local profile before remote load:', err);
@@ -1453,6 +1463,9 @@ export const db = {
       _legacyOptOutsInMemory.delete(userId);
     } else if (get(optOutKey)?.ownerId === userId || _legacyOptOutsInMemory.has(userId)) {
       await sendLeaderboardOptOut(userId);
+      // BUG-240: as above. The key may have become storable during the
+      // upload, after a save kept it in the snapshot it wrote.
+      stripLegacyOptOuts(userId);
       remove(optOutKey);
       _legacyOptOutsInMemory.delete(userId);
     }
