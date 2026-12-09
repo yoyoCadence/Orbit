@@ -760,3 +760,98 @@ describe('BUG-239: the pull and the snapshot stored when its upload ends', () =>
     expect(server.optOutsSent).toBe(1);
   });
 });
+
+describe('BUG-240: an opt-out the pull finds elsewhere once its upload ends', () => {
+  it('the key storable only then, a save meanwhile kept it in its snapshot: sent once; the snapshot no longer holds it', async () => {
+    lsSet(PROFILE_OWN, holdingOptOut(100));
+    server.upsertMode = 'held';
+    let pulling;
+    await storageFull([OPT_OUT], async () => {
+      pulling = pull();
+      await vi.waitFor(() => expect(server.heldResponses.length).toBe(1));
+      storage.saveUser(user(200));
+      await flush();
+      expect(lsGet(PROFILE_OWN)).toMatchObject({ value: { totalXP: 200 }, legacyOptOut: true });
+    });
+    server.heldResponses[0]();
+    await pulling;
+    expect(server.optOutsSent).toBe(1);
+    expect(lsGet(OPT_OUT)).toBeNull();
+    expect(lsGet(PROFILE_OWN)).not.toHaveProperty('legacyOptOut');
+    // The save's upload, confirmed: it does not put the opt-out back in the key.
+    server.heldResponses[1]();
+    await flush();
+    expect(lsGet(OPT_OUT)).toBeNull();
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+    server.upsertMode = 'ok';
+    await pull();
+    expect(server.optOutsSent).toBe(1);
+  });
+
+  // Sent from the v1.21 global key (this account's own could not be stored),
+  // moved there meanwhile by a sync status read.
+  const pullFromTheGlobalKey = async () => {
+    lsSet('profileSyncPending', holdingOptOut(100));
+    server.upsertMode = 'held';
+    let pulling;
+    await storageFull([OPT_OUT, PROFILE_OWN], async () => {
+      pulling = pull();
+      await vi.waitFor(() => expect(server.heldResponses.length).toBe(1));
+    });
+    return { pulling };
+  };
+
+  it('the global one moved to this account\'s key: this pull sends it, once, and clears it there', async () => {
+    const { pulling } = await pullFromTheGlobalKey();
+    await storageFull([OPT_OUT], async () => {
+      getPendingSyncSummary(OWNER);
+      expect(lsGet('profileSyncPending')).toBeNull();
+      expect(lsGet(PROFILE_OWN)).toEqual(holdingOptOut(100));
+      server.heldResponses[0]();
+      await pulling;
+      expect(server.optOutsSent).toBe(1);
+      expect(lsGet(PROFILE_OWN)).toBeNull();
+      server.upsertMode = 'ok';
+      await pull();
+    });
+    expect(server.optOutsSent).toBe(1);
+    expect(server.profileUpserts).toEqual([100]);
+  });
+
+  it('moved, then replaced there by a save that kept it: this pull sends it, once', async () => {
+    const { pulling } = await pullFromTheGlobalKey();
+    await storageFull([OPT_OUT], async () => {
+      getPendingSyncSummary(OWNER);
+      storage.saveUser(user(200));
+      await flush();
+      expect(lsGet(PROFILE_OWN)).toMatchObject({ value: { totalXP: 200 }, legacyOptOut: true });
+      server.heldResponses[0]();
+      await pulling;
+      expect(server.optOutsSent).toBe(1);
+      expect(lsGet(PROFILE_OWN)).not.toHaveProperty('legacyOptOut');
+      server.heldResponses[1]();
+      await flush();
+      expect(lsGet(PROFILE_OWN)).toBeNull();
+    });
+    server.upsertMode = 'ok';
+    await pull();
+    expect(server.optOutsSent).toBe(1);
+    expect(server.profileUpserts).toEqual([100, 200]);
+  });
+
+  it('moved, then sent by another tab\'s pull: this pull does not send it again', async () => {
+    const { pulling } = await pullFromTheGlobalKey();
+    vi.resetModules();
+    const other = await import('../../pwa/js/storage.js');
+    await storageFull([OPT_OUT], async () => {
+      server.upsertMode = 'ok';
+      await (await other.db.loadFromRemote(OWNER)).backfilled;
+      expect(server.optOutsSent).toBe(1);
+      expect(lsGet('profileSyncPending')).toBeNull();
+      expect(lsGet(PROFILE_OWN)).toBeNull();
+      server.heldResponses.splice(0).forEach(release => release());
+      await pulling;
+    });
+    expect(server.optOutsSent).toBe(1);
+  });
+});
