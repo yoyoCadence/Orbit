@@ -6,7 +6,9 @@
  * Also: sessionsNotOnServer() reads the real storage.js sidecar.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+/* global DOMException -- jsdom provides it */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const sid = n => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
@@ -19,6 +21,8 @@ const cloud = vi.hoisted(() => ({
   rows: new Set(),      // session ids the server has
   blindAfter: Infinity, // requests after this many see no rows (a token gone anonymous)
   readError: null,
+  readAnswer: null,     // TEST-053: an answer read as is (e.g. no list, no error)
+  listAnswer: null,     // TEST-053: likewise for the folder listing
   removeError: null,
   removed: [],
   reads: [],
@@ -31,7 +35,8 @@ vi.mock('../../pwa/js/supabase.js', () => ({
     auth: { getSession: vi.fn(async () => ({ data: { session: cloud.signedIn ? { user: { id: cloud.signedIn } } : null } })) },
     storage: {
       from: () => ({
-        list: vi.fn(async (_folder, { limit, offset }) => ({ data: cloud.objects.slice(offset, offset + limit), error: null })),
+        list: vi.fn(async (_folder, { limit, offset }) => (
+          cloud.listAnswer ?? { data: cloud.objects.slice(offset, offset + limit), error: null })),
         remove: vi.fn(async paths => {
           if (cloud.removeError) return { data: null, error: cloud.removeError };
           cloud.removed.push(...paths);
@@ -47,6 +52,7 @@ vi.mock('../../pwa/js/supabase.js', () => ({
         in: async (column, values) => {
           cloud.reads.push({ ...query, ids: values });
           if (cloud.readError) return { data: null, error: cloud.readError };
+          if (cloud.readAnswer) return cloud.readAnswer;
           if (cloud.reads.length > cloud.blindAfter) return { data: [], error: null };
           return { data: values.filter(id => cloud.rows.has(id)).map(id => ({ id })), error: null };
         },
@@ -74,7 +80,7 @@ beforeEach(() => {
   // last read or saved).
   storage.getSessions({ forPage: true });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
-  Object.assign(cloud, { signedIn: OWNER, objects: [], rows: new Set(), blindAfter: Infinity, readError: null, removeError: null, removed: [], reads: [], inserts: [] });
+  Object.assign(cloud, { signedIn: OWNER, objects: [], rows: new Set(), blindAfter: Infinity, readError: null, readAnswer: null, listAnswer: null, removeError: null, removed: [], reads: [], inserts: [] });
   queue.ids = [];
 });
 
@@ -180,5 +186,98 @@ describe('sessionsNotOnServer', () => {
     expect(sessionsNotOnServer(OWNER, [session])).toEqual(new Set([sid(1)]));
     expect(sessionsNotOnServer(OWNER, [{ id: sid(2), _syncPending: true }])).toEqual(new Set([sid(1), sid(2)]));
     expect(sessionsNotOnServer('someone-else', [session])).toEqual(new Set());
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// TEST-053: the remaining paths
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('TEST-053: nothing to sweep, odd answers, storage that refuses', () => {
+  const SWEPT_KEY = `orbit_proofsweep_at:${OWNER}`;
+  const DAY = 24 * 60 * 60 * 1000;
+  const stopped = 'Proof photo sweep stopped; nothing more removed:';
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('nothing old enough (or only this device’s): no server read, recorded, and the next run waits a week', async () => {
+    cloud.rows = new Set([sid(1)]);
+    cloud.objects = [object(sid(4), 10), object(sid(1), 90)];
+
+    expect(await sweepOrphanCloudProofs(OWNER, { sessions: confirmed(sid(1)), now: NOW })).toEqual({ removed: 0 });
+    expect(cloud.reads).toEqual([]);
+    expect(localStorage.getItem(SWEPT_KEY)).toBe(String(NOW));
+
+    cloud.objects.push(object(sid(5), 90));
+    expect(await sweepOrphanCloudProofs(OWNER, { sessions: confirmed(sid(1)), now: NOW + 6 * DAY })).toBeNull();
+    expect(cloud.removed).toEqual([]);
+  });
+
+  it('a sweep time that cannot be read counts as never swept', async () => {
+    localStorage.setItem(SWEPT_KEY, String(NOW)); // swept just now
+    const getItem = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (String(key).startsWith('orbit_proofsweep_at:')) throw new DOMException('denied', 'SecurityError');
+      return getItem.call(this, key);
+    });
+    cloud.rows = new Set([sid(1)]);
+    cloud.objects = [object(sid(4), 90)];
+
+    expect(await sweepOrphanCloudProofs(OWNER, { sessions: confirmed(sid(1)), now: NOW })).toEqual({ removed: 1 });
+  });
+
+  it.each([
+    ['cannot be read', async () => { throw new Error('offline'); }],
+    ['answers without data', async () => ({})],
+  ])('a session that %s: skipped (not an error), nothing read or recorded', async (_, answer) => {
+    const { supabase } = await import('../../pwa/js/supabase.js');
+    const original = supabase.auth.getSession.getMockImplementation();
+    supabase.auth.getSession.mockImplementation(answer);
+    cloud.rows = new Set([sid(1)]);
+    cloud.objects = [object(sid(4), 90)];
+    try {
+      expect(await sweepOrphanCloudProofs(OWNER, { sessions: confirmed(sid(1)), now: NOW })).toBeNull();
+    } finally {
+      supabase.auth.getSession.mockImplementation(original);
+    }
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(cloud.reads).toEqual([]);
+    expect(localStorage.getItem(SWEPT_KEY)).toBeNull();
+  });
+
+  it.each([
+    ['fails', { data: null, error: { message: 'offline' } }, { message: 'offline' }],
+    ['answers without a list', { data: null, error: null }, new Error('list failed')],
+  ])('a listing that %s stops the sweep: nothing read, removed or recorded', async (_, answer, reported) => {
+    cloud.rows = new Set([sid(1)]);
+    cloud.listAnswer = answer;
+
+    expect(await sweepOrphanCloudProofs(OWNER, { sessions: confirmed(sid(1)), now: NOW })).toBeNull();
+    expect(console.warn).toHaveBeenCalledWith(stopped, reported);
+    expect(cloud.reads).toEqual([]);
+    expect(localStorage.getItem(SWEPT_KEY)).toBeNull();
+  });
+
+  it('a sessions read that answers without a list stops the sweep', async () => {
+    cloud.rows = new Set([sid(1)]);
+    cloud.objects = [object(sid(4), 90)];
+    cloud.readAnswer = { data: null, error: null };
+
+    expect(await sweepOrphanCloudProofs(OWNER, { sessions: confirmed(sid(1)), now: NOW })).toBeNull();
+    expect(console.warn).toHaveBeenCalledWith(stopped, new Error('sessions read failed'));
+    expect(cloud.removed).toEqual([]);
+  });
+
+  it('entries, rows and sessions without a name or id are skipped; ids are compared in lower case', async () => {
+    const upper = sid(4).toUpperCase();
+    cloud.objects = [null, { created_at: daysAgo(90) }, object(upper, 90)];
+    cloud.readAnswer = { data: [null, { id: null }, { id: sid(1).toUpperCase() }], error: null };
+    const sessions = [null, { id: null }, { id: '' }, { id: sid(1).toUpperCase() }];
+
+    expect(await sweepOrphanCloudProofs(OWNER, { sessions, now: NOW })).toEqual({ removed: 1 });
+    expect(cloud.reads.map(read => read.ids)).toEqual([[sid(1), sid(4)]]);
+    expect(cloud.removed).toEqual([`${OWNER}/${sid(4)}.jpg`]);
   });
 });
