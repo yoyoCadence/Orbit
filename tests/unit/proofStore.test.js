@@ -166,6 +166,10 @@ describe('resolving the selected photo against the Sessions', () => {
     ['a GIF', 'data:image/gif;base64,QUJD', 'unavailable'],
     ['not base64', 'data:image/jpeg,<svg>', 'unavailable'],
     ['a web address', 'https://example.com/a.jpg', 'unavailable'],
+    // Anchored at both ends, with base64 characters only (#368 review P3-2).
+    ['followed by markup', 'data:image/png;base64,QUJD<svg>', 'unavailable'],
+    ['inside a web address', 'https://x/#data:image/png;base64,QUJD', 'unavailable'],
+    ['base64 with a space', 'data:image/png;base64,QU JD', 'unavailable'],
   ])('a stored photo that is %s: %s', (_label, src, status) => {
     saveProof('42', src);
     expect(resolveAchievementPhoto('owner-a', [{ id: '42' }]).status).toBe(status);
