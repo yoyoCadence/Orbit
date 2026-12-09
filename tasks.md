@@ -385,11 +385,15 @@
 - [x] **BUG-245** #378（BUG-207C）獨立 review 第三輪的 P3，一併修 BUG-244（2026-12-09；v1.42.69）
   - P3-1（R6、R6b）：重播撤銷紀錄時，本機總數只在那個 session 還在快取裡時設回目標。已經不在時撤銷可能已經存下 user；空間不足後重新載入，快照帶著總數，舊目標會整列寫到 server，蓋掉之後的獲得。XP 的改變仍以事件送出（有 `xpDelta` 或 session 時）。留下的例外：BUG-207C 之前的撤銷剛好在存 sessions 與存 user 之間中斷時，這台與 server 都多留那個 session 的 XP（測試鎖住，寫進設計文件）。
   - BUG-244：撤銷紀錄標記為已在本機完成時，拿掉那一筆的 recovery；舊格式的紀錄不補 `xpDelta: null`。這次寫入因此變小，空間不足時也寫得進去，之後不再重播（原本每次開 app 都把 XP 與能量設回目標）。
+    - #379 Codex 的 P2：撤銷的 XP 事件只在記憶體（事件也寫不進去）時，變小的標記寫得進去，`xpDelta` 跟著拿掉，重新載入後撤銷就永遠送不出去（探測：server 停在 140，應為 100；修改前標記寫不進去，紀錄留著重播）。改成由 `storage.settleSessionDeletion` 標記：事件只在記憶體時先不標記，server 確認後（`forgetXpEvents`）再標記；撤銷本身與重播都經過它。
+    - #379 獨立 review 的 P3-2：補完時 sessions、user 或能量寫不進去，標記照樣寫入（`set()` 回傳 false、不拋出例外），目標就沒了（Q5：能量停在 5，應為 25）。改成三者都寫進去才標記。
+    - #379 獨立 review 的 P3-1（不改，寫進設計文件）：撤銷在存 sessions 與存 user 之間停下時，BUG-207C 之後的紀錄也不設回本機總數；訪客或存著帶總數的快照時會多留那些 XP。只有程式在那一刻被終止才會發生；建議的「user 還是撤銷前的總數就設回」在撤銷後又完成同樣 XP 的任務時會蓋掉獲得，更常見。
+    - #379 獨立 review 的 P3（main 就有）：最舊格式的紀錄第一次重寫時會變大，文件與註解改正；`recordSessionDeletion` 寫入時也不再補 `xpDelta: null`，與讀取一致。
   - P3-2（R3）：拉取前，只有快取 user 標著 `_syncPending`（快照存不下）時，一樣以這個頁面寫給它的快照判斷要不要帶總數；原本一律整列寫入，同一頁就蓋掉另一台的獲得。事件寫得進去、只有快照存不下的情況仍整列寫入：Backlog 的 BUG-247。
   - P3-4（R5、R5c）：舊版快照存著、又有存不進去的事件時，它的總數送一次、之後這個頁面的上傳不帶；離線時每次儲存延續帶總數，拉取送出。鎖住 `forReload` 要讓位給 `holdsTotal`。
   - P3-3（R8，main 就有）：Backlog 的 BUG-246。
   - 更正：#378 的設計文件與 1.42.68 的 CHANGELOG 說重播「server 不受影響」、重新載入「不會蓋掉」，R6 證明不對；設計文件第 4、6 節與 CHANGELOG 已改。
-  - 測試：整合 +7（`bug207c-xp-events.test.js` 共 48）、單元 +1（`sessionDeletionLog.test.js`）；3 個既有測試隨行為調整（標記後 recovery 為 null、舊格式不補 `xpDelta`、撤銷補完的測試讓 session 還在）。變異 6 種全部抓到（標記保留 recovery、讀取保留已完成的 recovery、補 `xpDelta: null`、session 不在也設目標、`_syncPending` 一律整列、`forReload` 不讓位）。
+  - 測試：整合 +11（`bug207c-xp-events.test.js` 共 52）、單元 +2（`sessionDeletionLog.test.js`、`sessionFlowSettlement.test.js`）；3 個既有測試隨行為調整（標記後 recovery 為 null、舊格式不補 `xpDelta`、撤銷補完的測試讓 session 還在），3 個 `sessionFlow` 測試的 storage mock 加上 `settleSessionDeletion`。變異 10 種全部抓到（標記保留 recovery、讀取保留已完成的 recovery、補 `xpDelta: null`、session 不在也設目標、`_syncPending` 一律整列、`forReload` 不讓位、事件只在記憶體也標記、確認後不標記、已存好的事件也等、`sessionFlow` 不經過 storage 標記）；P3-2 的修正另 1 種（寫入失敗也標記），也抓到。
 
 - [x] **BUG-207C** BUG-207 的 client 端：XP 以事件送出（`apply_xp_events()`），個人資料上傳不再帶 `total_xp`；RPC 不存在時退回整列寫入（2026-12-09；v1.42.68）
   - 事件：完成 `session:<id>`、撤銷 `undo:<id>`（含拉取時重播刪除紀錄；刪除紀錄多存 `xpDelta`）、週獎勵 `weekly:<日期>`。每個帳號一份待送清單（`xpEventsPending:<owner>`）；每批 200 個；確認後只移除還是送出時那個值的事件。

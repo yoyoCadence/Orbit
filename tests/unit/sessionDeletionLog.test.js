@@ -113,7 +113,8 @@ describe('session deletion log: identifiers and stored values', () => {
       lastAttemptAt: null,
       remoteConfirmedAt: null,
       localSettledAt: null,
-      recovery: { targetTotalXP: 0, targetEnergyCurrent: null, xpDelta: null },
+      // No xpDelta when it is not a number, as an entry is read (#379 review).
+      recovery: { targetTotalXP: 0, targetEnergyCurrent: null },
     });
     // Truthy non-strings too: only a non-empty string is a time. The returned
     // entry is checked (reading the log back would normalize it again).

@@ -25,7 +25,6 @@ import {
   clearSessionDeletion,
   recordSessionDeletion,
   recordSessionDeletionAttempt,
-  recordSessionDeletionLocalSettled,
   recordSessionDeletionRemoteConfirmed,
 } from './platform/sessionDeletionLog.js';
 import { isPersonalSpaceV2Enabled } from './personalSpace/v2/featureFlag.js';
@@ -323,7 +322,8 @@ window.deleteSession = function (sessionId) {
   storage.saveEnergy(state.energy, ownerId ?? null);
   if (ownerId) {
     try {
-      recordSessionDeletionLocalSettled(ownerId, sessionId, deletedAt);
+      // #379 review: not while its XP event is only in memory (storage full).
+      storage.settleSessionDeletion(ownerId, sessionId, deletedAt);
     } catch (error) {
       console.warn('Session deletion recovery checkpoint could not be updated.', error);
     }

@@ -38,7 +38,8 @@ function normalizeEntry(entry, fallbackId) {
       : null,
     localSettledAt,
     // BUG-244: an entry settled here is never replayed: its targets go, and an
-    // older one's shape is kept, so a rewrite of the log never grows it.
+    // older one's shape is kept, so a rewrite of the log does not grow it
+    // (#379 review: but one from before these fields grows, the first time).
     recovery: !localSettledAt && entry.recovery && typeof entry.recovery === 'object'
       ? {
           targetTotalXP: Number.isFinite(entry.recovery.targetTotalXP)
@@ -95,8 +96,9 @@ export function recordSessionDeletion(ownerId, sessionId, deletedAt, recovery = 
           targetEnergyCurrent: Number.isFinite(recovery.targetEnergyCurrent)
             ? Math.max(0, recovery.targetEnergyCurrent)
             : null,
-          // BUG-207C: the undo's XP event, replayed with the rest.
-          xpDelta: Number.isFinite(recovery.xpDelta) ? recovery.xpDelta : null,
+          // BUG-207C: the undo's XP event, replayed with the rest (as read:
+          // none when it is not a number).
+          ...(Number.isFinite(recovery.xpDelta) ? { xpDelta: recovery.xpDelta } : {}),
         }
       : null,
   };

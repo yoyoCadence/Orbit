@@ -52,6 +52,11 @@ vi.mock('../../pwa/js/storage.js', () => ({
     saveEnergy: mocks.saveEnergy,
     saveUser: mocks.saveUser,
     recordXpEvent: mocks.recordXpEvent,
+    // As storage's, its XP event stored: settled now (in the log).
+    settleSessionDeletion: (...args) => {
+      mocks.log.recordSessionDeletionLocalSettled(...args);
+      return true;
+    },
     getUser: () => mocks.storedUser,
   },
   db: { deleteSession: mocks.deleteSession },
