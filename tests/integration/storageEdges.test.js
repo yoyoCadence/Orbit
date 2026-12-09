@@ -85,6 +85,8 @@ beforeEach(() => {
   storage.getTasks();
   storage.getSessions({ forPage: true });
   vi.clearAllMocks();
+  // clearAllMocks keeps queued once-values; nothing one test set is left for the next.
+  Object.values(mocks).forEach(mock => mock.mockReset());
   mocks.getSession.mockResolvedValue(signedIn(null));
   mocks.from.mockImplementation(() => chain());
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -128,8 +130,10 @@ describe('finishing an interrupted undo from a journal entry without targets', (
     // Cost back first (capped at 100), then the gain: 100 − 30. Gain first would give 85.
     ['both, cost back first', { energyCost: 20, energyGain: 30 }, { currentEnergy: 95, maxEnergy: 100 }, 70],
     ['the change it recorded, before its cost', { _energyDeltaApplied: 15, energyCost: 99 }, { currentEnergy: 40, maxEnergy: 100 }, 25],
-    ['a recorded gain, capped at the maximum', { _energyDeltaApplied: -80 }, { currentEnergy: 40, maxEnergy: 100 }, 100],
-    ['a recorded cost, never below zero', { _energyDeltaApplied: 60 }, { currentEnergy: 40, maxEnergy: 100 }, 0],
+    ['a recorded cost given back, capped at the maximum', { _energyDeltaApplied: -80 }, { currentEnergy: 40, maxEnergy: 100 }, 100],
+    ['a recorded gain taken off, never below zero', { _energyDeltaApplied: 60 }, { currentEnergy: 40, maxEnergy: 100 }, 0],
+    // 0 is a recorded change (it was already full), not a missing one: the gain is not taken off.
+    ['a recorded change of 0 (already full), before its gain', { _energyDeltaApplied: 0, energyGain: 30 }, { currentEnergy: 100, maxEnergy: 100 }, 100],
     ['a smaller maximum, current missing (full)', { energyGain: 10 }, { maxEnergy: 80 }, 70],
     ['no numbers stored (full of 100)', { energyGain: 30 }, { currentEnergy: 'x', maxEnergy: null }, 70],
   ])('puts back the %s', (_, fields, energy, expected) => {
@@ -265,6 +269,14 @@ describe('db.loadFromRemote(): a pull that stops leaves the cache as it was', ()
     expect(lsGet('energy').currentEnergy).toBe(40);
   });
 
+  it('no profile row yet is not a failure either: the pull completes and keeps the cached profile', async () => {
+    serve({ profile: { error: { code: 'PGRST116', message: 'no rows' } }, tasks: { data: [{ id: 't9', name: 'Remote task' }] } });
+    await (await db.loadFromRemote(OWNER)).backfilled;
+    expect(lsGet('user')).toEqual({ id: OWNER, name: 'Local', totalXP: 10 });
+    expect(lsGet('tasks')).toEqual([expect.objectContaining({ id: 't9', name: 'Remote task' })]);
+    expect(lsGet('energy').currentEnergy).toBe(80);
+  });
+
   it('the session ending before the waiting profile is sent: stops, the profile still waits', async () => {
     lsSet('user', { id: OWNER, name: 'Offline', _syncPending: true });
     mocks.getSession.mockResolvedValueOnce(signedIn(OWNER)).mockResolvedValue(signedIn(null));
@@ -395,6 +407,8 @@ describe('db.uploadAvatar()', () => {
     const result = await db.uploadAvatar(file);
     const path = `${OWNER}/avatar-1700000000000.${ext}`;
     expect(upload).toHaveBeenCalledWith(path, file, { cacheControl: '3600', upsert: true });
+    // The link lasts a week.
+    expect(createSignedUrl).toHaveBeenCalledWith(path, 60 * 60 * 24 * 7);
     expect(result).toEqual({ path, url: 'https://signed/new' });
   });
 
@@ -561,6 +575,17 @@ describe('storage.syncFromRemote(): the hourly limit and the session', () => {
     expect(localStorage.getItem('orbit_sync_last')).toBe(String(NOW));
   });
 
+  it('a sync that fails is not counted, and no cooldown starts', async () => {
+    const history = [NOW - 30 * 60 * 1000, NOW - 60 * 1000];
+    localStorage.setItem('orbit_sync_history', JSON.stringify(history));
+    load.mockRejectedValueOnce(new Error('offline'));
+
+    await expect(storage.syncFromRemote()).rejects.toThrow('offline');
+    expect(load).toHaveBeenCalledWith(OWNER);
+    expect(JSON.parse(localStorage.getItem('orbit_sync_history'))).toEqual(history);
+    expect(localStorage.getItem('orbit_sync_last')).toBeNull();
+  });
+
   it('signed out: refused, and no cooldown starts', async () => {
     mocks.getSession.mockResolvedValue(signedIn(null));
 
@@ -615,7 +640,7 @@ describe('local-only values', () => {
   });
 });
 
-describe('a guest’s saves stay on the device', () => {
+describe('no local user yet (before setup): saves stay on the device', () => {
   it('tasks: stored, nothing waits to upload, nothing sent', () => {
     expect(storage.saveTasks([{ id: 't1', name: '讀書' }])).toBe(true);
     expect(lsGet('tasks')).toEqual([{ id: 't1', name: '讀書' }]);
@@ -628,5 +653,25 @@ describe('a guest’s saves stay on the device', () => {
     expect(lsGet('energy').currentEnergy).toBe(30);
     expect(Object.keys(localStorage).filter(key => key.includes('energy') && key !== 'yoyo_energy')).toEqual([]);
     expect(mocks.getSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('a guest (a local user, never signed in): saves wait under the guest’s id and are never sent', () => {
+  const GUEST = 'guest-uuid-1';
+
+  it('tasks and Energy are kept for an upload that a signed-out session refuses', async () => {
+    lsSet('user', { id: GUEST, name: 'Guest' });
+
+    expect(storage.saveTasks([{ id: 't1', name: '讀書' }])).toBe(true);
+    expect(storage.saveEnergy({ currentEnergy: 30, maxEnergy: 100, lastResetDate: '' })).toBe(true);
+    await vi.waitFor(() => expect(mocks.getSession).toHaveBeenCalled());
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    // Recorded here (the status bar reads the session owner's, so a guest sees no count)…
+    expect(lsGet(`taskSyncPending:${GUEST}`)).toEqual(expect.objectContaining({ ownerId: GUEST }));
+    expect(lsGet(`energySyncPending:${GUEST}`)).toEqual(expect.objectContaining({ ownerId: GUEST }));
+    expect(lsGet(`energySavedHere:${GUEST}`)).not.toBeNull();
+    // …and nothing reaches the server.
+    expect(mocks.from).not.toHaveBeenCalled();
   });
 });
