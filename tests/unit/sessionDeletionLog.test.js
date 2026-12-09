@@ -113,14 +113,16 @@ describe('session deletion log: identifiers and stored values', () => {
       lastAttemptAt: null,
       remoteConfirmedAt: null,
       localSettledAt: null,
-      recovery: { targetTotalXP: 0, targetEnergyCurrent: null },
+      recovery: { targetTotalXP: 0, targetEnergyCurrent: null, xpDelta: null },
     });
     // Truthy non-strings too: only a non-empty string is a time. The returned
     // entry is checked (reading the log back would normalize it again).
     const two = recordSessionDeletion('owner-a', 'two', 1752710400000, 'not an object');
     expect(two).toMatchObject({ deletedAt: null, recovery: null });
-    expect(recordSessionDeletion('owner-a', 'three', { at: 'now' }, { targetTotalXP: 40, targetEnergyCurrent: -5 }))
-      .toMatchObject({ deletedAt: null, recovery: { targetTotalXP: 40, targetEnergyCurrent: 0 } });
+    // BUG-207C: the XP the undo takes back is kept as it is — negative, never
+    // clamped like the targets.
+    expect(recordSessionDeletion('owner-a', 'three', { at: 'now' }, { targetTotalXP: 40, targetEnergyCurrent: -5, xpDelta: -60 }))
+      .toEqual(expect.objectContaining({ deletedAt: null, recovery: { targetTotalXP: 40, targetEnergyCurrent: 0, xpDelta: -60 } }));
   });
 
   it('reads a damaged or foreign store as empty', () => {
@@ -145,14 +147,14 @@ describe('session deletion log: identifiers and stored values', () => {
         lastAttemptAt: '',
         remoteConfirmedAt: {},
         localSettledAt: false,
-        recovery: { targetTotalXP: Infinity, targetEnergyCurrent: -3 },
+        recovery: { targetTotalXP: Infinity, targetEnergyCurrent: -3, xpDelta: '-40' },
       },
       // Truthy, but not strings: still no time.
       truthy: {
         lastAttemptAt: 7,
         localSettledAt: { at: 'now' },
         remoteConfirmedAt: true,
-        recovery: { targetTotalXP: -12, targetEnergyCurrent: 30 },
+        recovery: { targetTotalXP: -12, targetEnergyCurrent: 30, xpDelta: -15 },
       },
       counted: { retryCount: 3, recovery: 'none' },
       negative: { retryCount: -2 },
@@ -167,13 +169,13 @@ describe('session deletion log: identifiers and stored values', () => {
       lastAttemptAt: null,
       remoteConfirmedAt: null,
       localSettledAt: null,
-      recovery: { targetTotalXP: null, targetEnergyCurrent: 0 },
+      recovery: { targetTotalXP: null, targetEnergyCurrent: 0, xpDelta: null },
     });
     expect(log.truthy).toMatchObject({
       lastAttemptAt: null,
       localSettledAt: null,
       remoteConfirmedAt: null,
-      recovery: { targetTotalXP: 0, targetEnergyCurrent: 30 },
+      recovery: { targetTotalXP: 0, targetEnergyCurrent: 30, xpDelta: -15 },
     });
     expect(log.counted).toMatchObject({ retryCount: 3, recovery: null });
     expect(log.negative.retryCount).toBe(0);

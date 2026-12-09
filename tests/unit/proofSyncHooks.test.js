@@ -14,7 +14,7 @@ const presence = vi.hoisted(() => ({ signedIn: true, storedUser: null }));
 vi.mock('../../pwa/js/platform/proofSync.js', () => sync);
 vi.mock('../../pwa/js/sessionPresence.js', () => ({ hasStoredSession: () => presence.signedIn }));
 vi.mock('../../pwa/js/storage.js', () => ({
-  storage: { saveSessions: vi.fn(), saveEnergy: vi.fn(), saveUser: vi.fn(), getUser: () => presence.storedUser },
+  storage: { saveSessions: vi.fn(), saveEnergy: vi.fn(), saveUser: vi.fn(), recordXpEvent: vi.fn(), getUser: () => presence.storedUser },
   db: { deleteSession: vi.fn(() => Promise.resolve(false)) },
 }));
 vi.mock('../../pwa/js/router.js', () => ({ renderPage: vi.fn(), currentHash: () => 'home' }));

@@ -21,11 +21,14 @@ const mockGetSession = vi.hoisted(() =>
 
 const mockFrom = vi.hoisted(() => vi.fn());
 const mockStorageFrom = vi.hoisted(() => vi.fn());
+// BUG-207C: apply_xp_events (021). Each test sets what it does with them.
+const mockRpc = vi.hoisted(() => vi.fn());
 
 vi.mock('../../pwa/js/supabase.js', () => ({
   supabase: {
     auth: { getSession: mockGetSession },
     from: mockFrom,
+    rpc: mockRpc,
     storage: { from: mockStorageFrom },
   },
 }));
@@ -105,6 +108,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockGetSession.mockResolvedValue({ data: { session: null } });
   mockFrom.mockImplementation(() => makeChain());
+  // Never PGRST202 here: the page would stop sending events for the rest of
+  // this file (tests/integration/bug207c-xp-events.test.js covers it).
+  mockRpc.mockImplementation((fn, { events }) => Promise.resolve({
+    data: [{ total_xp: 0, applied: events.length, duplicates: 0, rejected: 0 }], error: null,
+  }));
   mockStorageFrom.mockImplementation(() => ({
     upload: vi.fn(() => Promise.resolve({ data: {}, error: null })),
     createSignedUrl: vi.fn(() => Promise.resolve({ data: { signedUrl: 'signed-avatar-url' }, error: null })),
@@ -1547,8 +1555,10 @@ describe('db.loadFromRemote()', () => {
       'user-abc',
       's1',
       '2026-04-13T11:00:00.000Z',
-      { targetTotalXP: 100, targetEnergyCurrent: 3 },
+      { targetTotalXP: 100, targetEnergyCurrent: 3, xpDelta: -40 },
     );
+    // BUG-207C: the undo takes its XP back as an event (sessionFlow.deleteSession).
+    storage.recordXpEvent('user-abc', 'undo:s1', -40);
     recordSessionDeletionLocalSettled('user-abc', 's1', '2026-04-13T11:01:00.000Z');
     storage.clearAll();
     expect(lsGet('user')).toBeNull();
@@ -1566,11 +1576,20 @@ describe('db.loadFromRemote()', () => {
 
     let remoteProfile = { ...PROFILE_DB, total_xp: 140 };
     let remoteEnergy = { ...ENERGY_DB, current_energy: 0 };
+    const profileUpserts = [];
     mockGetSession.mockResolvedValue({ data: { session: FAKE_SESSION } });
+    mockRpc.mockImplementation((fn, { expected_owner: owner, events }) => {
+      expect(owner).toBe('user-abc');
+      remoteProfile = { ...remoteProfile, total_xp: remoteProfile.total_xp + events.reduce((sum, e) => sum + e.delta, 0) };
+      return Promise.resolve({
+        data: [{ total_xp: remoteProfile.total_xp, applied: events.length, duplicates: 0, rejected: 0 }], error: null,
+      });
+    });
     mockFrom.mockImplementation((table) => {
       if (table === 'profiles') {
         const chain = makeChain(remoteProfile);
         chain.upsert = vi.fn(payload => {
+          profileUpserts.push(payload);
           remoteProfile = { ...remoteProfile, ...payload };
           return Promise.resolve({ data: remoteProfile, error: null });
         });
@@ -1591,6 +1610,16 @@ describe('db.loadFromRemote()', () => {
 
     await db.loadFromRemote('user-abc');
 
+    expect(profileUpserts).toHaveLength(1);
+    expect(profileUpserts[0]).toMatchObject({ user_id: 'user-abc', streak_days: 5 });
+    expect(profileUpserts[0]).not.toHaveProperty('total_xp');
+    // The event, not the row, set the server's total: the row left it out.
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+    expect(mockRpc).toHaveBeenCalledWith('apply_xp_events', {
+      expected_owner: 'user-abc', events: [{ key: 'undo:s1', delta: -40 }],
+    });
+    expect(remoteProfile.total_xp).toBe(100);
+    expect(lsGet('xpEventsPending:user-abc')).toBeNull();
     expect(lsGet('user').totalXP).toBe(100);
     expect(lsGet('energy').currentEnergy).toBe(3);
     expect(lsGet('sessions')).toEqual([]);
@@ -1893,7 +1922,7 @@ describe('db.upsertProfile()', () => {
       streakDays: 3, lastStreakDate: '2026-04-12',
       lastWeeklyBonusDate: null, morningState: 'good',
       mode: 'advanced', isPublic: true,
-    });
+    }, undefined, { totalXP: true });   // BUG-207C: by default the total stays out
 
     expect(mockFrom).toHaveBeenCalledWith('profiles');
     expect(chain.upsert).toHaveBeenCalledWith(

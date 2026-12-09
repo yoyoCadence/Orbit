@@ -46,18 +46,30 @@ export const DEVICE_TEST_TIMEOUT = 30_000;
  * check here and in the helpers below does not wait for the app to read the
  * pulled cache: a test checks what the page shows for that.
  */
+/**
+ * Whether the Pro check that follows a pull has been sent. Not any RPC: a pull
+ * starts by sending the XP events waiting to upload (apply_xp_events, BUG-207C).
+ */
+const proChecked = server => server.log.some(line => line.startsWith('POST /rest/v1/rpc/my_pro_status'));
+
 async function started(page, server) {
   await page.goto('/');
   await expect(page.locator('#main-app')).toBeVisible(SLOW);
-  await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/')), SLOW).toBe(true);
+  await expect.poll(() => proChecked(server), SLOW).toBe(true);
   await expect(page.locator('#sync-banner')).toHaveClass('hidden', SLOW);
 }
 
-/** A device that has used the account before: its cache, and supabase-js's session. */
-export async function openDevice(browser, baseURL, shared = null) {
+/**
+ * A device that has used the account before: its cache, and supabase-js's
+ * session. `options`: more for its fake (e.g. missingRpcs).
+ */
+export async function openDevice(browser, baseURL, shared = null, options = {}) {
   const context = await browser.newContext({ baseURL });
   const page = await context.newPage();
-  const server = await fakeSupabase(page, shared ? { db: shared.db, tokens: TOKENS } : { rows: rows(), tokens: TOKENS });
+  const server = await fakeSupabase(page, {
+    ...(shared ? { db: shared.db, tokens: TOKENS } : { rows: rows(), tokens: TOKENS }),
+    ...options,
+  });
   await page.addInitScript(({ key, session, user, tasks, today }) => {
     if (localStorage.getItem('yoyo_user')) return;
     localStorage.setItem('yoyo_user', JSON.stringify(user));
@@ -83,7 +95,7 @@ export async function restart({ page, server }) {
   server.log.length = 0;
   await page.reload();
   await expect(page.locator('#main-app')).toBeVisible(SLOW);
-  await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/')), SLOW).toBe(true);
+  await expect.poll(() => proChecked(server), SLOW).toBe(true);
   await expect(page.locator('#sync-banner')).toHaveClass('hidden', SLOW);
 }
 
@@ -195,7 +207,7 @@ export async function restartHeld({ page, server }) {
   return async (banner = 'hidden') => {
     server.net.holdSessionReads = null;
     open();
-    await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/')), SLOW).toBe(true);
+    await expect.poll(() => proChecked(server), SLOW).toBe(true);
     await expect(page.locator('#sync-banner')).toHaveClass(banner, SLOW);
   };
 }
@@ -211,7 +223,7 @@ export async function restartHoldingProCheck({ page, server }) {
   server.log.length = 0;
   await page.reload();
   await expect(page.locator('#main-app')).toBeVisible(SLOW);
-  await expect.poll(() => server.log.some(line => line.startsWith('POST /rest/v1/rpc/')), SLOW).toBe(true);
+  await expect.poll(() => proChecked(server), SLOW).toBe(true);
   return async () => {
     server.net.holdRpc = null;
     open();

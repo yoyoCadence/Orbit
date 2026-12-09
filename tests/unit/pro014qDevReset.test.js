@@ -245,6 +245,23 @@ describe('PRO-014Q S0 dev reset', () => {
 
     const pushed = captured.upserts.filter(entry => entry.table === 'profiles');
     expect(pushed).toHaveLength(1);
+    expect(pushed[0].payload.user_id).toBe(OWNER_A);
+    // BUG-207C: the row leaves total_xp out (XP goes as events, and the
+    // simulation records none), unless the snapshot was written before.
+    expect(pushed[0].payload).not.toHaveProperty('total_xp');
+  });
+
+  it('without the cleanup, a queued simulated profile written before BUG-207C would push its total (baseline)', async () => {
+    simulateAndQueuePending();
+    // Only the v1.21 key holds it: its total goes with the row.
+    localStorage.removeItem(`yoyo_profileSyncPending:${OWNER_A}`);
+    localStorage.removeItem(FLAG_DEV_BACKUP);
+    captured.sessionUserId = OWNER_A;
+
+    await db.loadFromRemote(OWNER_A);
+
+    const pushed = captured.upserts.filter(entry => entry.table === 'profiles');
+    expect(pushed).toHaveLength(1);
     expect(pushed[0].payload.total_xp).toBe(SIMULATED_XP);
   });
 });

@@ -438,6 +438,8 @@ export function checkWeeklyBonus() {
   if (effectiveDays >= 5) {
     state.user.totalXP = (state.user.totalXP || 0) + 60;
     state.user.lastWeeklyBonusDate = todayStr;
+    // BUG-207C: one per week, whichever device gives it (the server counts the key once).
+    storage.recordXpEvent(state.user.id ?? null, `weekly:${todayStr}`, 60);
     storage.saveUser(state.user);
     updateHeader();
     showXPFloat('+60 XP 週一致性獎勵！');

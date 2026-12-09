@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   saveSessions: vi.fn(),
   saveEnergy: vi.fn(),
   saveUser: vi.fn(),
+  recordXpEvent: vi.fn(),
   deleteSession: vi.fn(() => Promise.resolve(false)),
   renderPage: vi.fn(),
   showToast: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock('../../pwa/js/storage.js', () => ({
     saveSessions: mocks.saveSessions,
     saveEnergy: mocks.saveEnergy,
     saveUser: mocks.saveUser,
+    recordXpEvent: mocks.recordXpEvent,
     getUser: () => mocks.storedUser,
   },
   db: { deleteSession: mocks.deleteSession },
@@ -434,8 +436,11 @@ describe('deleteSession', () => {
     expect(state.energy.currentEnergy).toBe(100);
     expect(state.user.totalXP).toBe(0);
     expect(mocks.log.recordSessionDeletion).toHaveBeenCalledWith('owner-1', 'cost', '2026-07-17T10:00:00.000Z', {
-      targetTotalXP: 0, targetEnergyCurrent: 100,
+      targetTotalXP: 0, targetEnergyCurrent: 100, xpDelta: -40,
     });
+    // BUG-207C: the undo event takes back all 40, though this device's total
+    // stopped at 0 — the server adds it to its own total.
+    expect(mocks.recordXpEvent).toHaveBeenCalledWith('owner-1', 'undo:cost', -40);
 
     state.energy.currentEnergy = 10;
     window.deleteSession('gain');

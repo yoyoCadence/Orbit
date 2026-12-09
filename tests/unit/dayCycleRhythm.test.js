@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const storageMock = vi.hoisted(() => ({
   saveUser: vi.fn(() => true),
   saveEnergy: vi.fn(() => true),
+  recordXpEvent: vi.fn(),
   isProUser: vi.fn(() => false),
   getDailyPlan: vi.fn(() => []),
 }));
@@ -80,8 +81,15 @@ describe('weekly consistency bonus', () => {
     expect(storageMock.saveUser).toHaveBeenCalledWith(state.user);
     expect(updateHeaderMock).toHaveBeenCalled();
     expect(feedback.showXPFloat).toHaveBeenCalledWith('+60 XP 週一致性獎勵！');
+    // BUG-207C: one event per week, the same key on every device, recorded
+    // before the save that sends it.
+    expect(storageMock.recordXpEvent).toHaveBeenCalledTimes(1);
+    expect(storageMock.recordXpEvent).toHaveBeenCalledWith(state.user.id, `weekly:${MONDAY}`, 60);
+    expect(storageMock.recordXpEvent.mock.invocationCallOrder[0])
+      .toBeLessThan(storageMock.saveUser.mock.invocationCallOrder[0]);
     checkWeeklyBonus();
     expect(state.user.totalXP).toBe(160);
+    expect(storageMock.recordXpEvent).toHaveBeenCalledTimes(1);
   });
 
   it('gives it again the next week, and counts from zero when there is no XP yet', () => {
