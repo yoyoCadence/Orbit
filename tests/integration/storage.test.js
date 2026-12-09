@@ -2371,6 +2371,24 @@ describe('migrateV1toV2()', () => {
     expect(sessions[0].result).toBe('instant');
     expect(sessions[0].isProductiveXP).toBe(true);
   });
+
+  it('fills what an old goal or log left out, and a log of a goal no longer there (TEST-051)', () => {
+    lsSet('goals', [{ id: 'g1', name: '散步' }]);
+    lsSet('logs', [
+      { id: 'l1', goalId: 'g1', goalName: '散步', date: '2026-04-12', completedAt: '2026-04-12T08:00:00Z', xp: 5 },
+      { id: 'l2', goalId: 'gone', goalName: '舊目標', date: '2026-04-13', completedAt: '2026-04-13T08:00:00Z', xp: 7 },
+    ]);
+
+    migrateV1toV2('2026-04-13');
+
+    expect(lsGet('tasks')[0]).toMatchObject({ emoji: '🎯', iconImg: null });
+    const defaults = {
+      taskEmoji: '🎯', impactType: 'task', taskNature: 'maintenance', value: 'B', resistance: 1.0,
+    };
+    const [linked, orphan] = lsGet('sessions');
+    expect(linked).toMatchObject({ taskId: 'g1', ...defaults });
+    expect(orphan).toMatchObject({ id: 'l2', taskId: 'gone', taskName: '舊目標', finalXP: 7, ...defaults });
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2488,6 +2506,13 @@ describe('legacy source (the rollback path, PRO-014H)', () => {
       const past = new Date(Date.now() - 16 * 24 * 60 * 60 * 1000).toISOString();
       localStorage.setItem('yoyo_user', JSON.stringify({ trialStartedAt: past }));
       expect(storage.isTrialUser()).toBe(false);
+    });
+
+    it('a start that is not a time is no trial, with no days and no bar (TEST-051)', () => {
+      localStorage.setItem('yoyo_user', JSON.stringify({ trialStartedAt: 'soon' }));
+      expect(storage.isTrialUser()).toBe(false);
+      expect(storage.getTrialDaysRemaining()).toBe(0);
+      expect(storage.getTrialProgressPercent()).toBeNull();
     });
   });
 

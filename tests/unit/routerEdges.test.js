@@ -340,6 +340,42 @@ describe('the Pixi runtime kept for a lazy page (PS-211B)', () => {
     expect(releases).toHaveLength(2);
     expect(releases[1]).toHaveBeenCalledTimes(1);
   });
+
+  it('released on every early stop: overtaken while loading, failing after it, or Home overtaken (#368 review P3-1)', async () => {
+    const releases = trackHolds();
+    // Overtaken while its module is still loading (it then loads).
+    const loading = renderPage('personalSpace');
+    await renderPage('goals');
+    await loading;
+    expect(mocks.renderPersonalSpace).not.toHaveBeenCalled();
+    expect(releases[0]).toHaveBeenCalledTimes(1);
+
+    // Overtaken while loading, and the load then fails.
+    const load = deferred();
+    mocks.leaderboardLoad.mockImplementation(() => load.promise);
+    const failing = renderPage('leaderboard');
+    await renderPage('goals');
+    load.resolve();
+    await failing;
+    expect(mocks.showToast).not.toHaveBeenCalled();
+    expect(releases[1]).toHaveBeenCalledTimes(1);
+
+    // Failed, and Home (rendering later) overtaken.
+    mocks.leaderboardLoad.mockImplementation(() => Promise.resolve());
+    const home = deferred();
+    mocks.renderHome.mockImplementationOnce(content => {
+      content.textContent = 'home';
+      return home.promise;
+    });
+    const fallback = renderPage('leaderboard');
+    await vi.waitFor(() => expect(mocks.renderHome).toHaveBeenCalledTimes(1));
+    await renderPage('goals');
+    home.resolve(null);
+    await fallback;
+    expect(releases).toHaveLength(3);
+    expect(releases[2]).toHaveBeenCalledTimes(1);
+    expect(content().textContent).toBe('goals');
+  });
 });
 
 describe('navigate()', () => {
