@@ -62,11 +62,15 @@ CREATE POLICY xp_events_select_own ON public.xp_events
   USING ((select auth.uid()) = user_id);
 -- 刻意不建立 INSERT／UPDATE／DELETE policy＝拒絕 client write（只經 apply_xp_events()）。
 
--- ── 2. apply_xp_events(events) ───────────────────────────────
+-- ── 2. apply_xp_events(expected_owner, events) ───────────────
+-- expected_owner：client 送出前確認過的帳號（同 upsert 帶的 user_id）。和呼叫者
+--   （auth.uid()）不同就拒絕（42501），什麼都不記：事件寫入的是呼叫者的帳本，確認之後、
+--   呼叫之前另一個分頁換了登入的帳號，否則會把一個帳號的事件加到另一個帳號（upsert 有 RLS
+--   擋下別人的 user_id，這裡沒有）。
 -- events：jsonb 陣列，每個元素 {"key": text, "delta": integer}，最多 200 個。
 -- 回傳：total_xp（套用後的總數）、applied（這次新記下的）、duplicates（已記過的，含同一批
 --   裡重複的 key）、rejected（不合格、沒有寫入的）。
-CREATE OR REPLACE FUNCTION public.apply_xp_events(events jsonb)
+CREATE OR REPLACE FUNCTION public.apply_xp_events(expected_owner uuid, events jsonb)
 RETURNS TABLE (
   total_xp integer,
   applied integer,
@@ -89,6 +93,9 @@ DECLARE
 BEGIN
   IF caller_id IS NULL THEN
     RAISE EXCEPTION 'authentication required' USING ERRCODE = '42501';
+  END IF;
+  IF expected_owner IS DISTINCT FROM caller_id THEN
+    RAISE EXCEPTION 'events are for another account' USING ERRCODE = '42501';
   END IF;
   IF events IS NULL OR jsonb_typeof(events) <> 'array' THEN
     RAISE EXCEPTION 'events must be a JSON array' USING ERRCODE = '22023';
@@ -147,11 +154,11 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.apply_xp_events(jsonb)
+REVOKE ALL ON FUNCTION public.apply_xp_events(uuid, jsonb)
   FROM public, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.apply_xp_events(jsonb)
+GRANT EXECUTE ON FUNCTION public.apply_xp_events(uuid, jsonb)
   TO authenticated;
 
 -- ── Rollback（tests/database/bug207.rollback.sql；production 執行需另行核准）──
--- 1. DROP FUNCTION public.apply_xp_events(jsonb);
+-- 1. DROP FUNCTION public.apply_xp_events(uuid, jsonb);
 -- 2. DROP TABLE public.xp_events;（帳本一併刪除；profiles.total_xp 保留已加上的值）

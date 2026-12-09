@@ -17,7 +17,7 @@ const dbTest = read('tests/database/bug207.test.sql');
 const rollback = strip(read('tests/database/bug207.rollback.sql'));
 
 /** The body of apply_xp_events(), between its AS $$ … $$ markers. */
-const rpcBody = sql.match(/FUNCTION public\.apply_xp_events\(events jsonb\)[\s\S]*?AS \$\$([\s\S]*?)\$\$;/i)?.[1] ?? '';
+const rpcBody = sql.match(/FUNCTION public\.apply_xp_events\(expected_owner uuid, events jsonb\)[\s\S]*?AS \$\$([\s\S]*?)\$\$;/i)?.[1] ?? '';
 
 describe('BUG-207S migration 021', () => {
   it('has no transaction control of its own (a dry run wraps it in begin; … rollback;)', () => {
@@ -44,15 +44,19 @@ describe('BUG-207S migration 021', () => {
     expect(sql).not.toMatch(/FOR ALL/i);
   });
 
-  it('exposes one SECURITY DEFINER RPC, to authenticated only, that takes the caller from auth.uid()', () => {
+  it('exposes one SECURITY DEFINER RPC, to authenticated only, that takes the caller from auth.uid() and refuses another account’s events', () => {
     expect(sql).toMatch(
-      /CREATE OR REPLACE FUNCTION public\.apply_xp_events\(events jsonb\) RETURNS TABLE \( total_xp integer, applied integer, duplicates integer, rejected integer \) LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS \$\$/i,
+      /CREATE OR REPLACE FUNCTION public\.apply_xp_events\(expected_owner uuid, events jsonb\) RETURNS TABLE \( total_xp integer, applied integer, duplicates integer, rejected integer \) LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS \$\$/i,
     );
-    expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.apply_xp_events\(jsonb\) FROM public, anon, authenticated;/i);
-    const executeGrants = [...sql.matchAll(/GRANT EXECUTE ON FUNCTION public\.apply_xp_events\(jsonb\) TO ([a-z_, ]+);/gi)];
+    expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.apply_xp_events\(uuid, jsonb\) FROM public, anon, authenticated;/i);
+    const executeGrants = [...sql.matchAll(/GRANT EXECUTE ON FUNCTION public\.apply_xp_events\(uuid, jsonb\) TO ([a-z_, ]+);/gi)];
     expect(executeGrants.map(([, roles]) => roles.trim())).toEqual(['authenticated']);
     expect(rpcBody).toMatch(/caller_id uuid := \(select auth\.uid\(\)\);/i);
     expect(rpcBody).toMatch(/IF caller_id IS NULL THEN RAISE EXCEPTION 'authentication required' USING ERRCODE = '42501';/i);
+    // The account the client checked: another tab may have switched the
+    // signed-in one since, and the events would go to that account.
+    expect(rpcBody).toMatch(/IF expected_owner IS DISTINCT FROM caller_id THEN RAISE EXCEPTION '[^']+' USING ERRCODE = '42501';/i);
+    expect(rpcBody.indexOf('expected_owner IS DISTINCT FROM caller_id')).toBeLessThan(rpcBody.indexOf('INSERT INTO'));
     // Every write is scoped to the caller.
     expect(rpcBody).toMatch(/VALUES \(caller_id, v_key, v_delta::integer\)/i);
     expect(rpcBody).toMatch(/UPDATE public\.profiles p SET total_xp = [\s\S]*? WHERE p\.user_id = caller_id/i);
@@ -88,7 +92,7 @@ describe('BUG-207S database test and rollback', () => {
   });
 
   it('rollback removes the RPC and the ledger, and checks they are gone', () => {
-    expect(rollback).toMatch(/drop function public\.apply_xp_events\(jsonb\);/i);
+    expect(rollback).toMatch(/drop function public\.apply_xp_events\(uuid, jsonb\);/i);
     expect(rollback).toMatch(/drop table public\.xp_events;/i);
     expect(rollback).toMatch(/raise exception 'rollback incomplete/i);
   });

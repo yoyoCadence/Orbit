@@ -373,7 +373,7 @@
   - 為什麼是事件、不是由 server 重算：週一致性獎勵（+60）沒有對應的 session，也沒有歷史紀錄，重算會讓每個人少掉拿過的獎勵。
   - 021：
     - `xp_events(user_id, event_key, delta, created_at)`，主鍵 `(user_id, event_key)`，`ON DELETE CASCADE`。
-    - `apply_xp_events(events jsonb)`（SECURITY DEFINER、空的 search_path、只給 authenticated）：記下還沒記過的事件並加到 `profiles.total_xp`，重送不累加；停在 0 與 integer 上限；每批最多 200 個；沒有 profile 時不記。
+    - `apply_xp_events(expected_owner uuid, events jsonb)`（SECURITY DEFINER、空的 search_path、只給 authenticated）：`expected_owner` 不是呼叫者時拒絕（確認帳號之後另一個分頁換了登入的帳號，事件會加到另一個帳號）；記下還沒記過的事件並加到 `profiles.total_xp`，重送不累加；停在 0 與 integer 上限；每批最多 200 個；沒有 profile 時不記。
     - 不合格的事件（key 格式、非整數、超出 ±100000、不是物件）不寫入、不中止整批，只計入 `rejected`。
     - server-owned table：收回 anon／authenticated 的寫入權限，只有「本人讀自己」的 SELECT policy，刻意不建立 INSERT／UPDATE／DELETE policy。
     - 不收回 `total_xp` 的直接寫入（舊版 client 的整列 upsert 會全部失敗）；所有 client 都更新後另案評估。

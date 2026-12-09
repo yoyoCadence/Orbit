@@ -6,12 +6,12 @@
 -- 單一 transaction：任何一步失敗時整份都不生效（SQL Editor 也一樣）。
 begin;
 
-drop function public.apply_xp_events(jsonb);
+drop function public.apply_xp_events(uuid, jsonb);
 drop table public.xp_events;
 
 do $$
 begin
-  if to_regprocedure('public.apply_xp_events(jsonb)') is not null
+  if to_regprocedure('public.apply_xp_events(uuid, jsonb)') is not null
     or to_regclass('public.xp_events') is not null then
     raise exception 'rollback incomplete: apply_xp_events() or xp_events still exists';
   end if;

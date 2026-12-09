@@ -6,8 +6,9 @@
 -- 全部在單一 transaction 內，結尾 rollback，不留下任何資料。**一定要保留開頭的 begin;**。
 -- 任一 ASSERT 失敗即中止並回報（純 SQL，不依賴 pgTAP）。成功的樣子是沒有錯誤。
 -- 合成帳號用 example.invalid 網域；在 production 執行時一併被 rollback。
--- 第 2–9 節以執行者（postgres）呼叫：apply_xp_events() 是 SECURITY DEFINER，結果只取決於
--- auth.uid()；authenticated／anon 的權限由第 1 節斷言，第 10 節另以 authenticated 實際呼叫、讀取與寫入。
+-- 第 2–9、12 節以執行者（postgres）呼叫：apply_xp_events() 是 SECURITY DEFINER，結果只取決於
+-- auth.uid()（與傳入的 expected_owner）；authenticated／anon 的權限由第 1 節斷言，第 10 節另以
+-- authenticated 實際呼叫、讀取與寫入。
 
 begin;
 
@@ -47,17 +48,17 @@ begin
     and not has_table_privilege('anon', 'public.xp_events', 'UPDATE')
     and not has_table_privilege('anon', 'public.xp_events', 'DELETE'),
     'anon must have no access to xp_events';
-  assert has_function_privilege('authenticated', 'public.apply_xp_events(jsonb)', 'EXECUTE'),
+  assert has_function_privilege('authenticated', 'public.apply_xp_events(uuid, jsonb)', 'EXECUTE'),
     'authenticated must be able to execute apply_xp_events()';
-  assert not has_function_privilege('anon', 'public.apply_xp_events(jsonb)', 'EXECUTE'),
+  assert not has_function_privilege('anon', 'public.apply_xp_events(uuid, jsonb)', 'EXECUTE'),
     'anon must not be able to execute apply_xp_events()';
   assert not exists (
     select 1 from pg_proc p, aclexplode(p.proacl) a
-    where p.oid = 'public.apply_xp_events(jsonb)'::regprocedure and a.grantee = 0
+    where p.oid = 'public.apply_xp_events(uuid, jsonb)'::regprocedure and a.grantee = 0
   ), 'PUBLIC must not be able to execute apply_xp_events()';
-  assert (select prosecdef from pg_proc where oid = 'public.apply_xp_events(jsonb)'::regprocedure),
+  assert (select prosecdef from pg_proc where oid = 'public.apply_xp_events(uuid, jsonb)'::regprocedure),
     'apply_xp_events() must be SECURITY DEFINER';
-  assert (select proconfig from pg_proc where oid = 'public.apply_xp_events(jsonb)'::regprocedure)
+  assert (select proconfig from pg_proc where oid = 'public.apply_xp_events(uuid, jsonb)'::regprocedure)
     = array['search_path=""'],
     'apply_xp_events() must have an empty search_path';
 end $$;
@@ -68,7 +69,7 @@ begin
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claims', '', true);
   begin
-    perform public.apply_xp_events('[{"key": "session:x", "delta": 10}]'::jsonb);
+    perform public.apply_xp_events(gen_random_uuid(), '[{"key": "session:x", "delta": 10}]'::jsonb);
     assert false, 'apply_xp_events() without a caller must raise';
   exception when insufficient_privilege then
     null;  -- 42501：預期
@@ -88,25 +89,25 @@ begin
   assert (select total_xp from public.profiles where user_id = v_id) = 0, 'a new profile starts at 0';
   perform set_config('request.jwt.claim.sub', v_id::text, true);
 
-  select * into r from public.apply_xp_events(
+  select * into r from public.apply_xp_events(v_id,
     '[{"key": "session:11111111-1111-4111-8111-111111111111", "delta": 50},
       {"key": "session:22222222-2222-4222-8222-222222222222", "delta": 30}]'::jsonb);
   assert (r.total_xp, r.applied, r.duplicates, r.rejected) = (80, 2, 0, 0), format('first batch: %s', r);
   assert (select total_xp from public.profiles where user_id = v_id) = 80, 'the profile holds the sum';
 
   -- 重送（離線、逾時、確認前重新載入）：不再加
-  select * into r from public.apply_xp_events(
+  select * into r from public.apply_xp_events(v_id,
     '[{"key": "session:11111111-1111-4111-8111-111111111111", "delta": 50},
       {"key": "session:22222222-2222-4222-8222-222222222222", "delta": 30}]'::jsonb);
   assert (r.total_xp, r.applied, r.duplicates, r.rejected) = (80, 0, 2, 0), format('resent: %s', r);
 
   -- 同一批裡重複的 key（兩台裝置都給了同一週的獎勵）：只算一次
-  select * into r from public.apply_xp_events(
+  select * into r from public.apply_xp_events(v_id,
     '[{"key": "weekly:2026-12-07", "delta": 60}, {"key": "weekly:2026-12-07", "delta": 60}]'::jsonb);
   assert (r.total_xp, r.applied, r.duplicates, r.rejected) = (140, 1, 1, 0), format('same key twice: %s', r);
 
   -- 空的一批：什麼都不變，回傳目前的總數
-  select * into r from public.apply_xp_events('[]'::jsonb);
+  select * into r from public.apply_xp_events(v_id, '[]'::jsonb);
   assert (r.total_xp, r.applied, r.duplicates, r.rejected) = (140, 0, 0, 0), format('empty batch: %s', r);
   assert (select count(*) from public.xp_events where user_id = v_id) = 3, 'three events recorded';
 end $$;
@@ -122,12 +123,12 @@ begin
   update public.profiles set total_xp = 1000 where user_id = v_id;  -- 帳本之前的累計
   perform set_config('request.jwt.claim.sub', v_id::text, true);
 
-  perform public.apply_xp_events('[{"key": "session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "delta": 50}]'::jsonb);
-  select * into r from public.apply_xp_events('[{"key": "session:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "delta": 30}]'::jsonb);
+  perform public.apply_xp_events(v_id, '[{"key": "session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "delta": 50}]'::jsonb);
+  select * into r from public.apply_xp_events(v_id, '[{"key": "session:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "delta": 30}]'::jsonb);
   assert r.total_xp = 1080, format('both devices'' gains count: %s', r);
 
   -- 撤銷其中一個：扣回
-  select * into r from public.apply_xp_events('[{"key": "undo:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "delta": -50}]'::jsonb);
+  select * into r from public.apply_xp_events(v_id, '[{"key": "undo:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "delta": -50}]'::jsonb);
   assert r.total_xp = 1030 and r.applied = 1, format('undo: %s', r);
 end $$;
 
@@ -145,11 +146,11 @@ begin
   update public.profiles set total_xp = 2147483600 where user_id = v_high;
 
   perform set_config('request.jwt.claim.sub', v_low::text, true);
-  select * into r from public.apply_xp_events('[{"key": "undo:z", "delta": -100}]'::jsonb);
+  select * into r from public.apply_xp_events(v_low, '[{"key": "undo:z", "delta": -100}]'::jsonb);
   assert r.total_xp = 0 and r.applied = 1, format('clamped at 0: %s', r);
 
   perform set_config('request.jwt.claim.sub', v_high::text, true);
-  select * into r from public.apply_xp_events('[{"key": "session:big", "delta": 100}]'::jsonb);
+  select * into r from public.apply_xp_events(v_high, '[{"key": "session:big", "delta": 100}]'::jsonb);
   assert r.total_xp = 2147483647 and r.applied = 1, format('clamped at the integer maximum: %s', r);
 end $$;
 
@@ -163,7 +164,7 @@ begin
   values (v_id, 'bug207-rejected@example.invalid', '{}'::jsonb);
   perform set_config('request.jwt.claim.sub', v_id::text, true);
 
-  select * into r from public.apply_xp_events(jsonb_build_array(
+  select * into r from public.apply_xp_events(v_id, jsonb_build_array(
     jsonb_build_object('key', 'Session:x', 'delta', 5),               -- 種類不是小寫
     jsonb_build_object('key', 'session:', 'delta', 5),                -- 沒有識別
     jsonb_build_object('key', 'session x', 'delta', 5),               -- 沒有冒號、有空白
@@ -194,19 +195,19 @@ begin
   values (v_id, 'bug207-shape@example.invalid', '{}'::jsonb);
   perform set_config('request.jwt.claim.sub', v_id::text, true);
   begin
-    perform public.apply_xp_events('{"key": "session:x", "delta": 1}'::jsonb);
+    perform public.apply_xp_events(v_id, '{"key": "session:x", "delta": 1}'::jsonb);
     assert false, 'an object (not an array) must raise';
   exception when invalid_parameter_value then
     null;
   end;
   begin
-    perform public.apply_xp_events(null);
+    perform public.apply_xp_events(v_id, null);
     assert false, 'null must raise';
   exception when invalid_parameter_value then
     null;
   end;
   begin
-    perform public.apply_xp_events(
+    perform public.apply_xp_events(v_id,
       (select jsonb_agg(jsonb_build_object('key', 'session:n' || g, 'delta', 1)) from generate_series(1, 201) g));
     assert false, 'more than 200 events must raise';
   exception when invalid_parameter_value then
@@ -216,7 +217,7 @@ begin
   assert (select total_xp from public.profiles where user_id = v_id) = 0, 'total unchanged';
 
   -- 剛好 200 個可以
-  perform public.apply_xp_events(
+  perform public.apply_xp_events(v_id,
     (select jsonb_agg(jsonb_build_object('key', 'session:n' || g, 'delta', 1)) from generate_series(1, 200) g));
   assert (select total_xp from public.profiles where user_id = v_id) = 200, '200 events are accepted';
 end $$;
@@ -231,7 +232,7 @@ begin
   delete from public.profiles where user_id = v_id;
   perform set_config('request.jwt.claim.sub', v_id::text, true);
   begin
-    perform public.apply_xp_events('[{"key": "session:x", "delta": 10}]'::jsonb);
+    perform public.apply_xp_events(v_id, '[{"key": "session:x", "delta": 10}]'::jsonb);
     assert false, 'without a profile it must raise';
   exception when no_data_found then
     null;  -- P0002：預期
@@ -250,9 +251,9 @@ begin
     (v_a, 'bug207-iso-a@example.invalid', '{}'::jsonb),
     (v_b, 'bug207-iso-b@example.invalid', '{}'::jsonb);
   perform set_config('request.jwt.claim.sub', v_a::text, true);
-  perform public.apply_xp_events('[{"key": "weekly:2026-12-07", "delta": 60}]'::jsonb);
+  perform public.apply_xp_events(v_a, '[{"key": "weekly:2026-12-07", "delta": 60}]'::jsonb);
   perform set_config('request.jwt.claim.sub', v_b::text, true);
-  select * into r from public.apply_xp_events('[{"key": "weekly:2026-12-07", "delta": 60}]'::jsonb);
+  select * into r from public.apply_xp_events(v_b, '[{"key": "weekly:2026-12-07", "delta": 60}]'::jsonb);
   assert r.applied = 1 and r.total_xp = 60, format('the same key for another account: %s', r);
   assert (select total_xp from public.profiles where user_id = v_a) = 60, 'a has its own 60';
   assert (select count(*) from public.xp_events where event_key = 'weekly:2026-12-07' and user_id in (v_a, v_b)) = 2,
@@ -279,7 +280,7 @@ begin
 
   perform set_config('request.jwt.claim.sub', v_me::text, true);
   execute 'set local role authenticated';
-  select * into r from public.apply_xp_events('[{"key": "session:mine", "delta": 25}]'::jsonb);
+  select * into r from public.apply_xp_events(v_me, '[{"key": "session:mine", "delta": 25}]'::jsonb);
   select count(*) into v_seen from public.xp_events;
   begin
     insert into public.xp_events (user_id, event_key, delta) values (v_me, 'session:forged', 100000);
@@ -317,13 +318,41 @@ begin
   perform set_config('request.jwt.claim.sub', '', true);
   execute 'set local role anon';
   begin
-    perform public.apply_xp_events('[]'::jsonb);
+    perform public.apply_xp_events(gen_random_uuid(), '[]'::jsonb);
   exception when insufficient_privilege then
     v_denied := true;
   end;
   execute format('set local role %I', v_prev);
   assert current_user = v_prev, format('role not restored: %s', current_user);
   assert v_denied, 'anon must not execute apply_xp_events()';
+end $$;
+
+-- 12. expected_owner 不是呼叫者（確認帳號之後、呼叫之前另一個分頁換了登入的帳號）：拒絕，
+--     兩個帳號都不記、總數不變；沒有給 expected_owner 也一樣
+do $$
+declare
+  v_a uuid := gen_random_uuid();
+  v_b uuid := gen_random_uuid();
+begin
+  insert into auth.users (id, email, raw_user_meta_data) values
+    (v_a, 'bug207-owner-a@example.invalid', '{}'::jsonb),
+    (v_b, 'bug207-owner-b@example.invalid', '{}'::jsonb);
+  perform set_config('request.jwt.claim.sub', v_b::text, true);
+  begin
+    perform public.apply_xp_events(v_a, '[{"key": "session:for-a", "delta": 40}]'::jsonb);
+    assert false, 'events for another account must raise';
+  exception when insufficient_privilege then
+    null;  -- 42501：預期
+  end;
+  begin
+    perform public.apply_xp_events(null, '[{"key": "session:for-a", "delta": 40}]'::jsonb);
+    assert false, 'events without an expected owner must raise';
+  exception when insufficient_privilege then
+    null;
+  end;
+  assert not exists (select 1 from public.xp_events where user_id in (v_a, v_b)), 'nothing recorded for either account';
+  assert (select total_xp from public.profiles where user_id = v_a) = 0
+    and (select total_xp from public.profiles where user_id = v_b) = 0, 'neither total changed';
 end $$;
 
 rollback;

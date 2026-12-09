@@ -27,7 +27,8 @@
 ## 3. 設計：事件帳本（BUG-207S，021）
 
 - `xp_events(user_id, event_key, delta, created_at)`，主鍵 `(user_id, event_key)`。
-- `apply_xp_events(events jsonb)`（SECURITY DEFINER）：
+- `apply_xp_events(expected_owner uuid, events jsonb)`（SECURITY DEFINER）：
+  - `expected_owner` 是 client 送出前確認過的帳號，和呼叫者（`auth.uid()`）不同就拒絕，什麼都不記。事件寫入的是呼叫者的帳本；確認之後、呼叫之前另一個分頁換了登入的帳號時，否則會把一個帳號的事件加到另一個帳號（upsert 帶的 `user_id` 有 RLS 擋下，這裡沒有）。
   - 把還沒記過的事件寫入帳本，並把它們的 `delta` 加到 `profiles.total_xp`。
   - 同一個 key 再送一次不再累加，client 可以放心重送。
   - 停在 0 與 integer 上限之間。
@@ -47,7 +48,7 @@
 1. **記下事件**：每個改變 XP 的地方，除了改 `state.user.totalXP`，也把事件記進這個帳號的待送清單（`xpEventsPending:<owner>`）。
    - 空間不足時記在記憶體，同其他待同步資料。
    - 涵蓋所有改變 XP 的地方：完成、撤銷（包含拉取時重播刪除紀錄的那條路徑）、週獎勵。
-2. **送出**：儲存個人資料與拉取時，先以 `apply_xp_events()` 送出待送的事件（每批最多 200 個），確認後移除。
+2. **送出**：儲存個人資料與拉取時，先以 `apply_xp_events()` 送出待送的事件（帶上剛確認過的帳號；每批最多 200 個），確認後移除。
    - 個人資料的 upsert 不再帶 `total_xp`（同 `is_public` 的做法）。
 3. **RPC 不存在**（021 還沒套用，PostgREST 回 PGRST202）：退回整列寫入 `total_xp`，也就是現在的行為，同 BUG-128 的 `s_since`。
    - 事件已反映在總數裡，送出後一樣移除。
