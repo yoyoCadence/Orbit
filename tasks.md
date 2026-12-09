@@ -375,6 +375,9 @@
 
 ## In Progress
 
+- [ ] **BUG-248** #379（BUG-245）獨立 review 的 3 個 P3：撤銷的 XP 事件只在記憶體時，紀錄只留下事件（已套用目標）；server 確認撤銷時只清掉已在本機完成的紀錄；撤銷的 user 或能量寫不進去時不標記完成（2026-12-09）
+  - In progress: 延後標記時把紀錄改成 `recovery: { applied: true, xpDelta }`，重播只記事件、不再設回 XP 與能量、不寫快照；`clearSessionDeletion(…, { onlySettled: true })` 與 controller 只清已完成的；`deleteSession` 三個寫入都成功才標記。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
