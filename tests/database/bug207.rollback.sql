@@ -5,6 +5,8 @@
 -- 帳本一併刪除；profiles.total_xp 保留已經加上的值（事件已反映在總數裡，不必、也不能再扣回）。
 -- 單一 transaction：任何一步失敗時整份都不生效（SQL Editor 也一樣）。
 begin;
+-- 刪帳本時對 profiles 取 ACCESS EXCLUSIVE（外鍵），連讀取也擋：等不到就失敗，稍後再試。
+set local lock_timeout = '5s';
 
 drop function public.apply_xp_events(uuid, jsonb);
 drop table public.xp_events;

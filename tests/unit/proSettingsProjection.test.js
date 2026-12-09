@@ -180,6 +180,19 @@ describe('server source + trial projection', () => {
     expect(fill.getAttribute('style')).toBe('width:20%');
   });
 
+  // TEST-051: a profile start at or after the server's end (written again
+  // after the server's trial was shortened) has no span to show.
+  it('起始時間晚於（或等於）server 的結束時間時省略進度條', () => {
+    const trialEndsAt = iso(Date.now() + 2 * DAY);
+    seedNonProProfile({ trialStartedAt: trialEndsAt });
+    projection({ trialEndsAt });
+    expect(storage.getTrialProgressPercent()).toBeNull();
+
+    seedNonProProfile({ trialStartedAt: iso(Date.now() + 3 * DAY) });
+    expect(storage.getTrialProgressPercent()).toBeNull();
+    expect(render().querySelector('.pro-trial-bar-fill')).toBeNull();
+  });
+
   it('起始時間未知時省略進度條，倒數仍然顯示', () => {
     seedNonProProfile();                                  // 沒有 trialStartedAt
     projection({ trialEndsAt: iso(Date.now() + 10 * DAY) });

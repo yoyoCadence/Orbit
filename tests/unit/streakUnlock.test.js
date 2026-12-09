@@ -207,6 +207,10 @@ describe('db.grantStreakUnlock(): write-back to the legacy profile', () => {
     ['a grant without an end', { expires_at: null }],
     ['a grant without a time', { granted_at: null }],
     ['a time that is not a time', { expires_at: 'soon' }],
+    // A refusal too: only this check reads its granted_at (TEST-051).
+    ['a grant time that is not a time (TEST-051)', {
+      status: 'not_eligible', granted: false, is_active: false, paid_active: false, expires_at: null, granted_at: 'yesterday',
+    }],
     ['already_granted without the marker time', { status: 'already_granted', granted: false, granted_at: null }],
     ['a non-boolean paid_active', { paid_active: 'yes' }],
   ])('rejects %s and writes nothing', async (_, fields) => {
@@ -221,6 +225,21 @@ describe('db.grantStreakUnlock(): write-back to the legacy profile', () => {
     const user = seedUser();
     rpc.mockResolvedValueOnce({ data: [row({}), row({})], error: null });
     expect(await db.grantStreakUnlock(OWNER, () => user)).toEqual({ ok: false, ownerChanged: false });
+  });
+
+  it('rejects an empty list (TEST-051)', async () => {
+    const user = seedUser();
+    rpc.mockResolvedValueOnce({ data: [], error: null });
+    expect(await db.grantStreakUnlock(OWNER, () => user)).toEqual({ ok: false, ownerChanged: false });
+    expect(user).toMatchObject({ isPro: false, streakUnlockUsed: false });
+  });
+
+  it('one row not wrapped in a list is read the same (TEST-051)', async () => {
+    const user = seedUser();
+    rpc.mockResolvedValueOnce({ data: row({}), error: null });
+    const out = await db.grantStreakUnlock(OWNER, () => user);
+    expect(out).toMatchObject({ ok: true, ownerChanged: false, recovered: false });
+    expect(user).toMatchObject({ isPro: true, proExpiresAt: SERVER_END, streakUnlockUsed: true });
   });
 
   it('an RPC error or a network failure writes nothing', async () => {
