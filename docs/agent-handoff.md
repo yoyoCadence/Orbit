@@ -297,6 +297,7 @@
 
 ### 需要使用者決定或執行
 
+- **待擁有者套用到 production 的 migration**（2026-12-09）：`020_task_s_since.sql`（BUG-128A）、`021_xp_events.sql`（BUG-207A）。兩者的 client（BUG-128、BUG-207C）在 migration 不存在時都退回舊的寫法，套用順序不影響同步；套用後才生效。步驟、驗證與回滾在 `tasks.md` 的 BUG-128A、BUG-207A。
 - **PRO-014P＋BUG-115：完成**（#221，v1.41.5）。換日的 Pro 效果在狀態不明時記成待補做（`pwa/js/proRollover.js`），refresh 後補做；暫時性失敗不刪 snapshot；保護卡 offer 屬於寫入它的帳號。下一個 PRO-014 項目是 `PRO-014L`。
   - 查證過的事，之後不要再假設：`pwa/vendor/supabase.js` 的 `rpc()` 遇到網路失敗或逾時**不會 throw**，回傳 `{ error, status: 0 }`；cached-user 啟動時換日先於 refresh，漏一天時 snapshot 幾乎一定超過 24 小時。
   - 新的 named export 一律放在新模組（INFRA-105）；`proRollover.js` 已在 SHELL。

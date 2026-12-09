@@ -225,8 +225,9 @@ export function commitSession(session) {
   state.sessions.push(session);
   storage.saveSessions(state.sessions, state.user?.id ?? null);
 
-  // Update XP
+  // Update XP (BUG-207C: sent as an event, not as this device's total)
   state.user.totalXP = (state.user.totalXP || 0) + session.finalXP;
+  storage.recordXpEvent(state.user?.id ?? null, `session:${session.id}`, session.finalXP);
 
   // Update energy
   state.energy.currentEnergy = energyAfter;
@@ -269,10 +270,10 @@ window.deleteSession = function (sessionId) {
 
   const ownerId = state.user?.id;
   const deletedAt = new Date().toISOString();
-  const targetTotalXP = Math.max(
-    0,
-    (state.user.totalXP || 0) - (Number.isFinite(session.finalXP) ? session.finalXP : 0),
-  );
+  // BUG-207C: the server takes it off its own total (another device's gains
+  // included), not off this device's.
+  const undoXP = -(Number.isFinite(session.finalXP) ? session.finalXP : 0);
+  const targetTotalXP = Math.max(0, (state.user.totalXP || 0) + undoXP);
   let targetEnergyCurrent = state.energy.currentEnergy;
   if (Number.isFinite(session._energyDeltaApplied)) {
     targetEnergyCurrent = Math.min(
@@ -296,6 +297,7 @@ window.deleteSession = function (sessionId) {
       recordSessionDeletion(ownerId, sessionId, deletedAt, {
         targetTotalXP,
         targetEnergyCurrent,
+        xpDelta: undoXP,
       });
     } catch (error) {
       console.warn('Session undo was stopped because its deletion log could not be saved.', error);
@@ -306,6 +308,7 @@ window.deleteSession = function (sessionId) {
 
   // Reverse XP
   state.user.totalXP = targetTotalXP;
+  storage.recordXpEvent(ownerId ?? null, `undo:${sessionId}`, undoXP);
 
   // Reverse energy
   state.energy.currentEnergy = targetEnergyCurrent;

@@ -26,6 +26,17 @@ begin
   assert to_regclass('public.xp_events') is not null, 'xp_events must exist';
   assert (select relrowsecurity from pg_class where oid = 'public.xp_events'::regclass),
     'xp_events must have row level security enabled';
+  -- 帳本跟著帳號：user_id 參照 profiles(user_id)，帳號刪除時一併刪除（#374 獨立 review 的
+  -- P3-a：拿掉外鍵或 ON DELETE CASCADE 原本只有單元測試抓得到）。
+  assert exists (
+    select 1 from pg_constraint c
+    where c.conrelid = 'public.xp_events'::regclass and c.contype = 'f'
+      and c.confrelid = 'public.profiles'::regclass and c.confdeltype = 'c'
+      and c.conkey = array[(select attnum from pg_attribute
+        where attrelid = 'public.xp_events'::regclass and attname = 'user_id')]::int2[]
+      and c.confkey = array[(select attnum from pg_attribute
+        where attrelid = 'public.profiles'::regclass and attname = 'user_id')]::int2[]
+  ), 'xp_events.user_id must reference profiles(user_id) and go with it (ON DELETE CASCADE)';
   -- server-owned：只有 SELECT policy，給 authenticated，限本人。
   assert (select count(*) from pg_policies where schemaname = 'public' and tablename = 'xp_events') = 1,
     'xp_events must have exactly one policy';

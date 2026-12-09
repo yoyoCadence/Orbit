@@ -44,6 +44,8 @@ function normalizeEntry(entry, fallbackId) {
           targetEnergyCurrent: Number.isFinite(entry.recovery.targetEnergyCurrent)
             ? Math.max(0, entry.recovery.targetEnergyCurrent)
             : null,
+          // BUG-207C: the undo's XP event, replayed with the rest.
+          xpDelta: Number.isFinite(entry.recovery.xpDelta) ? entry.recovery.xpDelta : null,
         }
       : null,
   };
@@ -90,6 +92,8 @@ export function recordSessionDeletion(ownerId, sessionId, deletedAt, recovery = 
           targetEnergyCurrent: Number.isFinite(recovery.targetEnergyCurrent)
             ? Math.max(0, recovery.targetEnergyCurrent)
             : null,
+          // BUG-207C: the undo's XP event, replayed with the rest.
+          xpDelta: Number.isFinite(recovery.xpDelta) ? recovery.xpDelta : null,
         }
       : null,
   };

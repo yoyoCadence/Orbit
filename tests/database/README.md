@@ -31,6 +31,7 @@ su postgres -c "$PWD/tests/database/run.sh"
 - `support/supabase-standin.sql`：Supabase 的最小替身（角色、預設權限、`auth`、`storage`、`extensions` schema），只在本機的空資料庫使用。
 - `support/storage-standin.sql`：只有 Storage 的替身（`hw112` 的另一種跑法）。
 - `support/pro017-concurrency.sh`：兩個連線同時領取邀請獎勵（`pro017`），只在本機執行。
+- `support/bug207-concurrency.sh`：同一個帳號的兩個連線同時送出 XP 事件（`bug207`：同一個 key、不同的 key、已記過的加上新的），只在本機執行；有 `supabase_admin` 角色的資料庫（Supabase）拒絕執行。
 - `support/name-rule-parity.mjs`：排行榜公開名稱的規則，client（`pwa/js/leaderboardPublic.js`）與 server（018 的 CHECK）以大量隨機名稱比對：
 
   ```bash

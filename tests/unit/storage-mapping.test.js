@@ -609,7 +609,7 @@ describe('upsertProfile — user object → DB payload', () => {
       trialStartedAt: '2026-06-01T00:00:00Z', streakShieldCount: 0,
       streakShieldResetMonth: '2026-07', streakUnlockUsed: true,
       focusDefaultMinutes: 25, focusSoundEnabled: false,
-    });
+    }, undefined, { totalXP: true });   // BUG-207C: the whole row, total included
     expect(captured.upserts.profiles).toHaveLength(1);
     expect(captured.upserts.profiles[0].payload).toEqual({
       user_id: 'uid-1', name: '阿橘', avatar_url: 'uid-1/a.jpg',
@@ -629,7 +629,8 @@ describe('upsertProfile — user object → DB payload', () => {
   });
 
   it('稀疏 user 的寫入預設值（空字串 → null、undefined → 各欄預設）', async () => {
-    await db.upsertProfile({ name: '極簡', avatar: 'data:image/png;base64,large', lastStreakDate: '', customTitle: '' });
+    await db.upsertProfile({ name: '極簡', avatar: 'data:image/png;base64,large', lastStreakDate: '', customTitle: '' },
+      undefined, { totalXP: true });
     expect(captured.upserts.profiles[0].payload).toEqual({
       user_id: 'uid-1', name: '極簡',
       avatar_url: null,              // data: 開頭的本機預覽不上雲
@@ -644,6 +645,13 @@ describe('upsertProfile — user object → DB payload', () => {
       streak_shield_reset_month: '', streak_unlock_used: false,
       focus_default_minutes: null, focus_sound_enabled: true,
     });
+  });
+
+  it('BUG-207C：預設不送 total_xp（XP 由 apply_xp_events 的事件加到 server 的總數）', async () => {
+    await db.upsertProfile({ id: 'uid-1', name: 'A', totalXP: 999, streakDays: 3 });
+    const payload = captured.upserts.profiles[0].payload;
+    expect(payload).not.toHaveProperty('total_xp');
+    expect(payload).toMatchObject({ user_id: 'uid-1', name: 'A', streak_days: 3 });
   });
 
   it('PRO-014E2：stale 的 isPublic / displayName 不會覆寫 server 上的排行榜設定', async () => {

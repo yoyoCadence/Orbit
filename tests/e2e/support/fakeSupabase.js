@@ -28,6 +28,12 @@
 //   - Two devices of one account: the second (a page in its own browser
 //     context) passes the first fake's `db`, so both write the same tables;
 //     each keeps its own log, tokens and network switches.
+//   - apply_xp_events (pwa/db/021_xp_events.sql, BUG-207S): the caller's own
+//     account only (42501 otherwise), at most 200 events (22023), no profile
+//     row → P0002; each key counts once per account; the total stops at 0.
+//     Its ledger is `db.xp_events`, not readable over REST here. A server
+//     without 021 (`missingRpcs: ['apply_xp_events']`) answers PGRST202.
+//     Other RPCs answer [] to a signed-in user.
 // What it does not: types, NOT NULL, CHECK, foreign keys, other tables,
 // refresh-token rotation.
 
@@ -40,6 +46,10 @@ const ANON_KEY = /export const SUPABASE_ANON_KEY\s*=\s*'([^']+)'/.exec(config)[1
 export const SESSION_KEY = `sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token`;
 
 const TABLES = ['profiles', 'tasks', 'sessions', 'energy'];
+// apply_xp_events (021): what it takes.
+const XP_EVENT_KEY = /^[a-z]{1,20}:[A-Za-z0-9_.:-]{1,100}$/;
+const XP_EVENTS_PER_CALL = 200;
+const XP_DELTA_MAX = 100000;
 const PRIMARY_KEY = { profiles: 'user_id', tasks: 'id', sessions: 'id', energy: 'user_id' };
 // Words that start a line of a CREATE TABLE body without naming a column
 // (table constraints, and a column's clauses wrapped onto the next line).
@@ -126,18 +136,22 @@ export function sessionFor(user, accessToken = `access-${user.id}`) {
  * @param {Record<string, string>} [options.tokens] access tokens already valid (token → user id)
  * @param {Record<string, string[]>} [options.missingColumns] columns this server does not have yet
  *   (a migration not applied in production), e.g. { tasks: ['s_since'] }
+ * @param {string[]} [options.missingRpcs] RPCs this server does not have yet, e.g. ['apply_xp_events']
  * @param {object} [options.db] another fake's `db`: this page (a second device, in
  *   its own browser context) reads and writes the same tables; `rows` is not used
  */
-export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}, missingColumns = {}, db: sharedDb = null } = {}) {
+export async function fakeSupabase(page, {
+  rows = {}, accounts = [], tokens = {}, missingColumns = {}, missingRpcs = [], db: sharedDb = null,
+} = {}) {
   const schema = Object.fromEntries(Object.entries(SCHEMA).map(([table, columns]) => [
     table, new Set([...columns].filter(column => !(missingColumns[table] ?? []).includes(column))),
   ]));
-  const db = sharedDb ?? Object.fromEntries(TABLES.map(table => [table, (rows[table] ?? []).map(row => ({ ...row }))]));
+  const db = sharedDb ?? Object.fromEntries([...TABLES, 'xp_events'].map(table => [table, (rows[table] ?? []).map(row => ({ ...row }))]));
   const log = [];          // requests the server received
   const attempts = [];     // requests sent while offline (they fail)
   const violations = [];   // writes RLS refused
-  // holdRpc: a promise RPCs wait for (the Pro check that follows each pull).
+  // holdRpc: a promise RPCs wait for (the Pro check that follows each pull);
+  // not apply_xp_events, which a pull sends before it reads (BUG-207C).
   // holdSessionReads: a promise a read of `sessions` waits for once it has
   // read the rows (a pull's query has run, its answer has not arrived).
   const net = {
@@ -217,6 +231,32 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
     return json(route, 404, { code: 404, msg: 'e2e: auth path not faked' });
   }
 
+  /** apply_xp_events(expected_owner, events), as 021 writes it. */
+  function applyXpEvents(route, uid, { expected_owner: owner, events } = {}) {
+    if (owner !== uid) return error(route, 403, '42501', 'events are for another account');
+    if (!Array.isArray(events)) return error(route, 400, '22023', 'events must be a JSON array');
+    if (events.length > XP_EVENTS_PER_CALL) return error(route, 400, '22023', 'at most 200 events per call');
+    const profile = db.profiles.find(row => row.user_id === uid);
+    if (!profile) return error(route, 404, 'P0002', 'profile not found');
+    const result = { applied: 0, duplicates: 0, rejected: 0 };
+    let sum = 0;
+    for (const event of events) {
+      const ok = event && typeof event === 'object' && typeof event.key === 'string'
+        && XP_EVENT_KEY.test(event.key) && Number.isInteger(event.delta) && Math.abs(event.delta) <= XP_DELTA_MAX;
+      if (!ok) {
+        result.rejected += 1;
+      } else if (db.xp_events.some(row => row.user_id === uid && row.event_key === event.key)) {
+        result.duplicates += 1;
+      } else {
+        db.xp_events.push({ user_id: uid, event_key: event.key, delta: event.delta });
+        result.applied += 1;
+        sum += event.delta;
+      }
+    }
+    if (sum) profile.total_xp = Math.max(0, (profile.total_xp ?? 0) + sum);
+    return json(route, 200, [{ total_xp: profile.total_xp ?? 0, ...result }]);
+  }
+
   await page.route(`${SUPABASE_URL}/**`, async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -237,12 +277,18 @@ export async function fakeSupabase(page, { rows = {}, accounts = [], tokens = {}
     const uid = userOf(request);
     if (uid === undefined) return error(route, 401, 'PGRST301', 'JWT could not be decoded');
     if (url.pathname.startsWith('/rest/v1/rpc/')) {
-      if (net.holdRpc) await net.holdRpc;
-      return uid ? json(route, 200, []) : error(route, 401, '42501', 'permission denied for function');
+      const fn = url.pathname.slice('/rest/v1/rpc/'.length);
+      if (missingRpcs.includes(fn)) {
+        return error(route, 404, 'PGRST202', `Could not find the function public.${fn} in the schema cache`);
+      }
+      if (net.holdRpc && fn !== 'apply_xp_events') await net.holdRpc;
+      if (!uid) return error(route, 401, '42501', 'permission denied for function');
+      if (fn === 'apply_xp_events') return applyXpEvents(route, uid, request.postDataJSON());
+      return json(route, 200, []);
     }
 
     const rest = /^\/rest\/v1\/([a-z_]+)$/.exec(url.pathname);
-    if (!rest || !(rest[1] in db)) return error(route, 404, 'PGRST205', 'not faked');
+    if (!rest || !TABLES.includes(rest[1])) return error(route, 404, 'PGRST205', 'not faked');
     const name = rest[1];
     const table = db[name];
     const visible = row => uid !== null && row.user_id === uid;     // RLS: own rows only

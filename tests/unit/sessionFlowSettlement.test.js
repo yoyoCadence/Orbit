@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   saveSessions: vi.fn(),
   saveEnergy: vi.fn(),
   saveUser: vi.fn(),
+  recordXpEvent: vi.fn(),
   deleteSession: vi.fn(),
   renderPage: vi.fn(),
   showToast: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock('../../pwa/js/storage.js', () => ({
     saveSessions: mocks.saveSessions,
     saveEnergy: mocks.saveEnergy,
     saveUser: mocks.saveUser,
+    recordXpEvent: mocks.recordXpEvent,
     getUser: () => mocks.storedUser,
   },
   db: { deleteSession: mocks.deleteSession },
@@ -284,6 +286,41 @@ describe('session settlement safety', () => {
       setItem.mockRestore();
       warn.mockRestore();
     }
+  });
+
+  it('BUG-207C: commit and undo record the XP as events, the undo in its deletion log too', () => {
+    state.user.totalXP = 500;
+    expect(commitSession(session({ finalXP: 40 }))).toBe(true);
+    expect(mocks.recordXpEvent).toHaveBeenCalledWith('owner-1', 'session:session-1', 40);
+    // The event is recorded before the save that sends it.
+    expect(mocks.recordXpEvent.mock.invocationCallOrder[0])
+      .toBeLessThan(mocks.saveUser.mock.invocationCallOrder.at(-1));
+    expect(state.user.totalXP).toBe(540);
+
+    window.deleteSession('session-1');
+    expect(mocks.recordXpEvent).toHaveBeenLastCalledWith('owner-1', 'undo:session-1', -40);
+    expect(mocks.recordXpEvent.mock.invocationCallOrder.at(-1))
+      .toBeLessThan(mocks.saveUser.mock.invocationCallOrder.at(-1));
+    expect(state.user.totalXP).toBe(500);
+    expect(loadSessionDeletionLog('owner-1')['session-1'].recovery)
+      .toEqual({ targetTotalXP: 500, targetEnergyCurrent: 100, xpDelta: -40 });
+  });
+
+  it('BUG-207C: the undo takes the session\'s XP off, though this device\'s total stops at 0', () => {
+    state.user.totalXP = 10;
+    state.sessions = [session({ finalXP: 40 })];
+    window.deleteSession('session-1');
+    expect(state.user.totalXP).toBe(0);
+    // The server's total may hold other devices' gains: it takes off all 40.
+    expect(mocks.recordXpEvent).toHaveBeenCalledWith('owner-1', 'undo:session-1', -40);
+  });
+
+  it('BUG-207C: no event when the commit or undo is refused (another tab switched the account)', () => {
+    mocks.storedUser = { id: 'owner-2' };
+    expect(commitSession(session({ finalXP: 40 }))).toBe(false);
+    state.sessions = [session({ id: 'session-2', finalXP: 40 })];
+    window.deleteSession('session-2');
+    expect(mocks.recordXpEvent).not.toHaveBeenCalled();
   });
 
   it('settles and reverses the real V2 ledger through commit and undo', async () => {
