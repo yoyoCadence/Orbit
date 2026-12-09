@@ -69,7 +69,8 @@ begin
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claims', '', true);
   begin
-    perform public.apply_xp_events(gen_random_uuid(), '[{"key": "session:x", "delta": 10}]'::jsonb);
+    -- expected_owner 也是 null：帳號檢查放行（不是 distinct），擋下的是「沒有登入」的檢查
+    perform public.apply_xp_events(null, '[{"key": "session:x", "delta": 10}]'::jsonb);
     assert false, 'apply_xp_events() without a caller must raise';
   exception when insufficient_privilege then
     null;  -- 42501：預期

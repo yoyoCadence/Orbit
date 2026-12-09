@@ -378,8 +378,12 @@
     - server-owned table：收回 anon／authenticated 的寫入權限，只有「本人讀自己」的 SELECT policy，刻意不建立 INSERT／UPDATE／DELETE policy。
     - 不收回 `total_xp` 的直接寫入（舊版 client 的整列 upsert 會全部失敗）；所有 client 都更新後另案評估。
   - client 不變；套用順序不影響同步（BUG-207C 在 RPC 不存在時退回整列寫入）。設計與 client 計畫：`docs/bug-207-xp-events.md`。
-  - 測試：`tests/database/bug207.test.sql`（11 節：權限、沒有登入、重送、兩台裝置、撤銷、上下限、12 種不合格事件、整批拒絕、沒有 profile、帳號隔離、以 authenticated 實際呼叫與直接寫入被拒）；本機整套資料庫測試 11 個通過（pro014d 需要 pgTAP，CI 跑）。021 重複套用、回滾（`tests/database/bug207.rollback.sql`）、回滾後再套用都在本機確認。
-  - 變異測試（對 021）：14 種，13 種被抓到。存活的「拿掉 `FOR UPDATE`」等價：READ COMMITTED 下 `UPDATE` 等列鎖後以最新的值重算，同一個 key 的並行插入等對方提交後 `DO NOTHING`。
+  - 測試：`tests/database/bug207.test.sql`（12 節：權限、沒有登入、重送、兩台裝置、撤銷、上下限、12 種不合格事件、整批拒絕、沒有 profile、帳號隔離、以 authenticated 實際呼叫與直接寫入被拒、`expected_owner` 不是呼叫者）；並行：`tests/database/support/bug207-concurrency.sh`（本機，同一個帳號兩個連線同時送出）；本機整套資料庫測試 11 個通過（pro014d 需要 pgTAP，CI 跑）。021 重複套用、回滾（`tests/database/bug207.rollback.sql`）、回滾後再套用都在本機確認。
+  - 變異測試（對 021；獨立 review 試了 32 種）：DB 測試與並行腳本之外存活的兩種等價（`applied_sum` 改成 integer 不會溢位；帳號檢查移到迴圈之後，例外會撤回整個呼叫的寫入）。
+    - 「拿掉 `FOR UPDATE`」**不**等價（#374 獨立 review 的 P3-1，原本寫成等價）：存下的總數仍對，但同一個 key 並行時，第二個連線回報已記過、回傳的總數卻還沒算進它（實測 100，應為 110）。並行腳本抓得到。
+  - #374 獨立 review 的其他 P3：回滾加上 `lock_timeout`（刪帳本時對 `profiles` 取 ACCESS EXCLUSIVE，連讀取也擋）；第 2 節以 `null` 當 `expected_owner`，「沒有登入」的檢查才測得到（原本先撞上帳號檢查）。
+    - 不改：帳號不符與沒有登入同為 42501（client 呼叫前先確認 session，只有確認之後才換帳號的那一刻會遇到，事件保留、下次再送）；舊簽名 `(jsonb)` 只可能留在本機或 CI 的資料庫（021 沒有在 production 套用過）；回傳被拒的 key（client 送出前用同一條規則與上下限檢查，不會送出被拒的事件）。
+    - 給 BUG-207C：舊版快照的標記要跟著之後的儲存，上傳的是這台目前的總數、在事件之後；停在 0 讓順序有影響（文件 §6）。
   - 一起處理 #373（BUG-240）獨立 review 的 P3：BUG-240 的註解與 tasks.md 措辭更正（帳號專屬的 key 裡也可能是之後的儲存寫的）；BUG-241（送出選擇期間才搬走的全域快照）、BUG-242（兩個分頁同時拉取送兩次）依停止規則記進 Backlog。
 
 - [x] **TEST-053＋#376 review 的 P3** 佐證照片本機管理（`platform/proofLocal.js`）與雲端孤兒清理（`platform/proofSweep.js`）其餘的路徑（2026-12-09；v1.42.66）

@@ -94,6 +94,8 @@ describe('BUG-207S database test and rollback', () => {
   it('rollback removes the RPC and the ledger, and checks they are gone', () => {
     expect(rollback).toMatch(/drop function public\.apply_xp_events\(uuid, jsonb\);/i);
     expect(rollback).toMatch(/drop table public\.xp_events;/i);
+    // Dropping the ledger takes ACCESS EXCLUSIVE on profiles (its foreign key).
+    expect(rollback).toMatch(/begin; set local lock_timeout = '5s'; drop function/i);
     expect(rollback).toMatch(/raise exception 'rollback incomplete/i);
   });
 });
