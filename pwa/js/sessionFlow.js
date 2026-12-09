@@ -322,11 +322,13 @@ window.deleteSession = function (sessionId) {
   const energySaved = storage.saveEnergy(state.energy, ownerId ?? null);
   // BUG-248 (#379 review): settled only once these are stored: one that
   // could not be (storage full) is replayed from its targets at the next
-  // launch; settled, they went with it.
-  if (ownerId && [sessionsSaved, userSaved, energySaved].every(saved => saved !== false)) {
+  // launch; settled, they went with it. #380 review: the list not stored,
+  // the entry keeps its event alone (its targets are): the replay drops the
+  // Session there.
+  if (ownerId && userSaved !== false && energySaved !== false) {
     try {
       // #379 review: not while its XP event is only in memory (storage full).
-      storage.settleSessionDeletion(ownerId, sessionId, deletedAt);
+      storage.settleSessionDeletion(ownerId, sessionId, deletedAt, { sessionsStored: sessionsSaved !== false });
     } catch (error) {
       console.warn('Session deletion recovery checkpoint could not be updated.', error);
     }

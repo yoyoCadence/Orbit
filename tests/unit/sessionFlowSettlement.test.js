@@ -315,7 +315,7 @@ describe('session settlement safety', () => {
     });
     // #379 review: by storage, which waits while its event is only in memory;
     // after the save that sends it.
-    expect(mocks.settleSessionDeletion).toHaveBeenCalledWith('owner-1', 'session-1', expect.any(String));
+    expect(mocks.settleSessionDeletion).toHaveBeenCalledWith('owner-1', 'session-1', expect.any(String), { sessionsStored: true });
     expect(mocks.settleSessionDeletion.mock.invocationCallOrder[0])
       .toBeGreaterThan(mocks.recordXpEvent.mock.invocationCallOrder.at(-1));
   });
