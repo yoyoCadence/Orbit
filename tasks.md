@@ -371,6 +371,9 @@
 
 ## In Progress
 
+- [ ] **BUG-245** #378（BUG-207C）獨立 review 第三輪的 P3：重播撤銷紀錄只在 session 還在時設回目標；只有快取 user 標記的拉取不帶總數；舊版快照與存不進去的事件的測試；一併修 BUG-244（2026-12-09）
+  - In progress: 撤銷紀錄標記為已在本機完成時拿掉 recovery（寫入變小）；R3、R5、R5c、R6、R6b 寫成整合測試；R8 記進 Backlog（BUG-246）。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
