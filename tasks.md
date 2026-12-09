@@ -78,7 +78,7 @@
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
   - 進度（2026-12-09）：依使用者「核准項目先做建議的做法、在 PR 說明風險、production 由擁有者執行」的指示進行，設計見 `docs/bug-207-xp-events.md`。
     - BUG-207S（server：`xp_events` 帳本與 `apply_xp_events()`，migration 021）：完成，見 Done。
-    - BUG-207C（client 改送事件，RPC 不存在時退回整列寫入；兩台裝置的 e2e）：下一步。
+    - BUG-207C（client 改送事件，RPC 不存在時退回整列寫入；兩台裝置的 e2e）：進行中（2026-12-09）。
     - BUG-207A（擁有者）：在 production 套用 021。
     - `energy` 也是整列，不在這一輪。
 
