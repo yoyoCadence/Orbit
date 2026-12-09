@@ -3,6 +3,13 @@
 所有版本記錄於此。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.0.0/)。
 版本號遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.42.67] - 2026-12-09
+
+### Added
+- 資料庫（BUG-207S，migration 021，尚未套用到正式環境）：XP 改以事件累加的帳本與 `apply_xp_events()`，同一個事件只算一次；只接受送出前確認過的帳號（另一個分頁換了登入的帳號時拒絕），不會把一個帳號的 XP 加到另一個帳號。之後的版本（BUG-207C）改用它之後，同一個帳號在兩台裝置（或一台開著幾天沒重新載入的 app）得到的 XP 不再互相覆蓋。這個版本的 app 行為不變。
+
+---
+
 ## [1.42.66] - 2026-12-09
 
 ### Tests
