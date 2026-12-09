@@ -14,6 +14,17 @@
 
 ## Backlog
 
+- [ ] **BUG-242** 兩個分頁同時拉取、都在對方拿掉選擇之前讀到帳號專屬的快照：舊的「不上排行榜」選擇送出兩次（#373 的獨立 review，probe R240-C、R240-C2，2026-12-09；同類的競態 main 上就有；P3）
+  - R240-C：這頁從全域快照拉取，另一個分頁把它搬進帳號專屬的 key、從那裡拉取：BUG-240 之後送 2 次（main 1 次）。R240-C2（兩個分頁都從帳號專屬的 key 拉取）：main 與 BUG-240 都送 2 次。
+  - 多送的是同一個 `is_public=false`：最壞是把兩次送出之間剛選的「上排行榜」改回去，不會讓人在不願意時公開。
+  - 方向：以跨分頁的鎖（`navigator.locks`）包住「判斷＋送出」。依 BUG-240 的停止規則記下，不另開 PR。
+
+- [ ] **BUG-241** 從 v1.21 的全域快照送出、送出選擇期間它才被搬進帳號專屬的 key：搬過去的那一份留著，下一次拉取再上傳一次舊的值（#373 的獨立 review，probe R240-B，2026-12-09；main 上也是，BUG-240 只修了上傳期間搬走的；P3）
+  - `storedKey` 在送出選擇（`await sendLeaderboardOptOut()`）之前決定；送出期間同步狀態讀取搬走全域的，清掉時仍看全域的 key（已不在）。
+  - 下一次拉取再上傳那一份：另一台裝置期間寫入的值被蓋回（probe：total_xp 500 → 100）。BUG-207C 之後 XP 不再整列上傳，剩其他欄位。
+  - 條件很窄：v1.21 預覽版留下的全域快照、key 存不下、時間點剛好，還要另一台裝置在兩次拉取之間改動。
+  - 方向：送出之後以同一條規則重新決定要清的 key（review 的候選修法通過 probe 與既有測試）。依 BUG-240 的停止規則記下，不另開 PR。
+
 - [ ] **BUG-238** 這個帳號較新的待同步快照（個人資料、能量）覆寫不了較舊的那個時（空間不足），較舊的留著，拉取送出它，伺服器與快取回到較舊的值，較新的遺失（#370 的獨立 review，probe R9，2026-12-08；main 上原本就有；P3）
   - 情況：能量 40 的上傳失敗，快照存著 40；之後存 30，快取寫得進去、快照覆寫不了。拉取送出 40，再讀回 40，30 遺失。
   - 和 v1.21 無關（BUG-228 只處理全域快照）。和 BUG-232 同一類：空間一直滿時，較新的修改只在頁面上。
@@ -65,6 +76,11 @@
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
+  - 進度（2026-12-09）：依使用者「核准項目先做建議的做法、在 PR 說明風險、production 由擁有者執行」的指示進行，設計見 `docs/bug-207-xp-events.md`。
+    - BUG-207S（server：`xp_events` 帳本與 `apply_xp_events()`，migration 021）：完成，見 Done。
+    - BUG-207C（client 改送事件，RPC 不存在時退回整列寫入；兩台裝置的 e2e）：下一步。
+    - BUG-207A（擁有者）：在 production 套用 021。
+    - `energy` 也是整列，不在這一輪。
 
 - [ ] **PRO-014HB** 移除 PRO-014H 保留的 legacy 相容層
   - 時機：PRO-014HA 通過、`server` 穩定一段時間（例如兩週沒有回退）之後。
@@ -208,6 +224,10 @@
   - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
   - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
 
+- [ ] **BUG-207A**（擁有者）在 production 套用 `pwa/db/021_xp_events.sql`（BUG-207S，2026-12-09）
+  - 只新增 `xp_events` 與 `apply_xp_events()`，不改既有欄位與權限，可重複執行。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 021 的內容 ＋ `tests/database/bug207.test.sql` 從第 0 節到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（外鍵建立時短暫鎖住 `profiles` 的寫入；逾時就失敗，稍後再試）。
+  - 套用前後 client 都照常同步；BUG-207C 上線且 021 已套用後，兩台裝置各自的 XP 才不再互相覆寫。回滾：`tests/database/bug207.rollback.sql`（需另行核准）。
+
 - [ ] **HW-112D** 佐證照片：擁有者驗收與後續評估（HW-112C1／C2a／C2b 已完成，見 Done）
   - 留下的 P3（#257 審查，不急）：(1) ~~永遠上傳不了的照片會讓「檢查同步」一直說還有照片沒上傳~~ 已於 #261 完成（v1.41.26，擁有者 2026-11-19 同意，見 Done 的 HW-112D (a)）；(2) ~~`storage.saveSessions()` 不檢查擁有者~~ 已於 #262 完成（v1.41.27，見 Done 的 HW-112D (b)）。
   - **需要擁有者決定**（#257 Codex P2）：「刪除所有佐證照片」只刪這台裝置與雲端；其他裝置已下載的副本（IndexedDB）留到那台裝置登出或「清除這台裝置的佐證照片」，確認文字已照實說明。要讓其他裝置也自動清掉，需要 (a) profile 加一個「照片全部刪除時間」欄位（schema 變更，需核准），其他裝置同步時比對並清掉較早的下載副本；或 (b) 每台裝置每次同步列出這個帳號的雲端資料夾（每 100 張一個請求）並清掉雲端已沒有的副本。agent 建議 (a)，但目前不做，等擁有者決定。
@@ -341,9 +361,6 @@
 
 ## In Progress
 
-- [ ] **BUG-207S** BUG-207 的 server 端：XP 以事件累加（`xp_events` 帳本與 `apply_xp_events()`，migration 021），同一個事件只算一次；client 之後改送事件（BUG-207C），不再以整列覆寫 `total_xp`
-  - In progress: 021、資料庫測試與回滾；client 不變。production 由擁有者套用（BUG-207A）。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
@@ -351,19 +368,33 @@
 
 ## Done
 
+- [x] **BUG-207S** BUG-207 的 server 端：XP 以事件累加（`xp_events` 帳本與 `apply_xp_events()`，migration 021），同一個事件只算一次（2026-12-09；v1.42.64）
+  - 為什麼先做 BUG-207，不做 BUG-235 等空間不足的情況：兩台裝置（或開著幾天沒重新載入的 app）很常見，被蓋掉的 XP 不會恢復；空間不足又多個分頁、時間點剛好的情況很少見。
+  - 為什麼是事件、不是由 server 重算：週一致性獎勵（+60）沒有對應的 session，也沒有歷史紀錄，重算會讓每個人少掉拿過的獎勵。
+  - 021：
+    - `xp_events(user_id, event_key, delta, created_at)`，主鍵 `(user_id, event_key)`，`ON DELETE CASCADE`。
+    - `apply_xp_events(events jsonb)`（SECURITY DEFINER、空的 search_path、只給 authenticated）：記下還沒記過的事件並加到 `profiles.total_xp`，重送不累加；停在 0 與 integer 上限；每批最多 200 個；沒有 profile 時不記。
+    - 不合格的事件（key 格式、非整數、超出 ±100000、不是物件）不寫入、不中止整批，只計入 `rejected`。
+    - server-owned table：收回 anon／authenticated 的寫入權限，只有「本人讀自己」的 SELECT policy，刻意不建立 INSERT／UPDATE／DELETE policy。
+    - 不收回 `total_xp` 的直接寫入（舊版 client 的整列 upsert 會全部失敗）；所有 client 都更新後另案評估。
+  - client 不變；套用順序不影響同步（BUG-207C 在 RPC 不存在時退回整列寫入）。設計與 client 計畫：`docs/bug-207-xp-events.md`。
+  - 測試：`tests/database/bug207.test.sql`（11 節：權限、沒有登入、重送、兩台裝置、撤銷、上下限、12 種不合格事件、整批拒絕、沒有 profile、帳號隔離、以 authenticated 實際呼叫與直接寫入被拒）；本機整套資料庫測試 11 個通過（pro014d 需要 pgTAP，CI 跑）。021 重複套用、回滾（`tests/database/bug207.rollback.sql`）、回滾後再套用都在本機確認。
+  - 變異測試（對 021）：14 種，13 種被抓到。存活的「拿掉 `FOR UPDATE`」等價：READ COMMITTED 下 `UPDATE` 等列鎖後以最新的值重算，同一個 key 的並行插入等對方提交後 `DO NOTHING`。
+  - 一起處理 #373（BUG-240）獨立 review 的 P3：BUG-240 的註解與 tasks.md 措辭更正（帳號專屬的 key 裡也可能是之後的儲存寫的）；BUG-241（送出選擇期間才搬走的全域快照）、BUG-242（兩個分頁同時拉取送兩次）依停止規則記進 Backlog。
+
 - [x] **BUG-240** #372 獨立 review 的 P3：key 在拉取期間變得存得下，期間存的快照帶著選擇，送兩次；從 v1.21 的全域快照送出時，它在上傳期間被搬進帳號專屬的 key，選擇延到下一次拉取；文件的限制寫得不準（#372 的獨立 review，2026-12-08；v1.42.63）
   - P3-1（v1.42.62 也是；probe R239-K）：拉取開始時 key 存不下，上傳期間有儲存，新的快照帶著選擇；上傳結束時 key 存得下了，拉取把選擇存進 key、由 key 送出，快照仍帶著它，那次儲存的上傳確認時又存回 key，下一次拉取再送一次。
   - P3-2（v1.42.61 起；R236-OK2）：帳號專屬的 key 存不下，拉取從全域快照送出；上傳期間同步狀態讀取把它搬進帳號專屬的 key，全域的不在了，拉取當成「不在了」不送。這次拉取接著讀回伺服器的 `is_public`（公開），選擇延到下一次拉取，那個快照也再上傳一次。
   - 修正（`storage.js`，拉取）：
     - 從 key 送出選擇之後，也拿掉這個帳號快照裡的選擇（`stripLegacyOptOuts()`，和送出快照帶著的選擇之後一樣）。
-    - 從全域快照送出、全域的已不是這個帳號的：看帳號專屬的 key。拉取開始時那裡沒有這個帳號的快照，現在有的都是從送出的那一份來的（搬過去的，或之後的儲存取代它、保留了選擇）：照它決定送不送，是送出的那一份就清掉。
+    - 從全域快照送出、全域的已不是這個帳號的：看帳號專屬的 key。拉取開始時那裡沒有這個帳號的快照，現在有的是送出的那一份（搬過去的），或之後的儲存寫的：它只帶著它接手的選擇（從搬過去的那一份，或全域的被清掉時存進 key、由 key 送出）。照它決定送不送，是送出的那一份就清掉。（BUG-207S 更正：原本寫成「現在有的都是從送出的那一份來的」，#373 獨立 review 的 P3。）
   - 文件：
     - BUG-239 的限制寫成「v1.42.60 的分頁不讀 BUG-236 的改寫與記錄」，實際上它讀得到選擇記錄，只是不懂改寫與寬鬆比對、看不到只記在記憶體裡的選擇，已更正。
     - 補記限制 R239-V60：v1.42.60 的分頁的上傳在拉取送出、拿掉選擇之後才確認，把選擇存回 key，多送一次、值再上傳一次（無害）。
     - CHANGELOG 1.42.61 的「同一版本的另一個分頁也不再送出」補上例外：那個分頁因寫入錯誤只記在記憶體裡的（R236-E）。
   - 測試（`tests/integration/bug227-legacy-opt-out-storage-full.test.js`，加 4 個，共 42 個；main 上 3 個失敗）：
     - key 在上傳結束時才存得下、期間的儲存保留了選擇：送一次，快照不再帶著它，那次儲存確認後 key 不寫回。
-    - 全域快照搬進帳號專屬的 key：這次拉取送出，一次，搬過去的那一份清掉，不再上傳。
+    - 全域快照搬進帳號專屬的 key：這次拉取送出，一次，搬過去的那一份清掉，不再上傳。（上傳期間搬走的；送出選擇期間才搬走的仍留著、下一次拉取再上傳一次，BUG-241。）
     - 搬過去之後被儲存取代（保留了選擇）：這次拉取送出，一次。
     - 搬過去之後被另一個分頁的拉取送出：不再送。main 上也通過，用來抓「不在了就照送出的那一份」的變異。
   - 變異測試：9 種，8 種被抓到：key 送出後不拿掉；永遠看送出時的 key（main）；全域的還在也看帳號專屬的；搬過去的只在是送出的那一份時才看；照送出時的 key 決定、清掉送出時的 key；不在了就照送出的那一份；送出快照帶著的選擇之後不拿掉。

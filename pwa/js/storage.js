@@ -1422,7 +1422,11 @@ export const db = {
           // not be stored), it may have been migrated there meanwhile (a sync
           // status read), and replaced there since: the account's own key
           // then holds it. Nothing of theirs was there when this pull
-          // started, so whatever is there now came from it.
+          // started: what is there now is the one sent, moved, or a save's
+          // since, which holds an opt-out only if it took it over (from the
+          // moved one, or kept in the key when the global one went: sent
+          // below). Moved only while the opt-out is sent, it is left and
+          // uploaded again by the next pull (BUG-241).
           const storedKey = pendingProfileKey === PROFILE_SYNC_PENDING_KEY
             && get(pendingProfileKey)?.ownerId !== userId
             ? ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, userId)
