@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   saveEnergy: vi.fn(),
   saveUser: vi.fn(),
   recordXpEvent: vi.fn(),
+  settleSessionDeletion: vi.fn(),
   deleteSession: vi.fn(),
   renderPage: vi.fn(),
   showToast: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('../../pwa/js/storage.js', () => ({
     saveEnergy: mocks.saveEnergy,
     saveUser: mocks.saveUser,
     recordXpEvent: mocks.recordXpEvent,
+    settleSessionDeletion: mocks.settleSessionDeletion,
     getUser: () => mocks.storedUser,
   },
   db: { deleteSession: mocks.deleteSession },
@@ -39,7 +41,7 @@ vi.mock('../../pwa/js/platform/haptics.js', () => ({ haptic: vi.fn() }));
 
 import { state } from '../../pwa/js/state.js';
 import { commitSession, submitFocusResult } from '../../pwa/js/sessionFlow.js';
-import { loadSessionDeletionLog } from '../../pwa/js/platform/sessionDeletionLog.js';
+import { loadSessionDeletionLog, recordSessionDeletionLocalSettled } from '../../pwa/js/platform/sessionDeletionLog.js';
 import { setPersonalSpaceRuntime } from '../../pwa/js/personalSpace/v2/featureFlag.js';
 import { loadPersonalSpaceV2State } from '../../pwa/js/personalSpace/v2/store.js';
 import { listActiveRewards } from '../../pwa/js/personalSpace/v2/rewardLedger.js';
@@ -68,6 +70,11 @@ describe('session settlement safety', () => {
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
+    // As storage's: settled now (its XP event stored).
+    mocks.settleSessionDeletion.mockImplementation((ownerId, sessionId, settledAt) => {
+      recordSessionDeletionLocalSettled(ownerId, sessionId, settledAt);
+      return true;
+    });
     state.user = { id: 'owner-1', totalXP: 0 };
     mocks.storedUser = state.user;
     state.sessions = [];
@@ -302,8 +309,25 @@ describe('session settlement safety', () => {
     expect(mocks.recordXpEvent.mock.invocationCallOrder.at(-1))
       .toBeLessThan(mocks.saveUser.mock.invocationCallOrder.at(-1));
     expect(state.user.totalXP).toBe(500);
-    expect(loadSessionDeletionLog('owner-1')['session-1'].recovery)
-      .toEqual({ targetTotalXP: 500, targetEnergyCurrent: 100, xpDelta: -40 });
+    // Settled here: its targets (and xpDelta) went with it (BUG-244).
+    expect(loadSessionDeletionLog('owner-1')['session-1']).toMatchObject({
+      localSettledAt: expect.any(String), recovery: null,
+    });
+    // #379 review: by storage, which waits while its event is only in memory;
+    // after the save that sends it.
+    expect(mocks.settleSessionDeletion).toHaveBeenCalledWith('owner-1', 'session-1', expect.any(String));
+    expect(mocks.settleSessionDeletion.mock.invocationCallOrder[0])
+      .toBeGreaterThan(mocks.recordXpEvent.mock.invocationCallOrder.at(-1));
+  });
+
+  it('#379 review: an undo whose XP event is only in memory stays unsettled (a reload replays it)', () => {
+    mocks.settleSessionDeletion.mockReturnValue(false);
+    state.user.totalXP = 540;
+    state.sessions = [session({ finalXP: 40 })];
+    window.deleteSession('session-1');
+    expect(loadSessionDeletionLog('owner-1')['session-1']).toMatchObject({
+      localSettledAt: null, recovery: { targetTotalXP: 500, xpDelta: -40 },
+    });
   });
 
   it('BUG-207C: the undo takes the session\'s XP off, though this device\'s total stops at 0', () => {

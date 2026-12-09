@@ -113,7 +113,8 @@ describe('session deletion log: identifiers and stored values', () => {
       lastAttemptAt: null,
       remoteConfirmedAt: null,
       localSettledAt: null,
-      recovery: { targetTotalXP: 0, targetEnergyCurrent: null, xpDelta: null },
+      // No xpDelta when it is not a number, as an entry is read (#379 review).
+      recovery: { targetTotalXP: 0, targetEnergyCurrent: null },
     });
     // Truthy non-strings too: only a non-empty string is a time. The returned
     // entry is checked (reading the log back would normalize it again).
@@ -169,7 +170,7 @@ describe('session deletion log: identifiers and stored values', () => {
       lastAttemptAt: null,
       remoteConfirmedAt: null,
       localSettledAt: null,
-      recovery: { targetTotalXP: null, targetEnergyCurrent: 0, xpDelta: null },
+      recovery: { targetTotalXP: null, targetEnergyCurrent: 0 },
     });
     expect(log.truthy).toMatchObject({
       lastAttemptAt: null,
@@ -179,6 +180,30 @@ describe('session deletion log: identifiers and stored values', () => {
     });
     expect(log.counted).toMatchObject({ retryCount: 3, recovery: null });
     expect(log.negative.retryCount).toBe(0);
+  });
+
+  it('BUG-244: settled, an entry\'s targets go: the write makes the log smaller (it fits with storage full)', () => {
+    recordSessionDeletion('owner-a', 'one', '2026-07-17T01:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 50, xpDelta: -40 });
+    // Written before BUG-207C: no xpDelta; a rewrite keeps its shape.
+    const key = `${BRIDGE}${getSessionDeletionLogKey('owner-a')}`;
+    const log = JSON.parse(localStorage.getItem(key));
+    log.old = { sessionId: 'old', deletedAt: null, retryCount: 0, lastAttemptAt: null, remoteConfirmedAt: null,
+      localSettledAt: null, recovery: { targetTotalXP: 60, targetEnergyCurrent: 10 } };
+    log.settled = { ...log.old, sessionId: 'settled', localSettledAt: '2026-07-16T01:00:00.000Z' };
+    localStorage.setItem(key, JSON.stringify(log));
+    const before = localStorage.getItem(key).length;
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (k, value) {
+      if (k === key && value.length > (localStorage.getItem(k)?.length ?? 0)) throw new Error('QuotaExceededError');
+      return setItem.call(this, k, value);
+    });
+    expect(recordSessionDeletionLocalSettled('owner-a', 'one', '2026-07-17T04:00:00.000Z'))
+      .toMatchObject({ localSettledAt: '2026-07-17T04:00:00.000Z', recovery: null });
+    spy.mockRestore();
+    expect(localStorage.getItem(key).length).toBeLessThan(before);
+    const stored = loadSessionDeletionLog('owner-a');
+    expect(stored.old.recovery).toEqual({ targetTotalXP: 60, targetEnergyCurrent: 10 });
+    expect(stored.settled.recovery).toBeNull();
   });
 
   it('updates to a Session not in the log change nothing; a missing time keeps the one stored', () => {

@@ -1076,6 +1076,10 @@ const XP_EVENTS_PER_CALL = 200;                                // 021's limit
 // ownerId -> { events: Map(key -> delta), stale: Map(key -> delta) }: the
 // events this page holds, and those stored that it no longer waits for.
 const _unstoredXpEvents = new Map();
+// ownerId -> Map(event key -> Session id): undos replayed from the deletion
+// log whose event this page holds only in memory; their entries settle once
+// the server confirms it (recoverPendingSessionDeletions).
+const _settleOnXpConfirm = new Map();
 // Not called again until the app is opened next (as BUG-128's s_since).
 let _xpEventsRpcMissing = false;
 // This page's calls per owner, started and answered: a pull's answer is
@@ -1103,6 +1107,12 @@ function pendingXpEvents(ownerId) {
   }
   for (const [key, delta] of held?.events ?? []) events.set(key, delta);
   return events;
+}
+
+/** Whether the event is only in this page's memory: recorded, not stored (storage full). */
+function xpEventHeldOnly(ownerId, key) {
+  const held = _unstoredXpEvents.get(ownerId)?.events;
+  return !!held?.has(key) && storedXpEvents(ownerId)[key] !== held.get(key);
 }
 
 /** Stores the owner's events (null: none), keeping in memory what cannot be stored. */
@@ -1160,13 +1170,25 @@ export function recordXpEvent(ownerId, key, delta) {
 /** The events sent (key, delta) go: those still as they were sent. */
 function forgetXpEvents(ownerId, sent) {
   const events = Object.fromEntries(pendingXpEvents(ownerId));
-  let changed = false;
+  const forgotten = [];
   for (const [key, delta] of sent) {
     if (events[key] !== delta) continue;
     delete events[key];
-    changed = true;
+    forgotten.push(key);
   }
-  if (changed) storeXpEvents(ownerId, events);
+  if (forgotten.length) storeXpEvents(ownerId, events);
+  // An undo replayed with its event only here: the server has it now.
+  const deferred = _settleOnXpConfirm.get(ownerId);
+  for (const key of deferred ? forgotten : []) {
+    const sessionId = deferred.get(key);
+    if (!sessionId) continue;
+    deferred.delete(key);
+    try {
+      recordSessionDeletionLocalSettled(ownerId, sessionId, new Date().toISOString());
+    } catch (error) {
+      console.warn('Session deletion recovery checkpoint could not be updated.', error);
+    }
+  }
 }
 
 /**
@@ -1221,6 +1243,25 @@ export function getPendingSyncSummary(ownerId) {
 }
 
 /**
+ * Marks an undo settled here (its log entry's targets go, BUG-244), unless
+ * its XP event is only in this page's memory (storage full): settled, a
+ * reload lost the undo (#379 review). It then settles once the server
+ * confirms the event (forgetXpEvents); until then a reload replays it.
+ * Throws when the log cannot be written.
+ * @returns {boolean} whether it was settled now
+ */
+export function settleSessionDeletion(ownerId, sessionId, settledAt = new Date().toISOString()) {
+  const key = `undo:${sessionId}`;
+  if (xpEventHeldOnly(ownerId, key)) {
+    if (!_settleOnXpConfirm.has(ownerId)) _settleOnXpConfirm.set(ownerId, new Map());
+    _settleOnXpConfirm.get(ownerId).set(key, sessionId);
+    return false;
+  }
+  recordSessionDeletionLocalSettled(ownerId, sessionId, settledAt);
+  return true;
+}
+
+/**
  * Finish an undo interrupted after its durable deletion journal was written.
  * Journal targets make the user/Energy writes idempotent across partial local
  * persistence; settled entries only filter a resurfaced Session.
@@ -1242,19 +1283,24 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
     if (!entry.localSettledAt) {
       const targetTotalXP = entry.recovery?.targetTotalXP;
       const targetEnergyCurrent = entry.recovery?.targetEnergyCurrent;
-      if (user && Number.isFinite(targetTotalXP)) user.totalXP = targetTotalXP;
-      else if (user && session) {
-        user.totalXP = Math.max(0, (user.totalXP || 0) - (session.finalXP || 0));
+      // BUG-245: only while its Session is still here, the undo stopped
+      // before it saved the user. Gone, it may have saved it, and gains since
+      // count: set back to the target, a snapshot carrying the total (a reload
+      // after storage was full) wrote that over them on the server. The XP
+      // there goes as the event below; a pull brings this device's in line.
+      if (user && session) {
+        user.totalXP = Number.isFinite(targetTotalXP)
+          ? targetTotalXP
+          : Math.max(0, (user.totalXP || 0) - (session.finalXP || 0));
       }
       // BUG-207C: the undo's event, as the undo records it (it may not have
       // been stored before it stopped); sent again, it counts once.
       const xpDelta = entry.recovery?.xpDelta ?? (session ? -(session.finalXP || 0) : null);
       // One from before BUG-207C, its Session gone, has none: the undo saved
       // the user, its snapshot then the old one, carrying the total (#378
-      // reviews: unless it stopped right before, a thrown write; the server
-      // then keeps that Session's XP. Its total written here instead went
-      // over every gain since, at each launch while its log's checkpoint
-      // could not be stored).
+      // reviews: unless it stopped right before, a thrown write; this device
+      // and the server then keep that Session's XP. Its total written here
+      // instead went over every gain since).
       if (Number.isFinite(xpDelta)) recordXpEvent(ownerId, `undo:${entry.sessionId}`, xpDelta);
       if (Number.isFinite(targetEnergyCurrent)) energy.currentEnergy = Math.min(
         energy.maxEnergy,
@@ -1266,25 +1312,28 @@ export function recoverPendingSessionDeletions(ownerId, recoveredAt = new Date()
     sessions = sessions.filter(candidate => candidate?.id !== entry.sessionId);
   }
 
-  // Complete all canonical writes before checkpointing the journal. A thrown
-  // localStorage write leaves entries unsettled so the same targets replay.
-  set('sessions', sessions);
-  if (user) set('user', user);
-  set('energy', energy);
+  // Complete all canonical writes before checkpointing the journal. One that
+  // fails (storage full) leaves entries unsettled so the same targets replay
+  // (#379 review: set() returns false, it does not throw; the checkpoint,
+  // smaller since BUG-244, was written and the targets went with it).
+  const written = [
+    set('sessions', sessions),
+    !user || set('user', user),
+    set('energy', energy),
+  ].every(Boolean);
   if (unsettledEntries.length) {
     if (user) writeProfileSnapshot(ownerId, user);
     writeEnergySnapshot(ownerId, energy);
     // BUG-218 (#353 review): energy written here, as `saveEnergy` marks it.
     markEnergySavedHere(ownerId);
   }
-  unsettledEntries.forEach(entry => {
-    recordSessionDeletionLocalSettled(ownerId, entry.sessionId, recoveredAt);
-  });
+  const settledIds = written
+    ? unsettledEntries
+      .filter(entry => settleSessionDeletion(ownerId, entry.sessionId, recoveredAt))
+      .map(entry => entry.sessionId)
+    : [];
 
-  return {
-    recoveredIds,
-    settledIds: unsettledEntries.map(entry => entry.sessionId),
-  };
+  return { recoveredIds, settledIds };
 }
 
 // ─── Field maps: snake_case DB row ↔ camelCase JS object ─────────────────────
@@ -1602,7 +1651,10 @@ export const db = {
         // BUG-207C: its XP as events, then the row; with total_xp when it was
         // written before they were (the cached user's mark, as old).
         const synced = await this.syncProfile(pendingProfileValue, userId, {
-          wholeRow: pendingProfile?.ownerId === userId ? uploadsTotalXP(userId, pendingProfile) : true,
+          // BUG-245: the cached user's, as the snapshot this page wrote of it.
+          wholeRow: uploadsTotalXP(userId, pendingProfile?.ownerId === userId
+            ? pendingProfile
+            : createProfileSnapshot(userId, pendingProfileValue, { carriesTotal: true })),
         });
         if (!synced) throw new Error('No authenticated profile sync session');
         if (pendingProfile?.ownerId === userId) {
@@ -2339,6 +2391,7 @@ export const db = {
 
 export const storage = {
   recoverPendingSessionDeletions,
+  settleSessionDeletion,
   getPendingSyncSummary,
   recordXpEvent,
 

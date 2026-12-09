@@ -13,10 +13,17 @@ const presence = vi.hoisted(() => ({ signedIn: true, storedUser: null }));
 
 vi.mock('../../pwa/js/platform/proofSync.js', () => sync);
 vi.mock('../../pwa/js/sessionPresence.js', () => ({ hasStoredSession: () => presence.signedIn }));
-vi.mock('../../pwa/js/storage.js', () => ({
-  storage: { saveSessions: vi.fn(), saveEnergy: vi.fn(), saveUser: vi.fn(), recordXpEvent: vi.fn(), getUser: () => presence.storedUser },
-  db: { deleteSession: vi.fn(() => Promise.resolve(false)) },
-}));
+vi.mock('../../pwa/js/storage.js', async () => {
+  const log = await vi.importActual('../../pwa/js/platform/sessionDeletionLog.js');
+  return {
+    storage: {
+      saveSessions: vi.fn(), saveEnergy: vi.fn(), saveUser: vi.fn(), recordXpEvent: vi.fn(),
+      settleSessionDeletion: (...args) => Boolean(log.recordSessionDeletionLocalSettled(...args)),
+      getUser: () => presence.storedUser,
+    },
+    db: { deleteSession: vi.fn(() => Promise.resolve(false)) },
+  };
+});
 vi.mock('../../pwa/js/router.js', () => ({ renderPage: vi.fn(), currentHash: () => 'home' }));
 vi.mock('../../pwa/js/ui/feedback.js', () => ({ showToast: vi.fn(), showXPFloat: vi.fn(), showLevelUp: vi.fn() }));
 vi.mock('../../pwa/js/ui/header.js', () => ({ updateHeader: vi.fn() }));

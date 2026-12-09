@@ -19,6 +19,9 @@ function normalizeEntry(entry, fallbackId) {
     ? entry.sessionId.trim()
     : fallbackId;
   if (!sessionId) return null;
+  const localSettledAt = typeof entry.localSettledAt === 'string' && entry.localSettledAt
+    ? entry.localSettledAt
+    : null;
   return {
     sessionId,
     deletedAt: typeof entry.deletedAt === 'string' && entry.deletedAt
@@ -33,10 +36,11 @@ function normalizeEntry(entry, fallbackId) {
     remoteConfirmedAt: typeof entry.remoteConfirmedAt === 'string' && entry.remoteConfirmedAt
       ? entry.remoteConfirmedAt
       : null,
-    localSettledAt: typeof entry.localSettledAt === 'string' && entry.localSettledAt
-      ? entry.localSettledAt
-      : null,
-    recovery: entry.recovery && typeof entry.recovery === 'object'
+    localSettledAt,
+    // BUG-244: an entry settled here is never replayed: its targets go, and an
+    // older one's shape is kept, so a rewrite of the log does not grow it
+    // (#379 review: but one from before these fields grows, the first time).
+    recovery: !localSettledAt && entry.recovery && typeof entry.recovery === 'object'
       ? {
           targetTotalXP: Number.isFinite(entry.recovery.targetTotalXP)
             ? Math.max(0, entry.recovery.targetTotalXP)
@@ -45,7 +49,7 @@ function normalizeEntry(entry, fallbackId) {
             ? Math.max(0, entry.recovery.targetEnergyCurrent)
             : null,
           // BUG-207C: the undo's XP event, replayed with the rest.
-          xpDelta: Number.isFinite(entry.recovery.xpDelta) ? entry.recovery.xpDelta : null,
+          ...(Number.isFinite(entry.recovery.xpDelta) ? { xpDelta: entry.recovery.xpDelta } : {}),
         }
       : null,
   };
@@ -92,8 +96,9 @@ export function recordSessionDeletion(ownerId, sessionId, deletedAt, recovery = 
           targetEnergyCurrent: Number.isFinite(recovery.targetEnergyCurrent)
             ? Math.max(0, recovery.targetEnergyCurrent)
             : null,
-          // BUG-207C: the undo's XP event, replayed with the rest.
-          xpDelta: Number.isFinite(recovery.xpDelta) ? recovery.xpDelta : null,
+          // BUG-207C: the undo's XP event, replayed with the rest (as read:
+          // none when it is not a number).
+          ...(Number.isFinite(recovery.xpDelta) ? { xpDelta: recovery.xpDelta } : {}),
         }
       : null,
   };
@@ -139,12 +144,13 @@ export function recordSessionDeletionLocalSettled(ownerId, sessionId, settledAt)
   const current = entries[id];
   if (!current) return null;
 
-  entries[id] = {
-    ...current,
-    localSettledAt: typeof settledAt === 'string' && settledAt
-      ? settledAt
-      : current.localSettledAt,
-  };
+  const localSettledAt = typeof settledAt === 'string' && settledAt
+    ? settledAt
+    : current.localSettledAt;
+  // BUG-244: its targets go with it (see normalizeEntry), so this write makes
+  // the log smaller: with storage full, a larger one failed, and every launch
+  // replayed the undo, setting this device's XP and Energy back to them.
+  entries[id] = { ...current, localSettledAt, recovery: localSettledAt ? null : current.recovery };
   persistEntries(ownerId, entries);
   return entries[id];
 }
