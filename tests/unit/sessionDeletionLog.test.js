@@ -12,6 +12,7 @@ import {
   recordSessionDeletionAttempt,
   recordSessionDeletionLocalSettled,
   recordSessionDeletionRemoteConfirmed,
+  recordSessionDeletionTargetsApplied,
 } from '../../pwa/js/platform/sessionDeletionLog.js';
 
 const BRIDGE = 'orbit_platform_bridge_v1:';
@@ -204,6 +205,33 @@ describe('session deletion log: identifiers and stored values', () => {
     const stored = loadSessionDeletionLog('owner-a');
     expect(stored.old.recovery).toEqual({ targetTotalXP: 60, targetEnergyCurrent: 10 });
     expect(stored.settled.recovery).toBeNull();
+  });
+
+  it('BUG-248: its targets applied, the entry keeps its XP event alone (a smaller write), as read; settled, it goes', () => {
+    recordSessionDeletion('owner-a', 'one', '2026-07-17T01:00:00.000Z', { targetTotalXP: 100, targetEnergyCurrent: 50, xpDelta: -40 });
+    recordSessionDeletion('owner-a', 'old', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 0 });
+    const before = readRaw('owner-a').length;
+    expect(recordSessionDeletionTargetsApplied('owner-a', 'one', -40).recovery).toEqual({ applied: true, xpDelta: -40 });
+    // One from before BUG-207C: the event its Session gave.
+    expect(recordSessionDeletionTargetsApplied('owner-a', 'old', -25).recovery).toEqual({ applied: true, xpDelta: -25 });
+    expect(readRaw('owner-a').length).toBeLessThan(before);
+    expect(loadSessionDeletionLog('owner-a').one.recovery).toEqual({ applied: true, xpDelta: -40 });
+    // Applied once: a second call writes nothing.
+    const raw = readRaw('owner-a');
+    expect(recordSessionDeletionTargetsApplied('owner-a', 'one', -10).recovery).toEqual({ applied: true, xpDelta: -40 });
+    expect(readRaw('owner-a')).toBe(raw);
+    recordSessionDeletionLocalSettled('owner-a', 'one', '2026-07-17T02:00:00.000Z');
+    expect(recordSessionDeletionTargetsApplied('owner-a', 'one', -40).recovery).toBeNull();
+    expect(recordSessionDeletionTargetsApplied('owner-a', 'missing', -40)).toBeNull();
+  });
+
+  it('BUG-248: cleared only once settled here, when asked so', () => {
+    recordSessionDeletion('owner-a', 'one', '2026-07-17T01:00:00.000Z');
+    expect(clearSessionDeletion('owner-a', 'one', { onlySettled: true })).toBe(false);
+    expect(loadSessionDeletionLog('owner-a').one).toBeDefined();
+    recordSessionDeletionLocalSettled('owner-a', 'one', '2026-07-17T02:00:00.000Z');
+    expect(clearSessionDeletion('owner-a', 'one', { onlySettled: true })).toBe(true);
+    expect(loadSessionDeletionLog('owner-a')).toEqual({});
   });
 
   it('updates to a Session not in the log change nothing; a missing time keeps the one stored', () => {

@@ -1034,7 +1034,9 @@ export function reconcileAndSavePersonalSpaceV2(input = {}) {
   const state = savePersonalSpaceV2State(ownerId, result.state);
   const deletionLog = loadSessionDeletionLog(ownerId);
   Object.values(deletionLog)
-    .filter(entry => entry.remoteConfirmedAt)
+    // BUG-248 (#379 review): not one still to replay here (its XP event not
+    // yet safe, or its targets not stored): cleared, a reload lost it.
+    .filter(entry => entry.remoteConfirmedAt && entry.localSettledAt)
     .forEach(entry => {
       try {
         clearSessionDeletion(ownerId, entry.sessionId);

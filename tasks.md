@@ -375,15 +375,18 @@
 
 ## In Progress
 
-- [ ] **BUG-248** #379（BUG-245）獨立 review 的 3 個 P3：撤銷的 XP 事件只在記憶體時，紀錄只留下事件（已套用目標）；server 確認撤銷時只清掉已在本機完成的紀錄；撤銷的 user 或能量寫不進去時不標記完成（2026-12-09）
-  - In progress: 延後標記時把紀錄改成 `recovery: { applied: true, xpDelta }`，重播只記事件、不再設回 XP 與能量、不寫快照；`clearSessionDeletion(…, { onlySettled: true })` 與 controller 只清已完成的；`deleteSession` 三個寫入都成功才標記。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-248** #379（BUG-245）獨立 review 的 3 個 P3：撤銷的 XP 事件只在記憶體時的撤銷紀錄（2026-12-09；v1.42.70）
+  - P3-A：事件只在記憶體、延後標記完成時，紀錄原本留著目標值，重新載入就重播一次：把之後用掉的能量加回去、寫個人資料與能量的快照（會把這台的推過另一台較新的）。改成延後時把紀錄寫成 `recovery: { applied: true, xpDelta }`（寫入變小，空間不足時也寫得進去），重播只記那個事件；session 又出現時（server 刪掉之前的拉取）照樣濾掉，XP 不再扣一次。`xpDelta` 取自記憶體裡的事件，BUG-207C 之前的紀錄也保留從 session 算出的值。訪客重複重播的限制因此只剩重記事件，XP 與能量不受影響。
+  - P3-B：雲端確認刪掉 session 時，`sessionFlow` 原本直接清掉紀錄；事件只在記憶體時重新載入就沒了，撤銷送不到 server。改成 `clearSessionDeletion(…, { onlySettled: true })`，還沒在本機完成的只記下確認時間；個人空間 V2 清理已確認的紀錄時也只清已完成的。
+  - P3-C：撤銷本身原本不看寫入結果就標記完成（`saveUser`／`saveEnergy` 寫不進去時回傳 false）；改成三個寫入都成功才標記，與重播相同。
+  - 測試：整合 +3（`bug207c-xp-events.test.js` 共 55）、單元 +5（`sessionDeletionLog` 2、`sessionFlowRules` 2、`personalSpaceV2ControllerEdges` 1）；4 個既有測試隨行為調整（controller 的兩個測試先標記完成再確認，與實際流程相同；`sessionFlowRules` 確認後的清除帶 `onlySettled`）。變異 10 種全部抓到（延後不改成只留事件、已套用的重播目標值、不用記憶體裡的 `xpDelta`、讀取丟掉 `applied`、清除不看 `onlySettled`、controller 清掉未完成的、撤銷寫入失敗也標記、撤銷確認時清掉未完成的、已套用的也寫快照、已套用的再寫一次）；第一輪 N2、N9 存活，補了「session 又出現、不寫快照」的測試後抓到。
 
 - [x] **BUG-245** #378（BUG-207C）獨立 review 第三輪的 P3，一併修 BUG-244（2026-12-09；v1.42.69）
   - P3-1（R6、R6b）：重播撤銷紀錄時，本機總數只在那個 session 還在快取裡時設回目標。已經不在時撤銷可能已經存下 user；空間不足後重新載入，快照帶著總數，舊目標會整列寫到 server，蓋掉之後的獲得。XP 的改變仍以事件送出（有 `xpDelta` 或 session 時）。留下的例外：BUG-207C 之前的撤銷剛好在存 sessions 與存 user 之間中斷時，這台與 server 都多留那個 session 的 XP（測試鎖住，寫進設計文件）。

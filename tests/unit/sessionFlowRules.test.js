@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => ({
   v2Enabled: vi.fn(() => false),
   reconcile: vi.fn(() => ({ persisted: true })),
   log: {
-    clearSessionDeletion: vi.fn(),
+    clearSessionDeletion: vi.fn(() => true),
     recordSessionDeletion: vi.fn(),
     recordSessionDeletionAttempt: vi.fn(),
     recordSessionDeletionLocalSettled: vi.fn(),
@@ -476,7 +476,9 @@ describe('deleteSession', () => {
     mocks.deleteSession.mockImplementation(() => Promise.resolve(true));
     state.sessions = [saved({ id: 'one' }), saved({ id: 'two' })];
     window.deleteSession('one');
-    await vi.waitFor(() => expect(mocks.log.clearSessionDeletion).toHaveBeenCalledWith('owner-1', 'one'));
+    await vi.waitFor(() => expect(mocks.log.clearSessionDeletion)
+      .toHaveBeenCalledWith('owner-1', 'one', { onlySettled: true }));
+    expect(mocks.log.recordSessionDeletionRemoteConfirmed).not.toHaveBeenCalled();
 
     mocks.v2Enabled.mockReturnValue(true);
     mocks.reconcile.mockReturnValueOnce({ persisted: false });
@@ -485,6 +487,29 @@ describe('deleteSession', () => {
     await vi.waitFor(() => expect(mocks.log.recordSessionDeletionRemoteConfirmed)
       .toHaveBeenCalledWith('owner-1', 'two', expect.stringMatching(/^2026-07-17T10:/)));
     expect(mocks.log.clearSessionDeletion).toHaveBeenCalledTimes(1);
+  });
+
+  it('BUG-248: once the cloud confirms one still to replay here (not cleared), the confirmation is recorded', async () => {
+    mocks.deleteSession.mockImplementation(() => Promise.resolve(true));
+    mocks.log.clearSessionDeletion.mockReturnValueOnce(false);
+    state.sessions = [saved({ id: 'one' })];
+    window.deleteSession('one');
+    await vi.waitFor(() => expect(mocks.log.recordSessionDeletionRemoteConfirmed)
+      .toHaveBeenCalledWith('owner-1', 'one', expect.any(String)));
+  });
+
+  it('BUG-248: not settled when the undo\'s user or energy cannot be stored (the next launch replays its targets)', () => {
+    mocks.saveEnergy.mockReturnValueOnce(false);
+    state.sessions = [saved({ id: 'one' })];
+    expect(window.deleteSession('one')).toBe(true);
+    expect(mocks.log.recordSessionDeletionLocalSettled).not.toHaveBeenCalled();
+    mocks.saveUser.mockReturnValueOnce(false);
+    state.sessions = [saved({ id: 'two' })];
+    window.deleteSession('two');
+    expect(mocks.log.recordSessionDeletionLocalSettled).not.toHaveBeenCalled();
+    state.sessions = [saved({ id: 'three' })];
+    window.deleteSession('three');
+    expect(mocks.log.recordSessionDeletionLocalSettled).toHaveBeenCalledWith('owner-1', 'three', expect.any(String));
   });
 
   it('a guest (no account id): no deletion log, and the photo goes only from this device', () => {

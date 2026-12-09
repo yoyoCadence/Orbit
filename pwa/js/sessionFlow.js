@@ -314,13 +314,16 @@ window.deleteSession = function (sessionId) {
 
   // Remove session
   state.sessions = state.sessions.filter(s => s.id !== sessionId);
-  storage.saveSessions(state.sessions, ownerId ?? null);
+  const sessionsSaved = storage.saveSessions(state.sessions, ownerId ?? null);
   // HW-112C1: its proof photo goes too: on this device, and (signed in) the
   // cloud copy, retried until the server confirms.
   proofSessionDeleted(ownerId, sessionId, { signedIn: Boolean(ownerId) && hasStoredSession() });
-  storage.saveUser(state.user);
-  storage.saveEnergy(state.energy, ownerId ?? null);
-  if (ownerId) {
+  const userSaved = storage.saveUser(state.user);
+  const energySaved = storage.saveEnergy(state.energy, ownerId ?? null);
+  // BUG-248 (#379 review): settled only once these are stored: one that
+  // could not be (storage full) is replayed from its targets at the next
+  // launch; settled, they went with it.
+  if (ownerId && [sessionsSaved, userSaved, energySaved].every(saved => saved !== false)) {
     try {
       // #379 review: not while its XP event is only in memory (storage full).
       storage.settleSessionDeletion(ownerId, sessionId, deletedAt);
@@ -347,9 +350,9 @@ window.deleteSession = function (sessionId) {
     .then(confirmed => {
       if (!confirmed || !ownerId) return;
       const confirmedAt = new Date().toISOString();
-      if (worldSettled) {
-        clearSessionDeletion(ownerId, sessionId);
-      } else {
+      // BUG-248 (#379 review): one still to replay here (its XP event not
+      // yet safe, or its targets not stored) stays: cleared, a reload lost it.
+      if (!worldSettled || !clearSessionDeletion(ownerId, sessionId, { onlySettled: true })) {
         recordSessionDeletionRemoteConfirmed(ownerId, sessionId, confirmedAt);
       }
     })

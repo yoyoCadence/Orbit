@@ -41,17 +41,24 @@ function normalizeEntry(entry, fallbackId) {
     // older one's shape is kept, so a rewrite of the log does not grow it
     // (#379 review: but one from before these fields grows, the first time).
     recovery: !localSettledAt && entry.recovery && typeof entry.recovery === 'object'
-      ? {
-          targetTotalXP: Number.isFinite(entry.recovery.targetTotalXP)
-            ? Math.max(0, entry.recovery.targetTotalXP)
-            : null,
-          targetEnergyCurrent: Number.isFinite(entry.recovery.targetEnergyCurrent)
-            ? Math.max(0, entry.recovery.targetEnergyCurrent)
-            : null,
-          // BUG-207C: the undo's XP event, replayed with the rest.
-          ...(Number.isFinite(entry.recovery.xpDelta) ? { xpDelta: entry.recovery.xpDelta } : {}),
-        }
+      ? normalizeRecovery(entry.recovery)
       : null,
+  };
+}
+
+function normalizeRecovery(recovery) {
+  const xpDelta = Number.isFinite(recovery.xpDelta) ? { xpDelta: recovery.xpDelta } : {};
+  // BUG-248: its targets applied here, only its XP event is left to replay.
+  if (recovery.applied === true) return { applied: true, ...xpDelta };
+  return {
+    targetTotalXP: Number.isFinite(recovery.targetTotalXP)
+      ? Math.max(0, recovery.targetTotalXP)
+      : null,
+    targetEnergyCurrent: Number.isFinite(recovery.targetEnergyCurrent)
+      ? Math.max(0, recovery.targetEnergyCurrent)
+      : null,
+    // BUG-207C: the undo's XP event, replayed with the rest.
+    ...xpDelta,
   };
 }
 
@@ -155,10 +162,35 @@ export function recordSessionDeletionLocalSettled(ownerId, sessionId, settledAt)
   return entries[id];
 }
 
-export function clearSessionDeletion(ownerId, sessionId) {
+/**
+ * BUG-248: its targets applied here, its XP event (`xpDelta`, the one
+ * recorded) not yet safe: stored nowhere but this page's memory. The entry
+ * stays to replay the event alone, its targets gone: replayed, they set this
+ * device's XP and Energy back over what changed since (#379 review). A
+ * smaller write: it fits with storage full.
+ */
+export function recordSessionDeletionTargetsApplied(ownerId, sessionId, xpDelta) {
+  const id = requireIdentifier(sessionId, 'sessionId');
+  const entries = loadSessionDeletionLog(ownerId);
+  const current = entries[id];
+  if (!current || current.localSettledAt || current.recovery?.applied) return current ?? null;
+  entries[id] = {
+    ...current,
+    recovery: { applied: true, ...(Number.isFinite(xpDelta) ? { xpDelta } : {}) },
+  };
+  persistEntries(ownerId, entries);
+  return entries[id];
+}
+
+/**
+ * `onlySettled`: not one still to replay here (BUG-248: its XP event not yet
+ * safe, or its targets not yet written): it stays; false.
+ */
+export function clearSessionDeletion(ownerId, sessionId, { onlySettled = false } = {}) {
   const id = requireIdentifier(sessionId, 'sessionId');
   const entries = loadSessionDeletionLog(ownerId);
   if (!entries[id]) return false;
+  if (onlySettled && !entries[id].localSettledAt) return false;
   delete entries[id];
   persistEntries(ownerId, entries);
   return true;

@@ -12,6 +12,7 @@ import {
 import {
   loadSessionDeletionLog,
   recordSessionDeletion,
+  recordSessionDeletionLocalSettled,
   recordSessionDeletionRemoteConfirmed,
 } from '../../pwa/js/platform/sessionDeletionLog.js';
 import { REWARD_EPOCH, getPersonalSpaceV2StorageKey } from '../../pwa/js/personalSpace/v2/config.js';
@@ -378,6 +379,8 @@ describe('Personal Space V2 integration controller', () => {
     const session = mainQuestSession('confirmed-session');
     reconcileAndSavePersonalSpaceV2({ user: currentUser, sessions: [session] });
     recordSessionDeletion(currentUser.id, session.id, `${EPOCH_DATE}T13:00:00.000Z`);
+    // As the undo does: settled here, then confirmed by the server.
+    recordSessionDeletionLocalSettled(currentUser.id, session.id, `${EPOCH_DATE}T13:00:00.000Z`);
     recordSessionDeletionRemoteConfirmed(
       currentUser.id,
       session.id,
