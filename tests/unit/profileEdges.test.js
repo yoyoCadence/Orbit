@@ -35,6 +35,10 @@ const breathing = vi.hoisted(() => ({
   showBreathingInfoModal: vi.fn(),
 }));
 const header = vi.hoisted(() => ({ updateHeader: vi.fn() }));
+const share = vi.hoisted(() => ({
+  shareGrowthCard: vi.fn(() => Promise.resolve({ shared: true })),
+  supportsNativeShare: vi.fn(() => false),
+}));
 
 vi.mock('../../pwa/js/supabase.js', () => ({ supabase: {} }));
 vi.mock('../../pwa/js/state.js', () => ({ state: mockState }));
@@ -42,9 +46,10 @@ vi.mock('../../pwa/js/storage.js', () => ({ storage: mockStorage, db: mockDb }))
 vi.mock('../../pwa/js/sessionPresence.js', () => ({ hasStoredSession: () => true }));
 vi.mock('../../pwa/js/ui/header.js', () => header);
 vi.mock('../../pwa/js/titleBreathing.js', () => breathing);
+vi.mock('../../pwa/js/platform/share.js', () => share);
 
 import { renderProfile } from '../../pwa/js/pages/profile.js';
-import { getLevelInfo } from '../../pwa/js/leveling.js';
+import { getDisplayTitle, getLevelInfo } from '../../pwa/js/leveling.js';
 
 const PROFILE = { flows: { water: { pct: 60 }, flame: { pct: 40 } }, dominant: 'water' };
 
@@ -131,8 +136,21 @@ describe('the dynamic breathing title (kny_dynamic)', () => {
     expect(breathing.calculateBreathingProfile.mock.calls[0][0]).toMatchObject({ today: '2026-07-17', streakDays: 0 });
     expect(breathing.getBreathingTitle.mock.calls[0][0].previousFlow).toBeNull();
     expect(breathing.updateBreathingFlowState).not.toHaveBeenCalled();
-    expect(c.querySelector('.level-card').textContent).not.toContain('呼吸');
+    // The template's static title for the level, never the missing title itself.
+    const card = c.querySelector('.level-card').textContent;
+    expect(card).toContain(getDisplayTitle(getLevelInfo(500).level, mockState.user));
+    expect(card).not.toContain('null');
     expect(c.querySelector('#level-card-breathing-btn')).not.toBeNull();
+  });
+
+  it('still training (a title, no flow): the title is shown, no flow is recorded', () => {
+    mockState.user = user({ titleTemplate: 'kny_dynamic' });
+    breathing.getBreathingTitle.mockReturnValue({ displayTitle: '全集中修練中', flow: null });
+
+    const c = show();
+
+    expect(c.querySelector('.level-card').textContent).toContain('全集中修練中');
+    expect(breathing.updateBreathingFlowState).not.toHaveBeenCalled();
   });
 
   it.each(['rpg', 'kny', undefined])('template %s never computes it, and has no info button', template => {
@@ -141,6 +159,20 @@ describe('the dynamic breathing title (kny_dynamic)', () => {
     expect(breathing.calculateBreathingProfile).not.toHaveBeenCalled();
     expect(breathing.updateBreathingFlowState).not.toHaveBeenCalled();
     expect(c.querySelector('#level-card-breathing-btn')).toBeNull();
+  });
+});
+
+describe('the growth card', () => {
+  it('counts today’s XP for the effective day (no new-day hour stored: the day starts at 05:00)', async () => {
+    // 03:00 on the 17th: the 16th's 20 XP is still today's.
+    mockState.user = user({ newDayHour: undefined, streakDays: undefined, totalXP: undefined });
+
+    show().querySelector('#share-growth-btn').click();
+    await vi.waitFor(() => expect(share.shareGrowthCard).toHaveBeenCalled());
+
+    expect(share.shareGrowthCard).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Tester', todayXP: 20, streakDays: 0, totalXP: 0,
+    }));
   });
 });
 

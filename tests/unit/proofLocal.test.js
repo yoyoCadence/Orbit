@@ -9,7 +9,7 @@
 
 /* global btoa, DOMException -- jsdom provides them */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const sid = n => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
@@ -43,7 +43,8 @@ import {
   signOutProofCleanup,
   uploadedLocalProofIds,
 } from '../../pwa/js/platform/proofLocal.js';
-import { getAchievementPhotoSelection, saveProof, setAchievementPhotoSelection } from '../../pwa/js/platform/proofStore.js';
+import { getAchievementPhotoSelection, getProof, saveProof, setAchievementPhotoSelection } from '../../pwa/js/platform/proofStore.js';
+import { supabase } from '../../pwa/js/supabase.js';
 
 const jpeg = (bytes = 8) => `data:image/jpeg;base64,${btoa('\xff\xd8\xff' + 'x'.repeat(bytes))}`;
 const png = 'data:image/png;base64,iVBORw0KGgo=';
@@ -328,5 +329,124 @@ describe('settings: delete all proof photos', () => {
     expect((await deleteAllProofs(OWNER, local.sessions)).ok).toBe(false);
     expect(mockList).not.toHaveBeenCalled();
     expect(mockRemove).not.toHaveBeenCalled();
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// TEST-053: the remaining paths
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('TEST-053: storage that refuses, odd input, and a cloud that answers oddly', () => {
+  const BACKFILL_KEY = `orbit_proofsync_backfilled:${OWNER}`;
+  const names = count => Array.from({ length: count }, (_, i) => ({ name: `${sid(100 + i)}.jpg` }));
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('sessions that are not a list, or rows without an id, are no photos', () => {
+    saveProof(sid(1), jpeg(1000));
+    expect(accountProofStats(null)).toEqual({ count: 0, kb: 0 });
+    expect(accountProofStats({ id: sid(1) })).toEqual({ count: 0, kb: 0 });
+    expect(accountProofStats([null, {}, { id: null }, { id: sid(1) }, { id: sid(1) }])).toEqual({ count: 1, kb: 1 });
+  });
+
+  it('the size limit counts the decoded bytes, padding included (a photo of exactly the limit is sent as is)', async () => {
+    // jpeg(n) decodes to n + 3 bytes: 204 799 ends in "==", 204 800 in "=", 204 801 in neither.
+    const sizes = [204_799, 204_800, 204_801];
+    signIn(sid(1), sid(2), sid(3));
+    sizes.forEach((size, i) => saveProof(sid(i + 1), jpeg(size - 3)));
+    expect(sizes.map((_, i) => getProof(sid(i + 1)).match(/=*$/)[0].length)).toEqual([2, 1, 0]);
+
+    await flushProofSync(OWNER);
+
+    expect(uploadedLocalProofIds(OWNER, local.sessions)).toEqual([sid(1), sid(2)]);
+  });
+
+  it('a backfill marker that cannot be read counts as not done: nothing is surely uploaded', async () => {
+    signIn(sid(1));
+    saveProof(sid(1), jpeg());
+    await flushProofSync(OWNER);
+    expect(uploadedLocalProofIds(OWNER, local.sessions)).toEqual([sid(1)]);
+
+    const getItem = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (key === BACKFILL_KEY) throw new DOMException('denied', 'SecurityError');
+      return getItem.call(this, key);
+    });
+
+    expect(uploadedLocalProofIds(OWNER, local.sessions)).toEqual([]);
+    expect(dropUploadedLocalProofs(OWNER, local.sessions)).toBe(0);
+    expect(has(sid(1))).toBe(true);
+  });
+
+  it('a photo storage will not remove is kept and counted as kept, never as cleared or dropped', async () => {
+    signIn(sid(1));
+    saveProof(sid(1), jpeg());
+    await flushProofSync(OWNER);
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError');
+    });
+
+    expect(dropUploadedLocalProofs(OWNER, local.sessions)).toBe(0);
+    expect(clearDeviceProofs(OWNER, local.sessions, { signedIn: true })).toEqual({ cleared: 0, kept: 1 });
+    expect(has(sid(1))).toBe(true);
+  });
+
+  it('no account at all (before setup): its photos are cleared, no cloud copy or selection is touched', () => {
+    saveProof(sid(1), jpeg());
+    setAchievementPhotoSelection('guest-1', sid(1));
+
+    expect(dropUploadedLocalProofs(null, sessions(sid(1)))).toBe(0);
+    expect(clearDeviceProofs(null, sessions(sid(1)), { signedIn: true })).toEqual({ cleared: 1, kept: 0 });
+    expect(has(sid(1))).toBe(false);
+    expect(clearCloudProofs).not.toHaveBeenCalled();
+    expect(getAchievementPhotoSelection('guest-1')).toBe(sid(1));
+  });
+
+  it('delete all, with no account: nothing is touched', async () => {
+    saveProof(sid(1), jpeg());
+    expect(await deleteAllProofs(null, sessions(sid(1)))).toEqual({ ok: false, local: 0, cloud: 0 });
+    expect(has(sid(1))).toBe(true);
+    expect(clearCloudProofs).not.toHaveBeenCalled();
+    expect(mockList).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the session cannot be read', async () => { throw new Error('offline'); }],
+    ['the session answer has no data', async () => ({})],
+  ])('delete all, when %s: never throws; the local photos go, the cloud folder is not touched', async (_, answer) => {
+    signIn(sid(1));
+    saveProof(sid(1), jpeg());
+    const original = supabase.auth.getSession.getMockImplementation();
+    supabase.auth.getSession.mockImplementation(answer);
+    try {
+      expect(await deleteAllProofs(OWNER, local.sessions)).toEqual({ ok: false, local: 1, cloud: 0 });
+    } finally {
+      supabase.auth.getSession.mockImplementation(original);
+    }
+    expect(mockList).not.toHaveBeenCalled();
+  });
+
+  it('delete all, when the listing answers without a list: reported, nothing removed', async () => {
+    signIn(sid(1));
+    mockList.mockResolvedValueOnce({ data: null, error: null });
+    expect(await deleteAllProofs(OWNER, local.sessions)).toEqual({ ok: false, local: 0, cloud: 0 });
+    expect(mockRemove).not.toHaveBeenCalled();
+  });
+
+  it('delete all, when a later batch is refused: what went is counted, the rest is reported', async () => {
+    signIn(sid(1));
+    mockList
+      .mockResolvedValueOnce({ data: names(100), error: null })
+      .mockResolvedValueOnce({ data: names(150).slice(100), error: null });
+    mockRemove
+      .mockResolvedValueOnce({ data: [], error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'refused' } });
+
+    expect(await deleteAllProofs(OWNER, local.sessions)).toEqual({ ok: false, local: 0, cloud: 100 });
+    expect(mockRemove).toHaveBeenCalledTimes(2);
+    // The copies downloaded meanwhile are not cleared a second time: the folder was not emptied.
+    expect(clearCloudProofs).toHaveBeenCalledTimes(1);
   });
 });
