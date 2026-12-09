@@ -341,6 +341,9 @@
 
 ## In Progress
 
+- [ ] **BUG-207S** BUG-207 的 server 端：XP 以事件累加（`xp_events` 帳本與 `apply_xp_events()`，migration 021），同一個事件只算一次；client 之後改送事件（BUG-207C），不再以整列覆寫 `total_xp`
+  - In progress: 021、資料庫測試與回滾；client 不變。production 由擁有者套用（BUG-207A）。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
