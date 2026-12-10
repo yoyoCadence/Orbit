@@ -368,6 +368,9 @@
 
 ## In Progress
 
+- [ ] **BUG-253** 另一個分頁撤銷這個分頁上傳還在路上的 session：刪除等上傳落地再送（跨分頁的鎖）；併入 #386 獨立 review 的 P3
+  - 進行中。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
