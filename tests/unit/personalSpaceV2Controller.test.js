@@ -217,6 +217,74 @@ describe('Personal Space V2 integration controller', () => {
     expect(result.reconciliationResult).toEqual({ persisted: true });
   });
 
+  it('BUG-249: without V2, the refresh clears the deletion log\'s confirmed and settled entries, and only those', () => {
+    const storageApi = owner => ({
+      getUser: () => owner,
+      getTasks: () => [],
+      getSessions: () => [],
+      getEnergy: () => ({}),
+      getDailyPlan: () => [],
+    });
+    for (const id of ['done', 'confirmed', 'settled']) recordSessionDeletion('user-1', id, `${EPOCH_DATE}T09:00:00.000Z`);
+    for (const id of ['done', 'confirmed']) recordSessionDeletionRemoteConfirmed('user-1', id, `${EPOCH_DATE}T09:01:00.000Z`);
+    for (const id of ['done', 'settled']) recordSessionDeletionLocalSettled('user-1', id, `${EPOCH_DATE}T09:02:00.000Z`);
+    const reconcile = vi.fn();
+
+    // No owner (a guest's id is one): nothing to clear for, nothing to warn of.
+    const quiet = vi.spyOn(console, 'warn');
+    try {
+      for (const nobody of [{ id: ' ' }, null]) {
+        refreshCanonicalStateAndReconcilePersonalSpaceV2({
+          centralState: {}, storageApi: storageApi(nobody), v2Enabled: false, reconcile,
+        });
+      }
+      expect(quiet).not.toHaveBeenCalled();
+    } finally {
+      quiet.mockRestore();
+    }
+    expect(Object.keys(loadSessionDeletionLog('user-1'))).toHaveLength(3);
+
+    // With V2, its reconcile reads them first (it clears them once its projection is saved).
+    const seen = [];
+    refreshCanonicalStateAndReconcilePersonalSpaceV2({
+      centralState: {},
+      storageApi: storageApi(user()),
+      v2Enabled: true,
+      reconcile: () => { seen.push(Object.keys(loadSessionDeletionLog('user-1')).sort()); return {}; },
+    });
+    expect(seen).toEqual([['confirmed', 'done', 'settled']]);
+
+    const result = refreshCanonicalStateAndReconcilePersonalSpaceV2({
+      centralState: {}, storageApi: storageApi(user()), v2Enabled: false, reconcile,
+    });
+    expect(Object.keys(loadSessionDeletionLog('user-1')).sort()).toEqual(['confirmed', 'settled']);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ reconciliationResult: null, reconciliationError: null });
+
+    // A failed write: the refresh goes on; the next one retries.
+    recordSessionDeletionLocalSettled('user-1', 'confirmed', `${EPOCH_DATE}T09:03:00.000Z`);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const setItem = vi.spyOn(globalThis.Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('denied');
+    });
+    const centralState = {};
+    try {
+      refreshCanonicalStateAndReconcilePersonalSpaceV2({
+        centralState, storageApi: storageApi(user()), v2Enabled: false, reconcile,
+      });
+      expect(warn).toHaveBeenCalledWith('Session deletion log cleanup will retry later:', expect.any(Error));
+    } finally {
+      setItem.mockRestore();
+      warn.mockRestore();
+    }
+    expect(centralState.user).toEqual(user());
+    expect(Object.keys(loadSessionDeletionLog('user-1')).sort()).toEqual(['confirmed', 'settled']);
+    refreshCanonicalStateAndReconcilePersonalSpaceV2({
+      centralState: {}, storageApi: storageApi(user()), v2Enabled: false, reconcile,
+    });
+    expect(Object.keys(loadSessionDeletionLog('user-1'))).toEqual(['settled']);
+  });
+
   it('settles once, preserves baselines, and is byte-semantically stable on replay', () => {
     savePersonalSpaceState({
       spentGold: 80,

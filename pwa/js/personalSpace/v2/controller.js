@@ -1,6 +1,6 @@
 import { getLevelInfo } from '../../leveling.js';
 import {
-  clearSessionDeletion,
+  clearConfirmedSessionDeletions,
   loadSessionDeletionLog,
 } from '../../platform/sessionDeletionLog.js';
 import { estimateAvailableGold } from '../economy.js';
@@ -1032,18 +1032,7 @@ export function reconcileAndSavePersonalSpaceV2(input = {}) {
   const ownerId = ownerIdFromUser(input.user);
   const result = loadAndReconcilePersonalSpaceV2(input);
   const state = savePersonalSpaceV2State(ownerId, result.state);
-  const deletionLog = loadSessionDeletionLog(ownerId);
-  Object.values(deletionLog)
-    // BUG-248 (#379 review): not one still to replay here (its XP event not
-    // yet safe, or its targets not stored): cleared, a reload lost it.
-    .filter(entry => entry.remoteConfirmedAt && entry.localSettledAt)
-    .forEach(entry => {
-      try {
-        clearSessionDeletion(ownerId, entry.sessionId);
-      } catch (error) {
-        console.warn('Session deletion log cleanup will retry later:', error);
-      }
-    });
+  clearSettledSessionDeletions(ownerId);
   return {
     ...result,
     state,
@@ -1051,6 +1040,19 @@ export function reconcileAndSavePersonalSpaceV2(input = {}) {
     ledgerSnapshot: buildLedgerSnapshot(state, result.reconciliation),
     persisted: true,
   };
+}
+
+/**
+ * The deletion log's entries confirmed and settled (BUG-248: not one still to
+ * replay here, its XP event not yet safe or its targets not stored: cleared,
+ * a reload lost it). A failed write retries on the next call.
+ */
+function clearSettledSessionDeletions(ownerId) {
+  try {
+    clearConfirmedSessionDeletions(ownerId);
+  } catch (error) {
+    console.warn('Session deletion log cleanup will retry later:', error);
+  }
 }
 
 /**
@@ -1090,7 +1092,10 @@ export function refreshCanonicalStateAndReconcilePersonalSpaceV2({
   centralState.dailyPlan = storageApi.getDailyPlan();
 
   const ownerId = centralState.user?.id ?? centralState.user?.userId ?? centralState.user?.user_id;
-  if (!v2Enabled || typeof ownerId !== 'string' || !ownerId.trim()) {
+  const validOwner = typeof ownerId === 'string' && ownerId.trim();
+  // BUG-249: without V2, nothing else clears them: the log only grew.
+  if (!v2Enabled && validOwner) clearSettledSessionDeletions(ownerId);
+  if (!v2Enabled || !validOwner) {
     return {
       centralState,
       reconciliationResult: null,

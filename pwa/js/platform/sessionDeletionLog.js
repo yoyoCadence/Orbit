@@ -199,6 +199,24 @@ export function clearSessionDeletion(ownerId, sessionId, { onlySettled = false }
   return true;
 }
 
+/**
+ * Clears the entries the server confirmed and this device settled: nothing is
+ * left to replay or to send. Not one still to replay here (BUG-248, see
+ * `onlySettled`). Personal Space V2 does this once its projection is saved;
+ * BUG-249: the legacy runtime after each canonical refresh. One write; the
+ * cleared ids.
+ */
+export function clearConfirmedSessionDeletions(ownerId) {
+  const entries = loadSessionDeletionLog(ownerId);
+  const cleared = Object.values(entries)
+    .filter(entry => entry.remoteConfirmedAt && entry.localSettledAt)
+    .map(entry => entry.sessionId);
+  if (!cleared.length) return [];
+  cleared.forEach(id => { delete entries[id]; });
+  persistEntries(ownerId, entries);
+  return cleared;
+}
+
 export function getDeletedSessionIds(ownerId) {
   return new Set(Object.keys(loadSessionDeletionLog(ownerId)));
 }

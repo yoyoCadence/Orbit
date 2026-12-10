@@ -249,7 +249,8 @@ function replaceOwnersLegacySnapshot(baseKey, ownerId, pending) {
  * newer one (setting the server back) or instead of it (its upload failed).
  * The pull sends the newer one in its place; either sent, the older one goes
  * (settleUnstoredSnapshot). Only while the stored one is still that one: one
- * written since (another tab) is newer than both, or as new.
+ * written since (another tab) is newer than both, or as new; one that reads
+ * as that one again, written since, too (forgetUnstoredSnapshotsWrittenElsewhere).
  */
 const _unstoredSnapshots = new Map();
 
@@ -267,6 +268,32 @@ function writeOwnerPendingSnapshot(baseKey, ownerId, pending) {
     else _unstoredSnapshots.delete(key);
   }
   return key;
+}
+
+/**
+ * BUG-250 (#381 review): another tab wrote one of these keys. Its value is
+ * newer than this page's unstored one, even should it later read as the one
+ * this page recorded (that tab writing it again, A→B→A): the record goes.
+ * Unless the value is that one (an event for the write this page read,
+ * arriving after it recorded it). `key` null: that tab cleared storage.
+ */
+function forgetUnstoredSnapshotsWrittenElsewhere(event) {
+  if (!_unstoredSnapshots.size) return;
+  if (event.key === null) {
+    _unstoredSnapshots.clear();
+    return;
+  }
+  if (typeof event.key !== 'string' || !event.key.startsWith(PREFIX)) return;
+  const key = event.key.slice(PREFIX.length);
+  const unstored = _unstoredSnapshots.get(key);
+  if (!unstored) return;
+  let written = null;
+  try { written = JSON.parse(event.newValue); } catch { written = null; }
+  if (!isSnapshotAsSent(written, unstored.stored)) _unstoredSnapshots.delete(key);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', forgetUnstoredSnapshotsWrittenElsewhere);
 }
 
 /** BUG-246: the newer snapshot this page holds in place of the one stored, if any. */

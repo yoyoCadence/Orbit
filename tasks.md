@@ -14,10 +14,6 @@
 
 ## Backlog
 
-- [ ] **BUG-249** legacy 執行時期，先被雲端確認、之後才在本機標記完成的撤銷紀錄永遠不會清掉（#380 獨立 review 的 P3-4，2026-12-09；只有程式追蹤；P3）
-  - 只有個人空間 V2 的 controller 會清掉已確認且已標記的紀錄（V2 是預設）。legacy 執行時期，撤銷的事件只在記憶體或寫入失敗時被確認的紀錄，之後補完也一直留著：只當作刪除標記，紀錄變大，不影響資料。拉取路徑本來就只記下確認時間。
-  - 方向：標記完成時，已確認的紀錄直接清掉（V2 停用時），或 `recoverPendingSessionDeletions` 標記後清掉已確認的。
-
 - [ ] **BUG-243** 同一台裝置的另一個分頁送出 XP 事件、server 已套用還沒確認時，這個頁面的拉取把那些事件算兩次：這台顯示的總數多出它們，到下一次拉取恢復（BUG-207C 實作時找到，2026-12-09；只影響本機顯示；P3）
   - 送出的進度（`_xpSends`）是每個頁面各自的，待送清單在 localStorage、各分頁共用。另一個分頁的呼叫在 server 已套用、還沒從清單移除時，這個頁面的查詢讀到含它們的總數，又加上清單裡的它們。
   - RPC 存在時上傳不帶總數，不會寫回 server。整列寫入時才可能把多出來的寫回去：021 被回滾、沒有 profile 那一列（P0002）、帶總數的快照（BUG-207C 之前寫的、空間不足後重新載入時；重播的撤銷記不出事件時不帶，第一輪的 P3-3 已撤回）（#378 獨立 review 的 P3-6）。
@@ -371,15 +367,18 @@
 
 ## In Progress
 
-- [ ] **BUG-250** #381 獨立 review 的 P3（另一個分頁寫入後，這個頁面還拿記憶體裡較舊的快照代替）＋ BUG-249（legacy 執行時期清掉已確認、已完成的撤銷紀錄）
-  - 進行中。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-250** #381（BUG-246／247）獨立 review 的 2 個 P3 ＋ BUG-249（2026-12-10；v1.42.72）
+  - P3-2：較新的快照存不下時，這個頁面記下存著的那份，拉取以較新的取代它送出（BUG-246）。另一個分頁之後把它改成別的、又改回相同的一份（A→B→A）時，拉取仍以這個頁面較舊的取代它。改成收到另一個分頁寫入或移除那個 key 的 `storage` 事件時移除記錄；事件的值正是記錄時讀到的那份時保留（那次寫入的事件晚到）；清空儲存（事件沒有 key）時全部移除。
+  - P3-1：只做了程式追蹤，寫進設計文件第 6 節。A 分頁存著為重新載入帶總數的快照（事件只在記憶體），比 A 早開、總數較舊的 B 分頁儲存一次就取代它，A 送出事件之前重新載入時那些獲得少了，B 的整列寫入也把 server 設回較舊的總數。同一個 key 只留最後寫入的一份，與 BUG-246 無關；根本原因是 B 把 A 的快照當成舊版、以自己的總數整列寫入，需要空間不足、兩個分頁、A 離線又重新載入。
+  - BUG-249（#380 review 的 P3-4）：legacy 執行時期（V2 停用）沒有人清掉先被雲端確認、之後才在本機完成的撤銷紀錄。改成 `refreshCanonicalStateAndReconcilePersonalSpaceV2` 在 V2 停用、有帳號時清掉已確認且已完成的（`clearConfirmedSessionDeletions`，一次寫入；V2 的清理也改用它）；V2 啟用時仍由它在存下投影之後清，投影先讀到紀錄。
+  - 測試：整合 +5（`bug207c-xp-events.test.js` 共 74），單元 +2（`sessionDeletionLog`、`personalSpaceV2Controller`）。變異 14 種全部抓到；第一輪 3 種存活（另一個前綴的 key、沒有帳號時也清、V2 啟用時先清），都補了測試。jsdom 不會把同一個視窗的寫入送成 `storage` 事件，測試手動送出。
 
 - [x] **BUG-246** + **BUG-247** 存不下的較新快照與只有快取 user 的標記；一併處理 #380（BUG-248）獨立 review 的 P3（2026-12-09；v1.42.71）
   - BUG-246（#378 第三輪的 R8，main 就有）：較新的個人資料或能量快照存不下（空間不足、它比較大）、存著較舊的一份時，這個頁面記下兩者。拉取以較新的那份取代它送出；較新的那份送出後（自己的上傳或拉取），較舊的也移除。原本上傳確認後較舊的仍在，拉取再把它送出：server 1000 → 170；上傳失敗時拉取送的也是較舊的。
