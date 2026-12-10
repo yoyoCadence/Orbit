@@ -368,6 +368,9 @@
 
 ## In Progress
 
+- [ ] **BUG-254** #385 獨立 review 的 P3：持鎖送出的紀錄只在下一次送出時刪舊的；R3 可以測；BUG-253 的條件寫得不準
+  - 進行中。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
