@@ -1220,7 +1220,8 @@ const XP_LOCK_WAIT_MS = 10000;
 // Gone from those waiting, they are added to the total it writes; not those
 // of a call without the lock (a page on the version before BUG-243, one whose
 // wait timed out, the whole row's upload), which may have been applied before
-// the queries read. Dropped after this long.
+// the queries read. Dropped after this long, by the next call or pull holding
+// the lock (BUG-254).
 const XP_EVENTS_CONFIRMED_KEY = 'xpEventsConfirmed';
 const XP_CONFIRMED_KEEP_MS = 10 * 60 * 1000;
 
@@ -1339,10 +1340,29 @@ function confirmedXpEvents(ownerId) {
 function recordXpEventsConfirmed(ownerId, batch) {
   const { seq, events } = confirmedXpEvents(ownerId);
   const now = Date.now();
-  const kept = Object.fromEntries(Object.entries(events)
-    .filter(([, entry]) => Number.isInteger(entry?.seq) && now - entry.at < XP_CONFIRMED_KEEP_MS));
+  const kept = recentXpConfirmations(events, now);
   for (const [key, delta] of batch) kept[key] = { seq: seq + 1, delta, at: now };
   set(ownerSyncPendingKey(XP_EVENTS_CONFIRMED_KEY, ownerId), { ownerId, seq: seq + 1, events: kept });
+}
+
+/** Those of `events` recorded less than XP_CONFIRMED_KEEP_MS before `now`. */
+const recentXpConfirmations = (events, now) => Object.fromEntries(Object.entries(events)
+  .filter(([, entry]) => Number.isInteger(entry?.seq) && now - entry.at < XP_CONFIRMED_KEEP_MS));
+
+/**
+ * BUG-254 (#385 review): at a pull's answers, holding the lock (shared: no
+ * call holding it writes the record meanwhile; another pull drops the same),
+ * drops those older than XP_CONFIRMED_KEEP_MS, keeping its number; returns
+ * that. Only the next call dropped them: none made, they stayed (a week after
+ * 250 confirmed at once, 21 kB).
+ */
+function pruneXpConfirmations(ownerId) {
+  const { seq, events } = confirmedXpEvents(ownerId);
+  const recent = recentXpConfirmations(events, Date.now());
+  if (Object.keys(recent).length < Object.keys(events).length) {
+    set(ownerSyncPendingKey(XP_EVENTS_CONFIRMED_KEY, ownerId), { ownerId, seq, events: recent });
+  }
+  return seq;
 }
 
 /** The events sent (key, delta) go: those still as they were sent. */
@@ -2023,7 +2043,7 @@ export const db = {
           .order('completed_at', { ascending: false }),
         supabase.from('energy').select('*').eq('user_id', userId).single(),
       ]);
-      if (held) queriedXp.confirmedSeq = confirmedXpEvents(userId).seq;   // BUG-243, BUG-252
+      if (held) queriedXp.confirmedSeq = pruneXpConfirmations(userId);   // BUG-243, BUG-252, BUG-254
       return answers;
     });
 
