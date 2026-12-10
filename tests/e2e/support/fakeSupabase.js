@@ -154,9 +154,11 @@ export async function fakeSupabase(page, {
   // not apply_xp_events, which a pull sends before it reads (BUG-207C).
   // holdSessionReads: a promise a read of `sessions` waits for once it has
   // read the rows (a pull's query has run, its answer has not arrived).
+  // holdSessionInserts: a promise an insert into `sessions` waits for before
+  // it lands (an upload on its way: BUG-253).
   const net = {
     offline: false, fail: false, failSessionWrites: false, sessionWriteDelayMs: 0,
-    holdRpc: null, holdSessionReads: null,
+    holdRpc: null, holdSessionReads: null, holdSessionInserts: null,
   };
   const validTokens = new Map(Object.entries(tokens));
   const revokedRefresh = new Set();
@@ -273,6 +275,7 @@ export async function fakeSupabase(page, {
       if (net.failSessionWrites) return error(route, 500, 'XX000', 'sessions down');
       // A slow upload: it lands after the rest of a reconnect sync.
       if (net.sessionWriteDelayMs) await new Promise(resolve => setTimeout(resolve, net.sessionWriteDelayMs));
+      if (net.holdSessionInserts && request.method() === 'POST') await net.holdSessionInserts;
     }
     const uid = userOf(request);
     if (uid === undefined) return error(route, 401, 'PGRST301', 'JWT could not be decoded');
