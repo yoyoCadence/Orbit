@@ -369,6 +369,9 @@
 
 ## In Progress
 
+- [ ] **BUG-243** 同一台裝置的另一個分頁送出 XP 事件、server 已套用還沒確認時，這個頁面的拉取把那些事件算兩次（反過來也會少算）＋ #383 獨立 review 的 P3
+  - 進行中。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
