@@ -35,6 +35,8 @@
   - 情況：能量 40 的上傳失敗，快照存著 40；之後存 30，快取寫得進去、快照覆寫不了。拉取送出 40，再讀回 40，30 遺失。
   - 和 v1.21 無關（BUG-228 只處理全域快照）。和 BUG-232 同一類：空間一直滿時，較新的修改只在頁面上。
   - 方向：覆寫不了時，先移除較舊的快照再寫一次（移除後空出的就是它的大小）；仍寫不進去時，至少不讓拉取送出較舊的值（例如以快取為準，或標記這個快照已過期）。
+  - 更新（2026-12-10，BUG-251 時以 probe 確認）：同一個頁面已由 BUG-246 修好（v1.42.71：拉取以較新的取代較舊的送出，送出後較舊的移除）。剩下重新載入之後：記憶體裡的記錄沒了，拉取仍送較舊的（40），較新的（100）遺失。
+  - 「先移除再寫一次」幫不上：瀏覽器以取代後的大小計算配額，覆寫不了的，移除後再寫也寫不進去；只移除較舊的，拉取就什麼都不送、讀回 server 的值，較新的一樣遺失。要記下「已過期」本身也要寫入。和 BUG-232 一樣屬於空間一直滿的情況。
 
 - [ ] **BUG-237** BUG-228 的取代遇到連續兩次存不下：帳號專屬的 key 存不下，存了 30（上傳進行中）又存 20（上傳失敗），全域快照是 20；30 的上傳確認時清掉了全域的 20，伺服器與快取都是 30，20 遺失（#370 的獨立 review，probe R10，2026-12-08；main 上 20 從來沒存下，結果一樣；只影響執行過 v1.21 預覽版的裝置；P3）
   - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。
@@ -367,9 +369,6 @@
 
 ## In Progress
 
-- [ ] **BUG-251** 撤銷剛完成的 session 時，刪除先於它進行中的上傳落地（或上傳失敗後又排回待送），session 從 server 回來（#382 獨立 review 的 P3-2，main 就有）＋ #382 review 的 P3
-  - 進行中。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
@@ -377,9 +376,18 @@
 
 ## Done
 
+- [x] **BUG-251** 撤銷剛完成的 session 時，刪除先於它還在路上的上傳落地，session 從 server 回來＋ #382 獨立 review 的 P3（2026-12-10；v1.42.73）
+  - #382 獨立 review 的 P3-2（main 就有，只做了程式追蹤）：`db.deleteSession` 刪不到列也算確認。完成後馬上撤銷，上傳還在路上時，刪除先處理，上傳之後才寫進去；撤銷紀錄清掉之後，下一次拉取把它帶回來。以測試確認（在 main 失敗）。
+  - 修正：`deleteSession` 先等這個頁面對它的上傳有回應（不管成功或失敗）再送出。`saveSessions` 的上傳原本就記在 `_sessionInserts`；拉取補送等著的 session 時也記進去（`trackSessionInsert`），重新連線後馬上撤銷也一樣。
+  - review 提到的另一條「上傳失敗後又排回待送」在 main 不會發生：失敗時以 id 從快取找，撤銷後快取裡已經沒有它。加了測試守住。
+  - 沒處理：另一個分頁的上傳（各頁面各自的記錄），伺服器端沒有刪除標記時無法排序。
+  - #382 review 的 P3：A→B→A 的測試改成兩次寫入都做完、事件才陸續送到（原本每次寫入後立刻送，看目前值的規則也會通過，變異 R5）；分不出來的情況補上「讀了之後被清空又寫回同一份」（Z1）；只處理 localStorage 的事件（同 `app.js`）。
+  - BUG-238 更新：同一個頁面已由 BUG-246 修好，剩下重新載入之後（以 probe 確認）；「先移除再寫一次」幫不上，記下原因。
+  - 測試：整合 +4（`bug211-pull-races.test.js`：儲存的上傳、同步補送的上傳、上傳失敗不排回、沒撤銷的照樣排回），`bug207c-xp-events.test.js` 改 2 個（事件排隊、`sessionStorage` 的事件）。變異 6 種抓到 5 種；存活的是 `trackSessionInsert` 結束時不看是不是自己就移除，要同一個 session 同時有兩次上傳才看得出差別，app 的流程不會發生，視為等價。BUG-250 的 17 種重跑全部抓到。
+
 - [x] **BUG-250** #381（BUG-246／247）獨立 review 的 2 個 P3 ＋ BUG-249（2026-12-10；v1.42.72）
   - P3-2：較新的快照存不下時，這個頁面記下存著的那份，拉取以較新的取代它送出（BUG-246）。另一個分頁之後把它改成別的、又改回相同的一份（A→B→A）時，拉取仍以這個頁面較舊的取代它。改成收到另一個分頁的 `storage` 事件、舊值是讀到的那份而新值不是時（讀了之後的第一次寫入）移除記錄；清空儲存（事件沒有 key）時，key 已不是讀到的那份的才移除。
-  - #382 Codex review 的 P2：第一版看新值，讀之前的寫入事件晚到（寫了 3 再寫 5、讀到 5）時，3 的事件就移除了記錄，較新的 25 遺失。改看舊值。分不出來的只剩讀之前的 A→B→A、事件都晚到（記錄移除，等於 BUG-246 之前）。
+  - #382 Codex review 的 P2：第一版看新值，讀之前的寫入事件晚到（寫了 3 再寫 5、讀到 5）時，3 的事件就移除了記錄，較新的 25 遺失。改看舊值。分不出來的：讀之前的 A→B→A、事件都晚到（記錄移除，等於 BUG-246 之前）；讀了之後被清空又寫回同一份、清空的事件在寫回之後才處理（記錄保留，BUG-251 時補記，#382 review）。
   - P3-1：只做了程式追蹤，寫進設計文件第 6 節。A 分頁存著為重新載入帶總數的快照（事件只在記憶體），比 A 早開、總數較舊的 B 分頁儲存一次就取代它，A 送出事件之前重新載入時那些獲得少了，B 的整列寫入也把 server 設回較舊的總數。同一個 key 只留最後寫入的一份，與 BUG-246 無關；根本原因是 B 把 A 的快照當成舊版、以自己的總數整列寫入，需要空間不足、兩個分頁、A 離線又重新載入。
   - BUG-249（#380 review 的 P3-4）：legacy 執行時期（V2 停用）沒有人清掉先被雲端確認、之後才在本機完成的撤銷紀錄。改成 `refreshCanonicalStateAndReconcilePersonalSpaceV2` 在 V2 停用、有帳號時清掉已確認且已完成的（`clearConfirmedSessionDeletions`，一次寫入；V2 的清理也改用它）；V2 啟用時仍由它在存下投影之後清，投影先讀到紀錄。
   - 測試：整合 +7（`bug207c-xp-events.test.js` 共 76），單元 +2（`sessionDeletionLog`、`personalSpaceV2Controller`）。變異 17 種全部抓到；第一輪 3 種存活（另一個前綴的 key、沒有帳號時也清、V2 啟用時先清），改看舊值之後另一個前綴的 key 又存活一次，都補了測試。jsdom 不會把同一個視窗的寫入送成 `storage` 事件，測試手動送出（帶舊值）。
