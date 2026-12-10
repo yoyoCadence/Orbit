@@ -367,6 +367,9 @@
 
 ## In Progress
 
+- [ ] **BUG-251** 撤銷剛完成的 session 時，刪除先於它進行中的上傳落地（或上傳失敗後又排回待送），session 從 server 回來（#382 獨立 review 的 P3-2，main 就有）＋ #382 review 的 P3
+  - 進行中。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
