@@ -249,7 +249,8 @@ function replaceOwnersLegacySnapshot(baseKey, ownerId, pending) {
  * newer one (setting the server back) or instead of it (its upload failed).
  * The pull sends the newer one in its place; either sent, the older one goes
  * (settleUnstoredSnapshot). Only while the stored one is still that one: one
- * written since (another tab) is newer than both, or as new.
+ * written since (another tab) is newer than both, or as new; one that reads
+ * as that one again, written since, too (forgetUnstoredSnapshotsWrittenElsewhere).
  */
 const _unstoredSnapshots = new Map();
 
@@ -267,6 +268,42 @@ function writeOwnerPendingSnapshot(baseKey, ownerId, pending) {
     else _unstoredSnapshots.delete(key);
   }
   return key;
+}
+
+/**
+ * BUG-250 (#381 review): another tab wrote one of these keys after this page
+ * read the one it recorded: that write is newer than this page's unstored
+ * one, even should the key later read as the recorded one again (that tab
+ * writing it back, A→B→A): the record goes. Told by the event's old value:
+ * the first write since the read moves the key away from the recorded one.
+ * One whose new value is the recorded one is a write this page read, its
+ * event late; so is one from another value (#382 Codex review: events queued
+ * before the read, 3 then 5 with 5 read, dropped it at 3). Not told apart: an
+ * A→B→A that tab wrote before this page's read, its events late (it goes).
+ * `key` null, that tab cleared storage: those whose key no longer reads as
+ * the recorded one go.
+ */
+function forgetUnstoredSnapshotsWrittenElsewhere(event) {
+  if (!_unstoredSnapshots.size) return;
+  if (event.key === null) {
+    for (const [key, unstored] of _unstoredSnapshots) {
+      if (!isSnapshotAsSent(get(key), unstored.stored)) _unstoredSnapshots.delete(key);
+    }
+    return;
+  }
+  if (typeof event.key !== 'string' || !event.key.startsWith(PREFIX)) return;
+  const key = event.key.slice(PREFIX.length);
+  const unstored = _unstoredSnapshots.get(key);
+  if (!unstored) return;
+  const parsed = value => { try { return JSON.parse(value); } catch { return null; } };
+  if (isSnapshotAsSent(parsed(event.oldValue), unstored.stored)
+    && !isSnapshotAsSent(parsed(event.newValue), unstored.stored)) {
+    _unstoredSnapshots.delete(key);
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', forgetUnstoredSnapshotsWrittenElsewhere);
 }
 
 /** BUG-246: the newer snapshot this page holds in place of the one stored, if any. */

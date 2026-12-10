@@ -666,6 +666,148 @@ describe('BUG-207C: storage full', () => {
     expect(lsGet(energyKey).value.currentEnergy).toBe(45);
   });
 
+  /**
+   * Another tab writes `value` to `key` (null: removes it); this page gets its
+   * `storage` event, or, `queued`, the returned function sends it later.
+   */
+  function writtenByAnotherTab(key, value, { queued = false } = {}) {
+    const oldValue = localStorage.getItem(PREFIX + key);
+    if (value === null) localStorage.removeItem(PREFIX + key);
+    else lsSet(key, value);
+    const send = () => window.dispatchEvent(new window.StorageEvent('storage', {
+      key: PREFIX + key, oldValue, newValue: value === null ? null : JSON.stringify(value),
+    }));
+    if (queued) return send;
+    send();
+    return null;
+  }
+
+  /** Energy 5 stored, then 25 that cannot replace it, not sent: this page holds 25 in its place. */
+  async function energyNotStoredOverFive() {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    signedOut();
+    storage.saveEnergy({ currentEnergy: 5, maxEnergy: 100, lastResetDate: '2026-12-08' }, OWNER);
+    await flush();
+    const stored = lsGet(`energySyncPending:${OWNER}`);
+    fillKeys(['energySyncPending']);
+    storage.saveEnergy({ currentEnergy: 25, maxEnergy: 100, lastResetDate: '2026-12-08' }, OWNER);
+    await flush();
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    return stored;
+  }
+
+  it('...another tab wrote one since, then the stored one again (A, B, A): the pull sends that, not this page\'s (BUG-250)', async () => {
+    const energyKey = `energySyncPending:${OWNER}`;
+    const stored = await energyNotStoredOverFive();
+    writtenByAnotherTab(energyKey, { ...stored, value: { ...stored.value, currentEnergy: 3 } });
+    writtenByAnotherTab(energyKey, stored);
+    signedIn();
+    await db.loadFromRemote(OWNER);
+    expect(server.energyUpserts.map(row => row.current_energy)).toEqual([5]);
+  });
+
+  it('...one removed by another tab (its pull confirmed it), then written again as it was: the same (BUG-250)', async () => {
+    const energyKey = `energySyncPending:${OWNER}`;
+    const stored = await energyNotStoredOverFive();
+    writtenByAnotherTab(energyKey, null);
+    writtenByAnotherTab(energyKey, stored);
+    signedIn();
+    await db.loadFromRemote(OWNER);
+    expect(server.energyUpserts.map(row => row.current_energy)).toEqual([5]);
+  });
+
+  it('...the event for the write this page read, arriving after it: the pull still sends this page\'s (BUG-250)', async () => {
+    const energyKey = `energySyncPending:${OWNER}`;
+    const stored = await energyNotStoredOverFive();
+    writtenByAnotherTab(energyKey, stored);
+    window.dispatchEvent(new window.StorageEvent('storage', {
+      key: `${PREFIX}${PROFILE_PENDING}`, oldValue: JSON.stringify(stored), newValue: null,
+    }));
+    // Not this app's: another prefix, as long as this one.
+    window.dispatchEvent(new window.StorageEvent('storage', {
+      key: `other${energyKey}`, oldValue: JSON.stringify(stored), newValue: null,
+    }));
+    signedIn();
+    await db.loadFromRemote(OWNER);
+    expect(server.energyUpserts.map(row => row.current_energy)).toEqual([25]);
+    expect(lsGet(energyKey)).toBeNull();
+  });
+
+  it('...events for that tab\'s writes before this page read the key, arriving after: the pull still sends this page\'s (#382 Codex review)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const energyKey = `energySyncPending:${OWNER}`;
+    signedOut();
+    storage.saveEnergy({ currentEnergy: 40, maxEnergy: 100, lastResetDate: '2026-12-08' }, OWNER);
+    await flush();
+    const stored = lsGet(energyKey);
+    // That tab: 3, then 5; this page reads 5 before their events reach it.
+    const late = [
+      writtenByAnotherTab(energyKey, { ...stored, value: { ...stored.value, currentEnergy: 3 } }, { queued: true }),
+      writtenByAnotherTab(energyKey, { ...stored, value: { ...stored.value, currentEnergy: 5 } }, { queued: true }),
+    ];
+    fillKeys(['energySyncPending']);
+    storage.saveEnergy({ currentEnergy: 25, maxEnergy: 100, lastResetDate: '2026-12-08' }, OWNER);   // not stored, not sent
+    await flush();
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    late.forEach(send => send());
+    window.dispatchEvent(new window.StorageEvent('storage', { key: null }));   // a clear before the read, late too
+    signedIn();
+    await db.loadFromRemote(OWNER);
+    expect(server.energyUpserts.map(row => row.current_energy)).toEqual([25]);
+  });
+
+  it('...another tab only stripped a legacy opt-out from it (a choice made there): this page\'s is still the one sent (BUG-250)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // v1.41.17 or earlier: unmarked, isPublic false.
+    lsSet(PROFILE_PENDING, { ownerId: OWNER, value: { id: OWNER, name: 'Alice', totalXP: 100, isPublic: false } });
+    const stored = lsGet(PROFILE_PENDING);
+    fillKeys(['profileSyncPending']);
+    signedOut();
+    storage.saveUser({ id: OWNER, name: 'Alice Bobbington', totalXP: 100, isPublic: false });   // not stored, not sent
+    await flush();
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    // That tab's choice, its record not stored there: the opt-out goes, and so
+    // from the snapshots (BUG-236).
+    expect(lsGet(`leaderboardOptOutPending:${OWNER}`)).toEqual({ ownerId: OWNER });
+    localStorage.removeItem(`${PREFIX}leaderboardOptOutPending:${OWNER}`);
+    const { isPublic, ...rest } = stored.value;
+    expect(isPublic).toBe(false);
+    writtenByAnotherTab(PROFILE_PENDING, { ...stored, value: rest });
+    signedIn();
+    await db.loadFromRemote(OWNER);
+    expect(server.upserts.at(-1)).toMatchObject({ name: 'Alice Bobbington' });
+  });
+
+  it('...another tab cleared storage, then wrote the stored one again: the pull sends that (BUG-250)', async () => {
+    const energyKey = `energySyncPending:${OWNER}`;
+    const stored = await energyNotStoredOverFive();
+    localStorage.clear();
+    window.dispatchEvent(new window.StorageEvent('storage', { key: null, newValue: null }));
+    lsSet('user', { id: OWNER, name: 'Alice', totalXP: 100 });
+    writtenByAnotherTab(energyKey, stored);
+    signedIn();
+    await db.loadFromRemote(OWNER);
+    expect(server.energyUpserts.map(row => row.current_energy)).toEqual([5]);
+  });
+
+  it('...a profile snapshot: another tab wrote one since, then the stored one again: the pull sends that (BUG-250)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    lsSet(PROFILE_PENDING, {
+      ownerId: OWNER, value: { id: OWNER, name: 'Alice', totalXP: 100 }, fields: 'pro014e2', xp: 'bug207c',
+    });
+    const stored = lsGet(PROFILE_PENDING);
+    fillKeys(['profileSyncPending']);
+    signedOut();
+    storage.saveUser({ id: OWNER, name: 'Alice Bobbington', totalXP: 100 });   // not stored, not sent
+    await flush();
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    writtenByAnotherTab(PROFILE_PENDING, { ...stored, value: { ...stored.value, name: 'Al' } });
+    writtenByAnotherTab(PROFILE_PENDING, stored);
+    signedIn();
+    await db.loadFromRemote(OWNER);
+    expect(server.upserts.at(-1)).toMatchObject({ name: 'Alice' });
+  });
+
   it('a snapshot from before BUG-207C, then events held here: its total goes once, then this page\'s own leave it out (BUG-245)', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     // Its +40 was never an event: only its total holds it.

@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  clearConfirmedSessionDeletions,
   clearSessionDeletion,
   filterDeletedSessions,
   getDeletedSessionIds,
@@ -239,6 +240,30 @@ describe('session deletion log: identifiers and stored values', () => {
     recordSessionDeletionLocalSettled('owner-a', 'one', '2026-07-17T02:00:00.000Z');
     expect(clearSessionDeletion('owner-a', 'one', { onlySettled: true })).toBe(true);
     expect(loadSessionDeletionLog('owner-a')).toEqual({});
+  });
+
+  it('BUG-249: clears in one write only those confirmed and settled; nothing to clear writes nothing', () => {
+    for (const id of ['done', 'confirmed', 'settled', 'new']) recordSessionDeletion('owner-a', id, '2026-07-17T01:00:00.000Z');
+    recordSessionDeletion('owner-b', 'done', '2026-07-17T01:00:00.000Z');
+    for (const id of ['done', 'confirmed']) recordSessionDeletionRemoteConfirmed('owner-a', id, '2026-07-17T02:00:00.000Z');
+    for (const id of ['done', 'settled']) recordSessionDeletionLocalSettled('owner-a', id, '2026-07-17T03:00:00.000Z');
+    recordSessionDeletionRemoteConfirmed('owner-b', 'done', '2026-07-17T02:00:00.000Z');
+    recordSessionDeletionLocalSettled('owner-b', 'done', '2026-07-17T03:00:00.000Z');
+    const setItem = vi.spyOn(globalThis.Storage.prototype, 'setItem');
+    try {
+      expect(clearConfirmedSessionDeletions('owner-a')).toEqual(['done']);
+      expect(setItem).toHaveBeenCalledTimes(1);
+      expect(Object.keys(loadSessionDeletionLog('owner-a')).sort()).toEqual(['confirmed', 'new', 'settled']);
+      expect(Object.keys(loadSessionDeletionLog('owner-b'))).toEqual(['done']);
+      const before = readRaw('owner-a');
+      expect(clearConfirmedSessionDeletions('owner-a')).toEqual([]);
+      expect(setItem).toHaveBeenCalledTimes(1);
+      expect(readRaw('owner-a')).toBe(before);
+    } finally {
+      setItem.mockRestore();
+    }
+    expect(clearConfirmedSessionDeletions('owner-b')).toEqual(['done']);
+    expect(readRaw('owner-b')).toBeNull();
   });
 
   it('updates to a Session not in the log change nothing; a missing time keeps the one stored', () => {
