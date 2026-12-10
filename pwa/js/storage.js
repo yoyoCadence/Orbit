@@ -271,25 +271,35 @@ function writeOwnerPendingSnapshot(baseKey, ownerId, pending) {
 }
 
 /**
- * BUG-250 (#381 review): another tab wrote one of these keys. Its value is
- * newer than this page's unstored one, even should it later read as the one
- * this page recorded (that tab writing it again, A→B→A): the record goes.
- * Unless the value is that one (an event for the write this page read,
- * arriving after it recorded it). `key` null: that tab cleared storage.
+ * BUG-250 (#381 review): another tab wrote one of these keys after this page
+ * read the one it recorded: that write is newer than this page's unstored
+ * one, even should the key later read as the recorded one again (that tab
+ * writing it back, A→B→A): the record goes. Told by the event's old value:
+ * the first write since the read moves the key away from the recorded one.
+ * One whose new value is the recorded one is a write this page read, its
+ * event late; so is one from another value (#382 Codex review: events queued
+ * before the read, 3 then 5 with 5 read, dropped it at 3). Not told apart: an
+ * A→B→A that tab wrote before this page's read, its events late (it goes).
+ * `key` null, that tab cleared storage: those whose key no longer reads as
+ * the recorded one go.
  */
 function forgetUnstoredSnapshotsWrittenElsewhere(event) {
   if (!_unstoredSnapshots.size) return;
   if (event.key === null) {
-    _unstoredSnapshots.clear();
+    for (const [key, unstored] of _unstoredSnapshots) {
+      if (!isSnapshotAsSent(get(key), unstored.stored)) _unstoredSnapshots.delete(key);
+    }
     return;
   }
   if (typeof event.key !== 'string' || !event.key.startsWith(PREFIX)) return;
   const key = event.key.slice(PREFIX.length);
   const unstored = _unstoredSnapshots.get(key);
   if (!unstored) return;
-  let written = null;
-  try { written = JSON.parse(event.newValue); } catch { written = null; }
-  if (!isSnapshotAsSent(written, unstored.stored)) _unstoredSnapshots.delete(key);
+  const parsed = value => { try { return JSON.parse(value); } catch { return null; } };
+  if (isSnapshotAsSent(parsed(event.oldValue), unstored.stored)
+    && !isSnapshotAsSent(parsed(event.newValue), unstored.stored)) {
+    _unstoredSnapshots.delete(key);
+  }
 }
 
 if (typeof window !== 'undefined') {
