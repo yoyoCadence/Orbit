@@ -487,21 +487,29 @@ function sessionSnapshot(ownerId) {
  * pull sends it again, the delete waited only for the last one started.
  */
 const _sessionInserts = new Map();
+// BUG-252 (#384 review): this page's deletes (deleteSession) on their way, by
+// session id: a pull that leaves one to the undo's waits for it before its
+// sync result is read.
+const _sessionDeletes = new Map();
 
-/** Records `upload` (one that does not reject) as the session's, until it ends; returns it. */
-function trackSessionInsert(sessionId, upload) {
-  const tracked = upload.finally(() => {
-    const uploads = _sessionInserts.get(sessionId);
-    uploads?.delete(tracked);
-    if (uploads && !uploads.size) _sessionInserts.delete(sessionId);
+/** Records `request` (one that does not reject) in `byId` as the session's, until it ends; returns it. */
+function trackSessionRequest(byId, sessionId, request) {
+  const tracked = request.finally(() => {
+    const requests = byId.get(sessionId);
+    requests?.delete(tracked);
+    if (requests && !requests.size) byId.delete(sessionId);
   });
-  if (!_sessionInserts.has(sessionId)) _sessionInserts.set(sessionId, new Set());
-  _sessionInserts.get(sessionId).add(tracked);
+  if (!byId.has(sessionId)) byId.set(sessionId, new Set());
+  byId.get(sessionId).add(tracked);
   return tracked;
 }
 
+const trackSessionInsert = (sessionId, upload) => trackSessionRequest(_sessionInserts, sessionId, upload);
+
 /** This page's uploads of the session still on their way. */
 const sessionInsertsOf = sessionId => [...(_sessionInserts.get(sessionId) ?? [])];
+/** This page's deletes of the session still on their way (settled, not rejected). */
+const sessionDeletesOf = sessionId => [...(_sessionDeletes.get(sessionId) ?? [])];
 
 /**
  * BUG-211 (#339 review): once the server has answered, and before the pull
@@ -1201,10 +1209,20 @@ const xpSendCounts = ownerId => {
 // waiting); one applied after the queries read and answered before the pull
 // writes, not at all. So a call holds the owner's lock (Web Locks, shared by
 // the browser's pages) from its first call to its last answer, and a pull
-// holds it, shared, from its queries to their answers, reading then the
-// events waiting (pulledTotalXP). Waiting longer than this (a call or query
-// that does not end), or without Web Locks, each goes on without it, as before.
+// holds it, shared, from its queries to their answers (pulledTotalXP).
+// Waiting longer than this (a call or query that does not end), or without
+// Web Locks, each goes on without it, as before.
 const XP_LOCK_WAIT_MS = 10000;
+// BUG-252 (#384 review): the events a call holding the lock had the server
+// record (all of its batch new: none recorded before, none refused), shared by
+// the pages, each with the number of its call (one more each time): those
+// recorded after a pull's answers (which held the lock) are not in them.
+// Gone from those waiting, they are added to the total it writes; not those
+// of a call without the lock (a page on the version before BUG-243, one whose
+// wait timed out, the whole row's upload), which may have been applied before
+// the queries read. Dropped after this long.
+const XP_EVENTS_CONFIRMED_KEY = 'xpEventsConfirmed';
+const XP_CONFIRMED_KEEP_MS = 10 * 60 * 1000;
 
 /** Runs `task(held)` holding the owner's XP lock (see above), or without it (held false). */
 async function withXpLock(ownerId, mode, task) {
@@ -1304,6 +1322,29 @@ export function recordXpEvent(ownerId, key, delta) {
   storeXpEvents(ownerId, { ...Object.fromEntries(pendingXpEvents(ownerId)), [key]: value });
 }
 
+/** BUG-252: the calls recorded (see XP_EVENTS_CONFIRMED_KEY): `{ seq, events: { key: { seq, delta, at } } }`. */
+function confirmedXpEvents(ownerId) {
+  const stored = get(ownerSyncPendingKey(XP_EVENTS_CONFIRMED_KEY, ownerId));
+  if (stored?.ownerId !== ownerId || !Number.isInteger(stored.seq) || !stored.events
+    || typeof stored.events !== 'object') return { seq: 0, events: {} };
+  return stored;
+}
+
+/**
+ * BUG-252: records the batch a call holding the lock had the server record
+ * (before they go from those waiting: a pull writing meanwhile in another page
+ * finds them in one or the other). Not stored (storage full): a pull writing
+ * meanwhile leaves them out, as before BUG-243, until the next one.
+ */
+function recordXpEventsConfirmed(ownerId, batch) {
+  const { seq, events } = confirmedXpEvents(ownerId);
+  const now = Date.now();
+  const kept = Object.fromEntries(Object.entries(events)
+    .filter(([, entry]) => Number.isInteger(entry?.seq) && now - entry.at < XP_CONFIRMED_KEEP_MS));
+  for (const [key, delta] of batch) kept[key] = { seq: seq + 1, delta, at: now };
+  set(ownerSyncPendingKey(XP_EVENTS_CONFIRMED_KEY, ownerId), { ownerId, seq: seq + 1, events: kept });
+}
+
 /** The events sent (key, delta) go: those still as they were sent. */
 function forgetXpEvents(ownerId, sent) {
   const events = Object.fromEntries(pendingXpEvents(ownerId));
@@ -1336,10 +1377,12 @@ function forgetXpEvents(ownerId, sent) {
  * waiting or not yet: the cache's total is kept, which holds them, and the
  * next pull brings the other devices' gains. Until 021 is applied, the
  * server's, as before (the uploads carry the total).
- * BUG-243: with the lock held for the queries (`queried.events`, those waiting
- * at their answers), no page's call ran while they did: those, the answer
- * does not hold, even sent since by another page (gone from those waiting
- * now); nor those recorded since. Without it, another page's may be in it.
+ * BUG-243: with the lock held for the queries, no other page's call holding
+ * it ran while they did. BUG-252: those it ran since (`queried.confirmedSeq`:
+ * the last recorded at the answers) the answer does not hold; their events,
+ * gone from those waiting, are added. #384 added those waiting at the answers
+ * and gone since, but one sent without the lock may have been applied before
+ * the queries read: it counted twice.
  */
 function pulledTotalXP(ownerId, serverTotal, queried, cachedUser) {
   if (_xpEventsRpcMissing) return serverTotal;
@@ -1348,7 +1391,11 @@ function pulledTotalXP(ownerId, serverTotal, queried, cachedUser) {
     || now.started !== now.settled;
   if (sentMeanwhile && cachedUser && Number.isFinite(cachedUser.totalXP)) return cachedUser.totalXP;
   let total = Number.isFinite(serverTotal) ? serverTotal : 0;
-  const events = new Map([...(queried.events ?? []), ...pendingXpEvents(ownerId)]);
+  const events = pendingXpEvents(ownerId);
+  const confirmed = Number.isInteger(queried.confirmedSeq) ? confirmedXpEvents(ownerId).events : {};
+  for (const [key, entry] of Object.entries(confirmed)) {
+    if (!events.has(key) && entry?.seq > queried.confirmedSeq && Number.isInteger(entry.delta)) events.set(key, entry.delta);
+  }
   for (const delta of events.values()) total += delta;
   return Math.max(0, total);
 }
@@ -1976,7 +2023,7 @@ export const db = {
           .order('completed_at', { ascending: false }),
         supabase.from('energy').select('*').eq('user_id', userId).single(),
       ]);
-      if (held) queriedXp.events = pendingXpEvents(userId);   // BUG-243
+      if (held) queriedXp.confirmedSeq = confirmedXpEvents(userId).seq;   // BUG-243, BUG-252
       return answers;
     });
 
@@ -2032,18 +2079,31 @@ export const db = {
       startedWith,
     );
 
-    await Promise.allSettled(Object.entries(sessionDeletionLog).map(async ([sessionId, entry]) => {
-      if (entry.remoteConfirmedAt) return;
-      // #383 review: not one this page is still uploading. Its undo's delete
-      // goes once that upload answers (deleteSession); waited for here, the
-      // pull wrote nothing until then (no fetch has a timeout). The next pull
-      // sends it if that one did not.
-      if (_sessionInserts.has(sessionId)) return;
+    const sendDeletion = async sessionId => {
       recordSessionDeletionAttempt(userId, sessionId, new Date().toISOString());
       const confirmed = await this.deleteSession(sessionId, userId);
       if (confirmed) {
         recordSessionDeletionRemoteConfirmed(userId, sessionId, new Date().toISOString());
       }
+    };
+    // #383 review: not one this page is still uploading: waited for here, the
+    // pull wrote nothing until that upload answers (no fetch has a timeout).
+    // BUG-252 (#384 review): the sync result is read after it (`backfilled`),
+    // or it counted as not sent. It goes once that upload answers
+    // (deleteSession): the undo's delete if this page sends one (undone here,
+    // it is sent at once; its outcome stands, the next pull sends it again if
+    // it failed), or this one (undone in another page: even confirmed or
+    // cleared there since, it may have gone before this upload landed).
+    const deletionsAfterUploads = [];
+    await Promise.allSettled(Object.entries(sessionDeletionLog).map(async ([sessionId, entry]) => {
+      if (entry.remoteConfirmedAt) return;
+      if (!_sessionInserts.has(sessionId)) {
+        await sendDeletion(sessionId);
+        return;
+      }
+      const deleting = sessionDeletesOf(sessionId);
+      deletionsAfterUploads.push((deleting.length ? Promise.allSettled(deleting) : sendDeletion(sessionId))
+        .catch(error => console.warn('Could not delete an undone session after its upload:', error)));
     }));
 
     const canonicalEnergy = energyRes.data
@@ -2190,7 +2250,7 @@ export const db = {
     // it until its upload answers (BUG-221), so the caller reading it when this
     // settles would report one sent a moment later as failed (#361 review).
     const uploading = changed.added.flatMap(s => sessionInsertsOf(s.id));
-    return { backfilled: Promise.all([...backfills, ...uploading]) };
+    return { backfilled: Promise.all([...backfills, ...uploading, ...deletionsAfterUploads]) };
   },
 
   /**
@@ -2231,10 +2291,10 @@ export const db = {
     // BUG-243: one page's calls at a time, and none while a pull's queries
     // run. Those waiting are read once it holds the lock (another page may
     // have sent them meanwhile); those given (syncProfile's), as given.
-    return withXpLock(ownerId, 'exclusive', () => this._sendXpEventsNow(ownerId, events ?? pendingXpEvents(ownerId)));
+    return withXpLock(ownerId, 'exclusive', held => this._sendXpEventsNow(ownerId, events ?? pendingXpEvents(ownerId), held));
   },
 
-  async _sendXpEventsNow(ownerId, events) {
+  async _sendXpEventsNow(ownerId, events, held = false) {
     if (!events.size) return { wholeRow: false };
     const counts = xpSendCounts(ownerId);
     counts.started += 1;
@@ -2256,6 +2316,7 @@ export const db = {
         if (error) throw error;
         const result = Array.isArray(data) ? data[0] : data;
         if (result?.rejected > 0) console.warn(`The server refused ${result.rejected} XP event(s); not sent again.`);
+        if (held && result?.applied === batch.length) recordXpEventsConfirmed(ownerId, batch);   // BUG-252
         forgetXpEvents(ownerId, batch);
       }
       return { wholeRow: false };
@@ -2374,7 +2435,14 @@ export const db = {
     return true;
   },
 
-  async deleteSession(id, expectedOwnerId) {
+  /** BUG-252: as _deleteSessionNow, recorded as on its way (sessionDeletesOf) until it ends. */
+  deleteSession(id, expectedOwnerId) {
+    const deleting = this._deleteSessionNow(id, expectedOwnerId);
+    trackSessionRequest(_sessionDeletes, id, deleting.then(() => {}, () => {}));
+    return deleting;
+  },
+
+  async _deleteSessionNow(id, expectedOwnerId) {
     // BUG-251 (#382 review): after this page's own upload of it, if one is on
     // its way (completed, then undone at once; or sent by a pull). Sent first, the delete found
     // no row and was confirmed; the upload landing after it put the row back,

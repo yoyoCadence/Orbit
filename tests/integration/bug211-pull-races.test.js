@@ -10,7 +10,7 @@
  * not be written), at the end.
  * Real storage.js; the Supabase client is faked.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockGetSession = vi.hoisted(() => vi.fn(() => Promise.resolve({ data: { session: null } })));
 const mockFrom = vi.hoisted(() => vi.fn());
@@ -19,7 +19,7 @@ vi.mock('../../pwa/js/supabase.js', () => ({
 }));
 
 import { storage, db, OwnerSessionChangedError } from '../../pwa/js/storage.js';
-import { clearSessionDeletion, recordSessionDeletion } from '../../pwa/js/platform/sessionDeletionLog.js';
+import { clearSessionDeletion, recordSessionDeletion, recordSessionDeletionRemoteConfirmed } from '../../pwa/js/platform/sessionDeletionLog.js';
 
 const PREFIX = 'yoyo_';
 const OWNER = 'user-abc';
@@ -50,8 +50,8 @@ function deferred() {
 function makeServer() {
   const rows = new Map();
   const server = {
-    rows, holdAnswer: null, holdEnergyPush: null, holdDelete: null, deleting: false,
-    insertMode: 'ok', heldInserts: [], inserts: [], queried: false,
+    rows, holdAnswer: null, holdEnergyPush: null, holdDelete: null, deleting: false, deleteFails: false,
+    insertMode: 'ok', heldInserts: [], inserts: [], deletes: [], queried: false,
   };
   const sessions = () => {
     let op = 'select';
@@ -85,8 +85,13 @@ function makeServer() {
       then: (resolve, reject) => {
         if (op !== 'delete') return Promise.resolve({ data: null, error: null }).then(resolve, reject);
         server.deleting = true;
+        server.deletes.push(filters.id);
         return (server.holdDelete ? server.holdDelete.promise : Promise.resolve())
-          .then(() => { rows.delete(filters.id); return { data: null, error: null }; })
+          .then(() => {
+            if (server.deleteFails) return { data: null, error: new Error('offline') };
+            rows.delete(filters.id);
+            return { data: null, error: null };
+          })
           .then(resolve, reject);
       },
     };
@@ -876,5 +881,133 @@ describe('BUG-251 (#382 review): a session undone while its upload is still on i
     server.insertMode = 'ok';
     await db.loadFromRemote(OWNER);
     expect(ids(lsGet('sessions'))).toEqual([]);
+  });
+});
+
+describe('BUG-252 (#384 review): a sync that leaves an undone session\'s delete until its upload answers', () => {
+  // Module state: an upload left on its way would hold the next test's delete.
+  afterEach(() => server.heldInserts.splice(0).forEach(answer => answer(true)));
+
+  /** s1 completed here, its upload held. */
+  async function uploading() {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'hold';
+    storage.saveSessions([...memory, makeSession()], OWNER);
+    await flush();
+  }
+
+  /** A sync, as _reportSyncResult reads it: the summary once `backfilled` settles. */
+  function syncReported() {
+    const reported = { summary: null };
+    reported.done = db.loadFromRemote(OWNER)
+      .then(({ backfilled }) => backfilled)
+      .then(() => { reported.summary = storage.getPendingSyncSummary(OWNER); });
+    return reported;
+  }
+
+  it('undone here: the result is read once the undo\'s delete is confirmed, not before (#384: one deletion not sent)', async () => {
+    await uploading();
+    // The undo, as sessionFlow.js does it: its delete waits for the upload; confirmed, the entry is marked.
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    storage.saveSessions(storage.getSessions({ forPage: true }).filter(session => session.id !== 's1'), OWNER);
+    const undoDelete = db.deleteSession('s1', OWNER).then(confirmed => {
+      if (confirmed) recordSessionDeletionRemoteConfirmed(OWNER, 's1', new Date().toISOString());
+    });
+    await flush();
+    const sync = syncReported();
+    for (let i = 0; i < 5; i += 1) await flush();
+    expect(sync.summary).toBeNull();                       // waiting for the upload, then the delete
+    expect(server.deleting).toBe(false);
+    server.heldInserts.shift()();                          // the upload answers
+    await sync.done;
+    await undoDelete;
+    expect(sync.summary.deletions).toBe(0);
+    expect(server.deletes).toEqual(['s1']);                // the undo's; the pull sent none
+    expect(server.rows.has('s1')).toBe(false);
+  });
+
+  it('undone in another page (no delete on its way here): this pull sends it once the upload answers, then the result is read', async () => {
+    await uploading();
+    // Another page's undo: the log and the cache are shared; its delete, sent before this upload landed, not confirmed.
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    lsSet('sessions', []);
+    const sync = syncReported();
+    for (let i = 0; i < 5; i += 1) await flush();
+    expect(sync.summary).toBeNull();
+    expect(server.deleting).toBe(false);                  // not before the upload lands
+    server.heldInserts.shift()();
+    await sync.done;
+    expect(server.deletes).toEqual(['s1']);
+    expect(server.rows.has('s1')).toBe(false);
+    expect(sync.summary.deletions).toBe(0);
+  });
+
+  it('...confirmed there while this upload was on its way: deleted again once it lands (it may have landed after)', async () => {
+    await uploading();
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    lsSet('sessions', []);
+    const sync = syncReported();
+    for (let i = 0; i < 5; i += 1) await flush();
+    recordSessionDeletionRemoteConfirmed(OWNER, 's1', '2026-07-17T01:00:01.000Z');   // the other page's delete: no row yet
+    server.heldInserts.shift()();                          // lands after it
+    await sync.done;
+    expect(server.deletes).toEqual(['s1']);
+    expect(server.rows.has('s1')).toBe(false);
+  });
+
+  it('...its upload failing: the delete still goes', async () => {
+    await uploading();
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    lsSet('sessions', []);
+    const sync = syncReported();
+    await flush();
+    server.heldInserts.shift()(true);
+    await sync.done;
+    expect(server.deletes).toEqual(['s1']);
+    expect(sync.summary.deletions).toBe(0);
+  });
+
+  it('...signed out when the upload answers: not sent; the result reports it, the next pull sends it', async () => {
+    await uploading();
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    lsSet('sessions', []);
+    const sync = syncReported();
+    await flush();
+    mockGetSession.mockResolvedValueOnce({ data: { session: null } });
+    server.heldInserts.shift()();
+    await sync.done;
+    expect(server.deletes).toEqual([]);
+    expect(sync.summary.deletions).toBe(1);
+    server.insertMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(server.deletes).toEqual(['s1']);
+    expect(storage.getPendingSyncSummary(OWNER).deletions).toBe(0);
+  });
+
+  it('...the delete failing (an error): the result is still read, reporting it as not sent', async () => {
+    await uploading();
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    lsSet('sessions', []);
+    server.deleteFails = true;
+    const sync = syncReported();
+    await flush();
+    server.heldInserts.shift()();
+    await sync.done;                                       // `backfilled` does not reject
+    expect(server.deletes).toEqual(['s1']);
+    expect(sync.summary.deletions).toBe(1);
+    expect(console.warn).toHaveBeenCalledWith('Could not delete an undone session after its upload:', expect.any(Error));
+  });
+
+  it('an upload whose handling threw (the cache not a list) does not stop the undo\'s delete', async () => {
+    await uploading();
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    storage.saveSessions(storage.getSessions({ forPage: true }).filter(session => session.id !== 's1'), OWNER);
+    const deleting = db.deleteSession('s1', OWNER).then(value => ({ value }), error => ({ error: String(error) }));
+    await flush();
+    localStorage.setItem(`${PREFIX}sessions`, '{}');      // not a list: the upload's handling throws
+    server.heldInserts.shift()();                          // lands
+    expect(await deleting).toEqual({ value: true });
+    expect(server.rows.has('s1')).toBe(false);
   });
 });
