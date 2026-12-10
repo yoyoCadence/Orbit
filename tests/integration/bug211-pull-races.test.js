@@ -805,4 +805,76 @@ describe('BUG-251 (#382 review): a session undone while its upload is still on i
     await flush();
     expect(ids(lsGet(PENDING)?.value)).toEqual(['s1']);
   });
+
+  /** s1 completed here, its upload held (#1); a pull then sends it again (#2), both held (#383 review, W0). */
+  async function twoUploads() {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'hold';
+    storage.saveSessions([...memory, makeSession()], OWNER);   // #1, its save's
+    await flush();
+    await db.loadFromRemote(OWNER);                             // #2, the pull's
+    await vi.waitFor(() => expect(server.heldInserts).toHaveLength(2));
+    expect(server.inserts).toEqual(['s1', 's1']);
+    return server.heldInserts.splice(0, 2);
+  }
+
+  /** Undone once one of the two answered; the other lands only after. */
+  async function undoneBetween(answeredFirst, landingLast) {
+    answeredFirst();
+    await flush();
+    await flush();
+    const undone = undoHere(storage.getSessions({ forPage: true }), 's1');
+    await flush();
+    await flush();
+    expect(server.deleting).toBe(false);                      // waiting for the other one
+    landingLast();
+    await undone;
+    server.insertMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(server.rows.has('s1')).toBe(false);
+    expect(ids(lsGet('sessions'))).toEqual([]);
+  }
+
+  it('...two on their way (a save\'s, then a pull\'s): the delete waits for both, the save\'s landing last (#383 review, W2)', async () => {
+    const [saves, pulls] = await twoUploads();
+    await undoneBetween(pulls, saves);
+  });
+
+  it('...two on their way: the pull\'s landing last (#383 review, W1)', async () => {
+    const [saves, pulls] = await twoUploads();
+    await undoneBetween(saves, pulls);
+  });
+
+  it('...two on their way when undone: the delete waits for the last to answer', async () => {
+    const [saves, pulls] = await twoUploads();
+    const undone = undoHere(storage.getSessions({ forPage: true }), 's1');
+    await flush();
+    saves();
+    await flush();
+    await flush();
+    expect(server.deleting).toBe(false);                      // the pull's still on its way
+    pulls();
+    await undone;
+    expect(server.rows.has('s1')).toBe(false);
+  });
+
+  it('...a pull started meanwhile does not wait for that upload: it skips the delete, the undo sends it (#383 review, W3)', async () => {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'hold';
+    storage.saveSessions([...memory, makeSession()], OWNER);
+    await flush();
+    const undone = undoHere(storage.getSessions({ forPage: true }), 's1');
+    await flush();
+    await db.loadFromRemote(OWNER);                             // done before the upload answers
+    expect(server.deleting).toBe(false);
+    expect(ids(lsGet('sessions'))).toEqual([]);
+    server.heldInserts.shift()();
+    await undone;
+    expect(server.rows.has('s1')).toBe(false);
+    server.insertMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(ids(lsGet('sessions'))).toEqual([]);
+  });
 });

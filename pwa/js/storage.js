@@ -483,17 +483,25 @@ function sessionSnapshot(ownerId) {
  * pull waits for those it leaves waiting before its sync result is read (or
  * the result would report them as not sent: #339 review). BUG-251: an undo's
  * delete waits for its session's (deleteSession), a pull's backfill too.
+ * #383 review: all of them, a set per id: a save's still on its way when a
+ * pull sends it again, the delete waited only for the last one started.
  */
 const _sessionInserts = new Map();
 
 /** Records `upload` (one that does not reject) as the session's, until it ends; returns it. */
 function trackSessionInsert(sessionId, upload) {
   const tracked = upload.finally(() => {
-    if (_sessionInserts.get(sessionId) === tracked) _sessionInserts.delete(sessionId);
+    const uploads = _sessionInserts.get(sessionId);
+    uploads?.delete(tracked);
+    if (uploads && !uploads.size) _sessionInserts.delete(sessionId);
   });
-  _sessionInserts.set(sessionId, tracked);
+  if (!_sessionInserts.has(sessionId)) _sessionInserts.set(sessionId, new Set());
+  _sessionInserts.get(sessionId).add(tracked);
   return tracked;
 }
+
+/** This page's uploads of the session still on their way. */
+const sessionInsertsOf = sessionId => [...(_sessionInserts.get(sessionId) ?? [])];
 
 /**
  * BUG-211 (#339 review): once the server has answered, and before the pull
@@ -1187,6 +1195,39 @@ const xpSendCounts = ownerId => {
   return _xpSends.get(ownerId);
 };
 
+// BUG-243: the pages of this browser share the events waiting (localStorage),
+// not their calls: another page's call applied by the server, its answer not
+// back, has a pull here count its events twice (the server's total and those
+// waiting); one applied after the queries read and answered before the pull
+// writes, not at all. So a call holds the owner's lock (Web Locks, shared by
+// the browser's pages) from its first call to its last answer, and a pull
+// holds it, shared, from its queries to their answers, reading then the
+// events waiting (pulledTotalXP). Waiting longer than this (a call or query
+// that does not end), or without Web Locks, each goes on without it, as before.
+const XP_LOCK_WAIT_MS = 10000;
+
+/** Runs `task(held)` holding the owner's XP lock (see above), or without it (held false). */
+async function withXpLock(ownerId, mode, task) {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  const { AbortController } = globalThis;
+  if (typeof locks?.request !== 'function' || typeof AbortController !== 'function') return task(false);
+  const waiting = new AbortController();
+  const timer = setTimeout(() => waiting.abort(), XP_LOCK_WAIT_MS);
+  let held = false;
+  try {
+    return await locks.request(`orbit-xp-events:${encodeURIComponent(String(ownerId))}`,
+      { mode, signal: waiting.signal }, () => {
+        held = true;
+        clearTimeout(timer);
+        return task(true);
+      });
+  } catch (error) {
+    if (held) throw error;   // the task's own
+    clearTimeout(timer);
+    return task(false);      // waited too long, or no lock could be requested
+  }
+}
+
 function storedXpEvents(ownerId) {
   const stored = get(ownerSyncPendingKey(XP_EVENTS_PENDING_KEY, ownerId));
   if (stored?.ownerId !== ownerId || !stored.events || typeof stored.events !== 'object') return {};
@@ -1295,6 +1336,10 @@ function forgetXpEvents(ownerId, sent) {
  * waiting or not yet: the cache's total is kept, which holds them, and the
  * next pull brings the other devices' gains. Until 021 is applied, the
  * server's, as before (the uploads carry the total).
+ * BUG-243: with the lock held for the queries (`queried.events`, those waiting
+ * at their answers), no page's call ran while they did: those, the answer
+ * does not hold, even sent since by another page (gone from those waiting
+ * now); nor those recorded since. Without it, another page's may be in it.
  */
 function pulledTotalXP(ownerId, serverTotal, queried, cachedUser) {
   if (_xpEventsRpcMissing) return serverTotal;
@@ -1303,7 +1348,8 @@ function pulledTotalXP(ownerId, serverTotal, queried, cachedUser) {
     || now.started !== now.settled;
   if (sentMeanwhile && cachedUser && Number.isFinite(cachedUser.totalXP)) return cachedUser.totalXP;
   let total = Number.isFinite(serverTotal) ? serverTotal : 0;
-  for (const delta of pendingXpEvents(ownerId).values()) total += delta;
+  const events = new Map([...(queried.events ?? []), ...pendingXpEvents(ownerId)]);
+  for (const delta of events.values()) total += delta;
   return Math.max(0, total);
 }
 
@@ -1920,14 +1966,19 @@ export const db = {
     const queriedWith = sessionSnapshot(userId);
     const queriedTasks = taskSnapshot(userId);   // BUG-214
     const queriedEnergy = energySnapshot(userId);   // BUG-218
-    const queriedXp = { ...xpSendCounts(userId) };   // BUG-207C
-    const [profileRes, tasksRes, sessionsRes, energyRes] = await Promise.all([
-      supabase.from('profiles').select('*').eq('user_id', userId).single(),
-      supabase.from('tasks').select('*').eq('user_id', userId).order('created_at'),
-      supabase.from('sessions').select('*').eq('user_id', userId)
-        .order('completed_at', { ascending: false }),
-      supabase.from('energy').select('*').eq('user_id', userId).single(),
-    ]);
+    let queriedXp;   // BUG-207C
+    const [profileRes, tasksRes, sessionsRes, energyRes] = await withXpLock(userId, 'shared', async held => {
+      queriedXp = { ...xpSendCounts(userId) };
+      const answers = await Promise.all([
+        supabase.from('profiles').select('*').eq('user_id', userId).single(),
+        supabase.from('tasks').select('*').eq('user_id', userId).order('created_at'),
+        supabase.from('sessions').select('*').eq('user_id', userId)
+          .order('completed_at', { ascending: false }),
+        supabase.from('energy').select('*').eq('user_id', userId).single(),
+      ]);
+      if (held) queriedXp.events = pendingXpEvents(userId);   // BUG-243
+      return answers;
+    });
 
     // Reward reconciliation treats this pull as authoritative. Never let a
     // partial query failure look like a complete snapshot: stale profile XP
@@ -1983,6 +2034,11 @@ export const db = {
 
     await Promise.allSettled(Object.entries(sessionDeletionLog).map(async ([sessionId, entry]) => {
       if (entry.remoteConfirmedAt) return;
+      // #383 review: not one this page is still uploading. Its undo's delete
+      // goes once that upload answers (deleteSession); waited for here, the
+      // pull wrote nothing until then (no fetch has a timeout). The next pull
+      // sends it if that one did not.
+      if (_sessionInserts.has(sessionId)) return;
       recordSessionDeletionAttempt(userId, sessionId, new Date().toISOString());
       const confirmed = await this.deleteSession(sessionId, userId);
       if (confirmed) {
@@ -2133,7 +2189,7 @@ export const db = {
     // cache marks (its list not written, storage full): the sync status counts
     // it until its upload answers (BUG-221), so the caller reading it when this
     // settles would report one sent a moment later as failed (#361 review).
-    const uploading = changed.added.map(s => _sessionInserts.get(s.id)).filter(Boolean);
+    const uploading = changed.added.flatMap(s => sessionInsertsOf(s.id));
     return { backfilled: Promise.all([...backfills, ...uploading]) };
   },
 
@@ -2159,18 +2215,27 @@ export const db = {
   },
 
   /**
-   * BUG-207C: sends the owner's XP events, at most 200 a call; each confirmed
-   * one goes. `{ wholeRow: true }` when the server cannot take them: 021 is
-   * not applied (PGRST202), or the account has no profile row (P0002), which
-   * the whole row creates. False without the owner's session. Throws when a
-   * call fails: they wait for the next upload or pull.
+   * BUG-207C: sends the owner's XP events (`events`, or those waiting), at
+   * most 200 a call; each confirmed one goes. `{ wholeRow: true }` when the
+   * server cannot take them: 021 is not applied (PGRST202), or the account has
+   * no profile row (P0002), which the whole row creates. False without the
+   * owner's session. Throws when a call fails: they wait for the next upload
+   * or pull. BUG-243: holding the owner's XP lock (withXpLock).
    */
-  async sendXpEvents(ownerId, events = pendingXpEvents(ownerId)) {
+  async sendXpEvents(ownerId, events) {
     if (_xpEventsRpcMissing) return { wholeRow: true };
-    if (!events.size) return { wholeRow: false };
+    if (!(events ?? pendingXpEvents(ownerId)).size) return { wholeRow: false };
     if (localStorage.getItem(FLAG_DEV_BACKUP)) return false;   // as upsertProfile
     const session = await this._session();
     if (!ownerId || session?.user?.id !== ownerId) return false;
+    // BUG-243: one page's calls at a time, and none while a pull's queries
+    // run. Those waiting are read once it holds the lock (another page may
+    // have sent them meanwhile); those given (syncProfile's), as given.
+    return withXpLock(ownerId, 'exclusive', () => this._sendXpEventsNow(ownerId, events ?? pendingXpEvents(ownerId)));
+  },
+
+  async _sendXpEventsNow(ownerId, events) {
+    if (!events.size) return { wholeRow: false };
     const counts = xpSendCounts(ownerId);
     counts.started += 1;
     try {
@@ -2314,8 +2379,9 @@ export const db = {
     // its way (completed, then undone at once; or sent by a pull). Sent first, the delete found
     // no row and was confirmed; the upload landing after it put the row back,
     // and with the undo's log entry cleared, the next pull brought it back
-    // here. Its outcome does not matter: either way the delete goes next.
-    await _sessionInserts.get(id);
+    // here. Their outcome does not matter: either way the delete goes next
+    // (#383 review: nor one whose handling threw).
+    await Promise.allSettled(sessionInsertsOf(id));
     const session = await this._session();
     if (!session || !expectedOwnerId || session.user.id !== expectedOwnerId) return false;
     const { error } = await supabase

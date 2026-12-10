@@ -165,6 +165,15 @@ function expectNoOnesCache() {
   expect(lsGet('energy')).toBeNull();
 }
 
+/**
+ * Uploads that never answer: the app closed while they ran. The page goes with
+ * it; here storage.js stays loaded for the next test, which would find them
+ * still on their way (an undo's delete waits for them, BUG-251): they end
+ * after the test (#383 review).
+ */
+const closedUploads = [];
+const appClosedWhileUploading = () => new Promise(resolve => { closedUploads.push(resolve); });
+
 let server;
 beforeEach(() => {
   localStorage.clear();
@@ -176,7 +185,10 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
-afterEach(() => {
+afterEach(async () => {
+  closedUploads.splice(0).forEach(end => end());
+  await flush();
+  await flush();
   vi.restoreAllMocks();
 });
 
@@ -436,7 +448,7 @@ describe('BUG-226: a pull that fails, the session only the cache marked as waiti
 
   it('the pending list fitting once the cache is removed: written then, before its upload settles', async () => {
     cacheOnlySession();
-    server.insertGate = new Promise(() => {});   // the app closed while it uploads
+    server.insertGate = appClosedWhileUploading();   // the app closed while it uploads
     const storageBack = storageFullUntilCacheRemoved();
     await expect(db.loadFromRemote(OWNER)).rejects.toThrow(AccountCacheNotStoredError);
     await flush();
@@ -458,7 +470,7 @@ describe('BUG-226: a pull that fails, the session only the cache marked as waiti
         realSetItem.call(localStorage, `${PREFIX}${PENDING}`, JSON.stringify({ ownerId: OWNER, value: [makeSession('added-meanwhile')] }));
       },
     });
-    server.insertGate = new Promise(() => {});
+    server.insertGate = appClosedWhileUploading();
     const storageBack = storageFullUntilCacheRemoved();
     await expect(db.loadFromRemote(OWNER)).rejects.toThrow(AccountCacheNotStoredError);
     await flush();
@@ -534,8 +546,10 @@ describe('#360 review: a pull that fails, what the pending list holds', () => {
     const page = storage.getSessions({ forPage: true });
     recordSessionDeletion(OWNER, 'own-cacheonly', '2026-12-08T01:00:00.000Z', null);
     storage.saveSessions(page.filter(session => session.id !== 'own-cacheonly'), OWNER);
-    if (await db.deleteSession('own-cacheonly', OWNER)) clearSessionDeletion(OWNER, 'own-cacheonly');
+    // #383 review: the delete waits for the failed pull's upload too (BUG-251).
+    const deleting = db.deleteSession('own-cacheonly', OWNER);
     server.answer(0, false);
+    if (await deleting) clearSessionDeletion(OWNER, 'own-cacheonly');
     await flush();
 
     expect(ids(lsGet(PENDING)?.value)).toEqual([]);
@@ -557,7 +571,7 @@ describe('#360 review: a pull that fails, what the pending list holds', () => {
     lsSet(PENDING, { ownerId: OWNER, value: [makeSession('x1'), makeSession('undone')] });
     recordSessionDeletion(OWNER, 'undone', '2026-12-08T01:00:00.000Z', null);
     server = makeServer({ onSessionsQuery: () => lsSet('user', { id: GUEST, name: 'Guest' }) });
-    server.insertGate = new Promise(() => {});
+    server.insertGate = appClosedWhileUploading();
     const storageBack = storageFullUntilCacheRemoved();
     await expect(db.loadFromRemote(OWNER)).rejects.toThrow(AccountCacheNotStoredError);
     await flush();
