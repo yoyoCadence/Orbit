@@ -98,11 +98,13 @@ function installLocks() {
  * a deferred the profile query waits for once it has read the row; `holdRpc`:
  * one each RPC waits for once it has applied its events; `holdEnergy`: one
  * the energy upload waits for; `holdAvatar`: one the avatar's URL waits for.
+ * `rpcMode` 'lost': the events applied, the answer an error (BUG-252);
+ * `refused`: keys the RPC refuses (rejected).
  */
 function makeServer({ total = 100 } = {}) {
   const server = {
     profile: { user_id: OWNER, name: 'Alice', avatar_url: null, total_xp: total, created_at: '2026-01-01' },
-    ledger: new Map(), calls: [], queries: 0, rpcMode: 'ok', queryFails: false,
+    ledger: new Map(), calls: [], queries: 0, rpcMode: 'ok', queryFails: false, refused: new Set(),
     holdQuery: null, holdRpc: null, holdEnergy: null, holdAvatar: null, energyPushing: false, avatarAsked: false,
   };
   mockRpc.mockImplementation(async (fn, { events }) => {
@@ -110,14 +112,20 @@ function makeServer({ total = 100 } = {}) {
     server.calls.push(events.map(e => ({ ...e })));
     if (server.rpcMode === 'fail') return { data: null, error: { message: 'TypeError: Failed to fetch' } };
     let sum = 0;
+    const counts = { applied: 0, duplicates: 0, rejected: 0 };
     for (const { key, delta } of events) {
-      if (server.ledger.has(key)) continue;
-      server.ledger.set(key, delta);
-      sum += delta;
+      if (server.refused.has(key)) counts.rejected += 1;
+      else if (server.ledger.has(key)) counts.duplicates += 1;
+      else {
+        server.ledger.set(key, delta);
+        sum += delta;
+        counts.applied += 1;
+      }
     }
     server.profile.total_xp = Math.max(0, server.profile.total_xp + sum);
     if (server.holdRpc) await server.holdRpc.promise;
-    return { data: [{ total_xp: server.profile.total_xp, applied: events.length, duplicates: 0, rejected: 0 }], error: null };
+    if (server.rpcMode === 'lost') return { data: null, error: { message: 'TypeError: Failed to fetch' } };
+    return { data: [{ total_xp: server.profile.total_xp, ...counts }], error: null };
   });
   const table = (name, data) => {
     const chain = {
@@ -194,6 +202,25 @@ async function pullHeldBeforeQueries() {
   const pull = tabA.db.loadFromRemote(OWNER);
   await vi.waitFor(() => expect(server.energyPushing).toBe(true));
   return { pull };
+}
+
+/** BUG-252: tab A's pull, its queries answered, held before it writes (by the avatar's URL); `{ pull }`. */
+async function pullAnsweredNotWritten() {
+  server.profile.avatar_url = `${OWNER}/avatar.jpg`;
+  server.holdAvatar = deferred();
+  const pull = tabA.db.loadFromRemote(OWNER);
+  await vi.waitFor(() => expect(server.avatarAsked).toBe(true));
+  return { pull };
+}
+
+/** BUG-252: tab B's call without the lock (a page on the version before BUG-243): `sendXpEvents`'s promise, its call made. */
+async function callWithoutLock() {
+  const { request } = window.navigator.locks;
+  window.navigator.locks.request = () => Promise.reject(new window.DOMException('An older page', 'SecurityError'));
+  const sending = tabB.db.sendXpEvents(OWNER);
+  await vi.waitFor(() => expect(server.calls.length).toBeGreaterThan(0));
+  window.navigator.locks.request = request;
+  return sending;
 }
 
 describe('BUG-243: a pull and another page\'s call for the same events', () => {
@@ -341,6 +368,146 @@ describe('BUG-243: a pull and another page\'s call for the same events', () => {
     tabA.storage.recordXpEvent(OWNER, 'session:s1', 40);
     expect(await tabA.db.sendXpEvents(OWNER)).toEqual({ wholeRow: false });
     await tabA.db.loadFromRemote(OWNER);
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+  });
+});
+
+describe('BUG-252 (#384 review): only the events a call holding the lock had recorded after the answers are added', () => {
+  it('a call without the lock applied before the queries read, answered before the pull writes: counted once', async () => {
+    const { pull } = await pullHeldBeforeQueries();
+    server.profile.avatar_url = `${OWNER}/avatar.jpg`;
+    server.holdAvatar = deferred();
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    server.holdRpc = deferred();
+    const sending = callWithoutLock();
+    await vi.waitFor(() => expect(server.profile.total_xp).toBe(140));   // applied, answer held
+    server.holdEnergy.resolve();
+    await vi.waitFor(() => expect(server.avatarAsked).toBe(true));       // read 140, the 40 still waiting
+    server.holdRpc.resolve();
+    await sending;
+    expect(lsGet(EVENTS)).toBeNull();
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(140);    // #384: 180 (the answer's, and the 40 it waited for)
+    expect(lsGet(`xpEventsConfirmed:${OWNER}`)).toBeNull();
+  });
+
+  it('recorded and sent by another page after the answers, before the pull writes: counted (#384: left out)', async () => {
+    tabB.storage.recordXpEvent(OWNER, 'session:s0', 10);
+    await tabB.db.sendXpEvents(OWNER);                    // before the pull: in the answer
+    const { pull } = await pullAnsweredNotWritten();     // read 110
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    expect(await tabB.db.sendXpEvents(OWNER)).toEqual({ wholeRow: false });
+    expect(lsGet(`xpEventsConfirmed:${OWNER}`)).toMatchObject({
+      ownerId: OWNER, seq: 2, events: { 'session:s0': { seq: 1, delta: 10 }, 'session:s1': { seq: 2, delta: 40 } },
+    });
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(150);    // the 10 once
+  });
+
+  it('a call whose answer was lost, sent again after the answers: the server had them when the queries read; counted once', async () => {
+    const { pull } = await pullHeldBeforeQueries();       // after its own sends
+    server.profile.avatar_url = `${OWNER}/avatar.jpg`;
+    server.holdAvatar = deferred();
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    server.rpcMode = 'lost';
+    await expect(tabB.db.sendXpEvents(OWNER)).rejects.toMatchObject({ message: 'TypeError: Failed to fetch' });
+    expect(server.profile.total_xp).toBe(140);            // applied; still waiting here
+    server.rpcMode = 'ok';
+    server.holdEnergy.resolve();
+    await vi.waitFor(() => expect(server.avatarAsked).toBe(true));       // read 140, the 40 waiting
+    expect(await tabB.db.sendXpEvents(OWNER)).toEqual({ wholeRow: false });   // a duplicate
+    expect(lsGet(EVENTS)).toBeNull();
+    expect(lsGet(`xpEventsConfirmed:${OWNER}`)).toBeNull();
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(140);    // #384: 180
+  });
+
+  it('a batch with an event the server refused is not recorded: which it refused, the answer does not say', async () => {
+    const { pull } = await pullHeldBeforeQueries();
+    server.profile.avatar_url = `${OWNER}/avatar.jpg`;
+    server.holdAvatar = deferred();
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    tabB.storage.recordXpEvent(OWNER, 'session:s2', 30);
+    server.refused.add('session:s2');
+    server.holdEnergy.resolve();
+    await vi.waitFor(() => expect(server.avatarAsked).toBe(true));       // read 100, both waiting
+    expect(await tabB.db.sendXpEvents(OWNER)).toEqual({ wholeRow: false });
+    expect(server.profile.total_xp).toBe(140);
+    expect(lsGet(EVENTS)).toBeNull();                     // both gone, the refused one too
+    server.holdAvatar.resolve();
+    await pull;
+    // #384: 170, the refused 30 too. Left out, as before BUG-243: the next pull brings the 40.
+    expect(tabA.storage.getUser().totalXP).toBe(100);
+    expect(lsGet(`xpEventsConfirmed:${OWNER}`)).toBeNull();
+    server.holdAvatar = null;
+    await tabA.db.loadFromRemote(OWNER);
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+  });
+
+  it('those recorded are dropped after 10 minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T08:00:00Z'));
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    await tabB.db.sendXpEvents(OWNER);
+    vi.setSystemTime(new Date('2026-12-10T08:09:59Z'));
+    tabB.storage.recordXpEvent(OWNER, 'session:s2', 30);
+    await tabB.db.sendXpEvents(OWNER);
+    expect(Object.keys(lsGet(`xpEventsConfirmed:${OWNER}`).events)).toEqual(['session:s1', 'session:s2']);
+    vi.setSystemTime(new Date('2026-12-10T08:10:00Z'));
+    tabB.storage.recordXpEvent(OWNER, 'session:s3', 20);
+    await tabB.db.sendXpEvents(OWNER);
+    expect(lsGet(`xpEventsConfirmed:${OWNER}`)).toMatchObject({
+      seq: 3, events: { 'session:s2': { seq: 2, delta: 30 }, 'session:s3': { seq: 3, delta: 20 } },
+    });
+    expect(lsGet(`xpEventsConfirmed:${OWNER}`).events['session:s1']).toBeUndefined();
+  });
+
+  it('a pull without the lock (it could not be requested): none added, a call holding it may have run while its queries did', async () => {
+    const { pull } = await pullHeldBeforeQueries();       // after its own sends
+    server.profile.avatar_url = `${OWNER}/avatar.jpg`;
+    server.holdAvatar = deferred();
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    server.holdRpc = deferred();
+    const sending = tabB.db.sendXpEvents(OWNER);          // holds the lock: applied, answer held
+    await vi.waitFor(() => expect(server.profile.total_xp).toBe(140));
+    const { request } = window.navigator.locks;
+    window.navigator.locks.request = () => Promise.reject(new window.DOMException('No locks here', 'SecurityError'));
+    server.holdEnergy.resolve();
+    await vi.waitFor(() => expect(server.avatarAsked).toBe(true));       // read 140 without the lock
+    window.navigator.locks.request = request;
+    server.holdRpc.resolve();
+    await sending;                                        // recorded after the answers, gone from those waiting
+    expect(lsGet(`xpEventsConfirmed:${OWNER}`).seq).toBe(1);
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+  });
+
+  it('a call that fails is not made again without the lock', async () => {
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    server.rpcMode = 'fail';
+    await expect(tabB.db.sendXpEvents(OWNER)).rejects.toMatchObject({ message: 'TypeError: Failed to fetch' });
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it('without Web Locks (as before BUG-243), a call applied before the queries read: counted once', async () => {
+    delete window.navigator.locks;
+    const { pull } = await pullHeldBeforeQueries();
+    server.profile.avatar_url = `${OWNER}/avatar.jpg`;
+    server.holdAvatar = deferred();
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    server.holdRpc = deferred();
+    const sending = tabB.db.sendXpEvents(OWNER);
+    await vi.waitFor(() => expect(server.profile.total_xp).toBe(140));
+    server.holdEnergy.resolve();
+    await vi.waitFor(() => expect(server.avatarAsked).toBe(true));
+    server.holdRpc.resolve();
+    await sending;
+    server.holdAvatar.resolve();
+    await pull;
     expect(tabA.storage.getUser().totalXP).toBe(140);
   });
 });
