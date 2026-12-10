@@ -71,7 +71,12 @@ function makeServer() {
         if (server.insertMode === 'fail') return Promise.resolve({ data: null, error: new Error('offline') });
         if (server.insertMode === 'hold') {
           const reply = deferred();
-          server.heldInserts.push(() => { rows.set(row.id, row); reply.resolve({ data: null, error: null }); });
+          // Released: it lands; `failed`: its answer is an error (offline), as if it never reached the server.
+          server.heldInserts.push((failed = false) => {
+            if (failed) return reply.resolve({ data: null, error: new Error('offline') });
+            rows.set(row.id, row);
+            return reply.resolve({ data: null, error: null });
+          });
           return reply.promise;
         }
         rows.set(row.id, row);
@@ -727,5 +732,77 @@ describe('BUG-212: a session only the cache marks as waiting (the pending list c
 
     expect(ids(lsGet(PENDING)?.value)).toEqual(['cached']);
     expect(server.inserts).toEqual([]);
+  });
+});
+
+describe('BUG-251 (#382 review): a session undone while its upload is still on its way', () => {
+  it('the delete waits for the upload: landing after it, the upload would have put the session back', async () => {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'hold';
+    storage.saveSessions([...memory, makeSession()], OWNER);
+    await flush();
+    const undone = undoHere(storage.getSessions({ forPage: true }), 's1');
+    await flush();
+    expect(server.deleting).toBe(false);
+    server.heldInserts.shift()();
+    await undone;
+
+    expect(server.rows.has('s1')).toBe(false);
+    server.insertMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(ids(lsGet('sessions'))).toEqual([]);
+  });
+
+  it('...its upload failing: not queued again (already so: taken from the cache, where it is gone)', async () => {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'hold';
+    storage.saveSessions([...memory, makeSession()], OWNER);
+    await flush();
+    const undone = undoHere(storage.getSessions({ forPage: true }), 's1');
+    await flush();
+    server.heldInserts.shift()(true);
+    await undone;
+    await flush();
+
+    expect(lsGet(PENDING)).toBeNull();
+    server.insertMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(server.inserts).toEqual(['s1']);
+    expect(server.rows.has('s1')).toBe(false);
+    expect(ids(lsGet('sessions'))).toEqual([]);
+  });
+
+  it('...one a pull is sending (it was waiting): the delete waits for that upload too', async () => {
+    lsSet('sessions', [makeSession({ _syncPending: true })]);
+    lsSet(PENDING, { ownerId: OWNER, value: [makeSession()] });
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'hold';
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.heldInserts).toHaveLength(1));
+    const undone = undoHere(memory, 's1');
+    await flush();
+    expect(server.deleting).toBe(false);
+    server.heldInserts.shift()();
+    await undone;
+    await pull;
+
+    expect(server.rows.has('s1')).toBe(false);
+    server.insertMode = 'ok';
+    await db.loadFromRemote(OWNER);
+    expect(ids(lsGet('sessions'))).toEqual([]);
+  });
+
+  it('...a failed upload of one not undone is still queued', async () => {
+    lsSet('sessions', []);
+    const memory = storage.getSessions({ forPage: true });
+    server.insertMode = 'hold';
+    storage.saveSessions([...memory, makeSession()], OWNER);
+    await flush();
+    server.heldInserts.shift()(true);
+    await flush();
+    await flush();
+    expect(ids(lsGet(PENDING)?.value)).toEqual(['s1']);
   });
 });

@@ -278,13 +278,16 @@ function writeOwnerPendingSnapshot(baseKey, ownerId, pending) {
  * the first write since the read moves the key away from the recorded one.
  * One whose new value is the recorded one is a write this page read, its
  * event late; so is one from another value (#382 Codex review: events queued
- * before the read, 3 then 5 with 5 read, dropped it at 3). Not told apart: an
- * A→B→A that tab wrote before this page's read, its events late (it goes).
- * `key` null, that tab cleared storage: those whose key no longer reads as
- * the recorded one go.
+ * before the read, 3 then 5 with 5 read, dropped it at 3). `key` null, that
+ * tab cleared storage: those whose key no longer reads as the recorded one go.
+ * Not told apart (#382 review): an A→B→A that tab wrote before this page's
+ * read, its events late (the record goes); a clear after the read, then the
+ * recorded one written back, the clear's event handled only after that write
+ * (it stays: its events read as a clear before the read). Only localStorage's
+ * events (as app.js's listeners).
  */
 function forgetUnstoredSnapshotsWrittenElsewhere(event) {
-  if (!_unstoredSnapshots.size) return;
+  if (!_unstoredSnapshots.size || event.storageArea !== localStorage) return;
   if (event.key === null) {
     for (const [key, unstored] of _unstoredSnapshots) {
       if (!isSnapshotAsSent(get(key), unstored.stored)) _unstoredSnapshots.delete(key);
@@ -478,9 +481,19 @@ function sessionSnapshot(ownerId) {
 /**
  * The uploads `saveSessions()` has started and not finished, by session id: a
  * pull waits for those it leaves waiting before its sync result is read (or
- * the result would report them as not sent: #339 review).
+ * the result would report them as not sent: #339 review). BUG-251: an undo's
+ * delete waits for its session's (deleteSession), a pull's backfill too.
  */
 const _sessionInserts = new Map();
+
+/** Records `upload` (one that does not reject) as the session's, until it ends; returns it. */
+function trackSessionInsert(sessionId, upload) {
+  const tracked = upload.finally(() => {
+    if (_sessionInserts.get(sessionId) === tracked) _sessionInserts.delete(sessionId);
+  });
+  _sessionInserts.set(sessionId, tracked);
+  return tracked;
+}
 
 /**
  * BUG-211 (#339 review): once the server has answered, and before the pull
@@ -2098,7 +2111,7 @@ export const db = {
 
     // Boot does not wait for these inserts; callers that report sync status
     // await `backfilled` before reading the pending queue.
-    const backfills = sessionsToBackfill.map(s => this.insertSession(s, userId)
+    const backfills = sessionsToBackfill.map(s => trackSessionInsert(s.id, this.insertSession(s, userId)
       .then(inserted => {
         if (inserted) clearSessionSyncPending(s.id, userId);
       })
@@ -2111,7 +2124,7 @@ export const db = {
         // later pull and undone meanwhile, its upload failing here only now,
         // it came back).
         markSessionSyncPending(notStored && !listedNow.has(s.id) ? s : s.id, userId);
-      }));
+      })));
     // BUG-224 (#355 review): sent even when the pull fails below: they are
     // this account's own (its pending list, or its cache as the pull started),
     // and one only the cache marked as waiting is in neither any more.
@@ -2297,6 +2310,12 @@ export const db = {
   },
 
   async deleteSession(id, expectedOwnerId) {
+    // BUG-251 (#382 review): after this page's own upload of it, if one is on
+    // its way (completed, then undone at once; or sent by a pull). Sent first, the delete found
+    // no row and was confirmed; the upload landing after it put the row back,
+    // and with the undo's log entry cleared, the next pull brought it back
+    // here. Its outcome does not matter: either way the delete goes next.
+    await _sessionInserts.get(id);
     const session = await this._session();
     if (!session || !expectedOwnerId || session.user.id !== expectedOwnerId) return false;
     const { error } = await supabase
@@ -2743,18 +2762,14 @@ export const storage = {
       ...merged.filter(session => session?._syncPending === true),
     ].filter(session => !deleted.has(session?.id)));
     s.filter(ns => newIds.has(ns.id)).forEach(ns => {
-      const upload = db.insertSession(ns, ownerId)
+      trackSessionInsert(ns.id, db.insertSession(ns, ownerId)
         .then(inserted => {
           if (inserted) clearSessionSyncPending(ns.id, ownerId);
         })
         .catch(err => {
           console.error(err);
           markSessionSyncPending(ns.id, ownerId);
-        })
-        .finally(() => {
-          if (_sessionInserts.get(ns.id) === upload) _sessionInserts.delete(ns.id);
-        });
-      _sessionInserts.set(ns.id, upload);
+        }));
     });
     return stored;
   },

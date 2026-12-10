@@ -675,7 +675,7 @@ describe('BUG-207C: storage full', () => {
     if (value === null) localStorage.removeItem(PREFIX + key);
     else lsSet(key, value);
     const send = () => window.dispatchEvent(new window.StorageEvent('storage', {
-      key: PREFIX + key, oldValue, newValue: value === null ? null : JSON.stringify(value),
+      key: PREFIX + key, oldValue, newValue: value === null ? null : JSON.stringify(value), storageArea: localStorage,
     }));
     if (queued) return send;
     send();
@@ -699,8 +699,13 @@ describe('BUG-207C: storage full', () => {
   it('...another tab wrote one since, then the stored one again (A, B, A): the pull sends that, not this page\'s (BUG-250)', async () => {
     const energyKey = `energySyncPending:${OWNER}`;
     const stored = await energyNotStoredOverFive();
-    writtenByAnotherTab(energyKey, { ...stored, value: { ...stored.value, currentEnergy: 3 } });
-    writtenByAnotherTab(energyKey, stored);
+    // Both written before their events reach this page (#382 review: sent one
+    // by one, the key read as 3 at the first, a rule reading the key passed).
+    const late = [
+      writtenByAnotherTab(energyKey, { ...stored, value: { ...stored.value, currentEnergy: 3 } }, { queued: true }),
+      writtenByAnotherTab(energyKey, stored, { queued: true }),
+    ];
+    late.forEach(send => send());
     signedIn();
     await db.loadFromRemote(OWNER);
     expect(server.energyUpserts.map(row => row.current_energy)).toEqual([5]);
@@ -721,11 +726,15 @@ describe('BUG-207C: storage full', () => {
     const stored = await energyNotStoredOverFive();
     writtenByAnotherTab(energyKey, stored);
     window.dispatchEvent(new window.StorageEvent('storage', {
-      key: `${PREFIX}${PROFILE_PENDING}`, oldValue: JSON.stringify(stored), newValue: null,
+      key: `${PREFIX}${PROFILE_PENDING}`, oldValue: JSON.stringify(stored), newValue: null, storageArea: localStorage,
     }));
     // Not this app's: another prefix, as long as this one.
     window.dispatchEvent(new window.StorageEvent('storage', {
-      key: `other${energyKey}`, oldValue: JSON.stringify(stored), newValue: null,
+      key: `other${energyKey}`, oldValue: JSON.stringify(stored), newValue: null, storageArea: localStorage,
+    }));
+    // Not localStorage's: sessionStorage's, the same key.
+    window.dispatchEvent(new window.StorageEvent('storage', {
+      key: PREFIX + energyKey, oldValue: JSON.stringify(stored), newValue: null, storageArea: sessionStorage,
     }));
     signedIn();
     await db.loadFromRemote(OWNER);
@@ -750,7 +759,7 @@ describe('BUG-207C: storage full', () => {
     await flush();
     vi.mocked(Storage.prototype.setItem).mockRestore();
     late.forEach(send => send());
-    window.dispatchEvent(new window.StorageEvent('storage', { key: null }));   // a clear before the read, late too
+    window.dispatchEvent(new window.StorageEvent('storage', { key: null, storageArea: localStorage }));   // a clear before the read, late too
     signedIn();
     await db.loadFromRemote(OWNER);
     expect(server.energyUpserts.map(row => row.current_energy)).toEqual([25]);
@@ -782,7 +791,7 @@ describe('BUG-207C: storage full', () => {
     const energyKey = `energySyncPending:${OWNER}`;
     const stored = await energyNotStoredOverFive();
     localStorage.clear();
-    window.dispatchEvent(new window.StorageEvent('storage', { key: null, newValue: null }));
+    window.dispatchEvent(new window.StorageEvent('storage', { key: null, newValue: null, storageArea: localStorage }));
     lsSet('user', { id: OWNER, name: 'Alice', totalXP: 100 });
     writtenByAnotherTab(energyKey, stored);
     signedIn();
