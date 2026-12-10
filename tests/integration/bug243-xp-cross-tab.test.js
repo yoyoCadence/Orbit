@@ -1,0 +1,346 @@
+// @vitest-environment jsdom
+/**
+ * BUG-243: two pages (tabs) of one browser share the XP events waiting
+ * (localStorage), not their calls. A call holds the owner's lock (Web Locks)
+ * from its first call to its last answer, and a pull holds it, shared, from
+ * its queries to their answers: another page's call applied, its answer not
+ * back, is no longer counted twice by a pull here; nor one applied after the
+ * queries read, answered before the pull writes, left out.
+ * Two copies of the real storage.js share jsdom's localStorage and a fake
+ * Web Locks (jsdom has none); the Supabase client is faked, its RPC applying
+ * the events as 021 does (each key once per account).
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const mockGetSession = vi.hoisted(() => vi.fn());
+const mockFrom = vi.hoisted(() => vi.fn());
+const mockRpc = vi.hoisted(() => vi.fn());
+const mockStorageFrom = vi.hoisted(() => vi.fn());
+vi.mock('../../pwa/js/supabase.js', () => ({
+  supabase: { auth: { getSession: mockGetSession }, from: mockFrom, rpc: mockRpc, storage: { from: mockStorageFrom } },
+}));
+
+const PREFIX = 'yoyo_';
+const OWNER = 'user-abc';
+const EVENTS = `xpEventsPending:${OWNER}`;
+const LOCK = `orbit-xp-events:${OWNER}`;
+const lsGet = key => { try { return JSON.parse(localStorage.getItem(PREFIX + key)); } catch { return null; } };
+const lsSet = (key, val) => localStorage.setItem(PREFIX + key, JSON.stringify(val));
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+/**
+ * Web Locks as the spec has them, for one window: requests per name granted
+ * in order, shared ones together; a waiting one aborted by its signal.
+ */
+function installLocks() {
+  const names = new Map();
+  const state = name => {
+    if (!names.has(name)) names.set(name, { held: [], waiting: [] });
+    return names.get(name);
+  };
+  const pump = name => {
+    const lock = state(name);
+    while (lock.waiting.length) {
+      const next = lock.waiting[0];
+      const free = next.mode === 'shared' ? lock.held.every(mode => mode === 'shared') : !lock.held.length;
+      if (!free) return;
+      lock.waiting.shift();
+      next.grant();
+    }
+  };
+  const locks = {
+    request(name, options, callback) {
+      if (typeof options === 'function') [callback, options] = [options, {}];
+      const mode = options.mode ?? 'exclusive';
+      const lock = state(name);
+      return new Promise((resolve, reject) => {
+        if (options.signal?.aborted) {
+          reject(new window.DOMException('The request was aborted.', 'AbortError'));
+          return;
+        }
+        const entry = { mode };
+        const abort = () => {
+          const at = lock.waiting.indexOf(entry);
+          if (at < 0) return;
+          lock.waiting.splice(at, 1);
+          reject(new window.DOMException('The request was aborted.', 'AbortError'));
+          pump(name);
+        };
+        options.signal?.addEventListener('abort', abort, { once: true });
+        entry.grant = () => {
+          options.signal?.removeEventListener('abort', abort);
+          lock.held.push(mode);
+          const release = () => {
+            lock.held.splice(lock.held.indexOf(mode), 1);
+            pump(name);
+          };
+          Promise.resolve()
+            .then(() => callback({ name, mode }))
+            .then(value => { release(); resolve(value); }, error => { release(); reject(error); });
+        };
+        lock.waiting.push(entry);
+        pump(name);
+      });
+    },
+  };
+  Object.defineProperty(window.navigator, 'locks', { value: locks, configurable: true });
+  return { held: name => [...state(name).held], waiting: name => state(name).waiting.length };
+}
+
+/**
+ * profiles (one row), the RPC, and empty tasks/sessions/energy. `holdQuery`:
+ * a deferred the profile query waits for once it has read the row; `holdRpc`:
+ * one each RPC waits for once it has applied its events; `holdEnergy`: one
+ * the energy upload waits for; `holdAvatar`: one the avatar's URL waits for.
+ */
+function makeServer({ total = 100 } = {}) {
+  const server = {
+    profile: { user_id: OWNER, name: 'Alice', avatar_url: null, total_xp: total, created_at: '2026-01-01' },
+    ledger: new Map(), calls: [], queries: 0, rpcMode: 'ok', queryFails: false,
+    holdQuery: null, holdRpc: null, holdEnergy: null, holdAvatar: null, energyPushing: false, avatarAsked: false,
+  };
+  mockRpc.mockImplementation(async (fn, { events }) => {
+    expect(fn).toBe('apply_xp_events');
+    server.calls.push(events.map(e => ({ ...e })));
+    if (server.rpcMode === 'fail') return { data: null, error: { message: 'TypeError: Failed to fetch' } };
+    let sum = 0;
+    for (const { key, delta } of events) {
+      if (server.ledger.has(key)) continue;
+      server.ledger.set(key, delta);
+      sum += delta;
+    }
+    server.profile.total_xp = Math.max(0, server.profile.total_xp + sum);
+    if (server.holdRpc) await server.holdRpc.promise;
+    return { data: [{ total_xp: server.profile.total_xp, applied: events.length, duplicates: 0, rejected: 0 }], error: null };
+  });
+  const table = (name, data) => {
+    const chain = {
+      select: () => chain,
+      eq: () => chain,
+      in: () => chain,
+      order: () => Promise.resolve({ data: [], error: null }),
+      single: async () => {
+        if (name !== 'profiles') return { data, error: null };
+        const read = { ...server.profile };
+        server.queries += 1;
+        if (server.holdQuery) await server.holdQuery.promise;
+        if (server.queryFails) return { data: null, error: { message: 'TypeError: Failed to fetch' } };
+        return { data: read, error: null };
+      },
+      upsert: async payload => {
+        if (name === 'profiles') server.profile = { ...server.profile, ...payload };
+        if (name === 'energy' && server.holdEnergy) {
+          server.energyPushing = true;
+          await server.holdEnergy.promise;
+        }
+        return { data: null, error: null };
+      },
+      delete: () => chain,
+      then: (resolve, reject) => Promise.resolve({ data: null, error: null }).then(resolve, reject),
+    };
+    return chain;
+  };
+  mockFrom.mockImplementation(name => table(name, name === 'energy'
+    ? { user_id: OWNER, current_energy: 80, max_energy: 100, last_reset_date: '2026-12-08' }
+    : null));
+  mockStorageFrom.mockImplementation(() => ({
+    createSignedUrl: async path => {
+      server.avatarAsked = true;
+      if (server.holdAvatar) await server.holdAvatar.promise;
+      return { data: { signedUrl: `https://cdn.test/${path}` }, error: null };
+    },
+  }));
+  return server;
+}
+
+/** A page of the app: its own copy of storage.js. */
+async function openTab() {
+  vi.resetModules();
+  return import('../../pwa/js/storage.js');
+}
+
+let locks;
+let server;
+let tabA;
+let tabB;
+
+beforeEach(async () => {
+  localStorage.clear();
+  vi.clearAllMocks();
+  mockGetSession.mockResolvedValue({ data: { session: { user: { id: OWNER } } } });
+  locks = installLocks();
+  server = makeServer();
+  lsSet('user', { id: OWNER, name: 'Alice', totalXP: 100 });
+  tabA = await openTab();
+  tabB = await openTab();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  delete window.navigator.locks;
+});
+
+/** Tab A's pull, held before its queries (by its energy upload); `{ pull }`, not awaited. */
+async function pullHeldBeforeQueries() {
+  lsSet(`energySyncPending:${OWNER}`, { ownerId: OWNER, value: { currentEnergy: 70, maxEnergy: 100, lastResetDate: '2026-12-08' } });
+  server.holdEnergy = deferred();
+  const pull = tabA.db.loadFromRemote(OWNER);
+  await vi.waitFor(() => expect(server.energyPushing).toBe(true));
+  return { pull };
+}
+
+describe('BUG-243: a pull and another page\'s call for the same events', () => {
+  it('a call applied, its answer not back: the pull waits for it, then counts its events once', async () => {
+    const { pull } = await pullHeldBeforeQueries();
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);   // after the pull's own sends
+    server.holdRpc = deferred();
+    const sending = tabB.db.sendXpEvents(OWNER);
+    await vi.waitFor(() => expect(server.profile.total_xp).toBe(140));   // applied, answer held
+    server.holdEnergy.resolve();
+    await flush();
+    await flush();
+    expect(server.queries).toBe(0);                       // not while the call runs
+    expect(locks.waiting(LOCK)).toBe(1);
+    server.holdRpc.resolve();
+    expect(await sending).toEqual({ wholeRow: false });
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(140);    // not 140 + the 40 still waiting
+    expect(lsGet(EVENTS)).toBeNull();
+    expect(server.calls).toEqual([[{ key: 'session:s1', delta: 40 }]]);
+  });
+
+  it('a call made while the queries run waits for their answers; sent before the pull writes, its events still count', async () => {
+    server.profile.avatar_url = `${OWNER}/avatar.jpg`;
+    server.holdQuery = deferred();
+    server.holdAvatar = deferred();
+    const pull = tabA.db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queries).toBe(1));   // read 100
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    const sending = tabB.db.sendXpEvents(OWNER);
+    await flush();
+    await flush();
+    expect(server.calls).toEqual([]);                     // not while the queries run
+    server.holdQuery.resolve();
+    expect(await sending).toEqual({ wholeRow: false });  // sent once they are answered
+    expect(server.profile.total_xp).toBe(140);
+    expect(lsGet(EVENTS)).toBeNull();
+    await vi.waitFor(() => expect(server.avatarAsked).toBe(true));
+    server.holdAvatar.resolve();                          // the pull writes only now
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(140);    // not the 100 it read, without the 40
+  });
+
+  it('this page\'s own call during its pull\'s queries waits for them, then goes (no deadlock)', async () => {
+    server.holdQuery = deferred();
+    const pull = tabA.db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queries).toBe(1));
+    tabA.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    tabA.storage.saveUserLocal({ ...tabA.storage.getUser(), totalXP: 140 });
+    const sending = tabA.db.sendXpEvents(OWNER);
+    await flush();
+    expect(server.calls).toEqual([]);
+    server.holdQuery.resolve();
+    await Promise.all([pull, sending]);
+    expect(server.calls).toEqual([[{ key: 'session:s1', delta: 40 }]]);
+    expect(server.profile.total_xp).toBe(140);
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+    expect(locks.held(LOCK)).toEqual([]);
+  });
+
+  it('two pages\' pulls query together (a shared lock); a call waits for both', async () => {
+    server.holdQuery = deferred();
+    const pullA = tabA.db.loadFromRemote(OWNER);
+    const pullB = tabB.db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.queries).toBe(2));
+    expect(locks.held(LOCK)).toEqual(['shared', 'shared']);
+    tabA.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    const sending = tabA.db.sendXpEvents(OWNER);
+    await flush();
+    expect(server.calls).toEqual([]);
+    server.holdQuery.resolve();
+    await Promise.all([pullA, pullB, sending]);
+    expect(server.calls).toEqual([[{ key: 'session:s1', delta: 40 }]]);
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+  });
+
+  it('a call reads the events waiting once it holds the lock: those another page sent meanwhile are not sent again', async () => {
+    server.holdRpc = deferred();
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    const sendingB = tabB.db.sendXpEvents(OWNER);
+    await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+    const sendingA = tabA.db.sendXpEvents(OWNER);         // reads s1 waiting, waits for the lock
+    await flush();
+    server.holdRpc.resolve();
+    await Promise.all([sendingA, sendingB]);
+    expect(server.calls).toHaveLength(1);
+    expect(lsGet(EVENTS)).toBeNull();
+  });
+
+  it('a call that fails releases the lock: the events wait, the next call and pull go', async () => {
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    server.rpcMode = 'fail';
+    await expect(tabB.db.sendXpEvents(OWNER)).rejects.toMatchObject({ message: 'TypeError: Failed to fetch' });
+    expect(locks.held(LOCK)).toEqual([]);
+    expect(lsGet(EVENTS).events).toEqual({ 'session:s1': 40 });
+    server.rpcMode = 'ok';
+    await tabA.db.loadFromRemote(OWNER);                  // sends them first, then reads
+    expect(server.profile.total_xp).toBe(140);
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+    expect(lsGet(EVENTS)).toBeNull();
+  });
+
+  it('queries that fail release the lock: the pull fails as before, a call then goes', async () => {
+    server.queryFails = true;
+    await expect(tabA.db.loadFromRemote(OWNER)).rejects.toBeTruthy();
+    expect(locks.held(LOCK)).toEqual([]);
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    expect(await tabB.db.sendXpEvents(OWNER)).toEqual({ wholeRow: false });
+    expect(server.profile.total_xp).toBe(140);
+  });
+
+  it('waiting more than 10 s (a call that does not end), a call goes without the lock', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const stuck = deferred();
+    const holding = window.navigator.locks.request(LOCK, () => stuck.promise);   // another page, its call hung
+    tabA.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    const sending = tabA.db.sendXpEvents(OWNER);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(server.calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await sending).toEqual({ wholeRow: false });
+    expect(server.calls).toEqual([[{ key: 'session:s1', delta: 40 }]]);
+    expect(locks.waiting(LOCK)).toBe(0);                  // its request withdrawn
+    stuck.resolve();
+    await holding;
+  });
+
+  it('waiting more than 10 s, a pull queries without the lock, as before', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const stuck = deferred();
+    const holding = window.navigator.locks.request(LOCK, () => stuck.promise);
+    const pull = tabA.db.loadFromRemote(OWNER);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(server.queries).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await pull;
+    expect(server.queries).toBe(1);
+    expect(tabA.storage.getUser().totalXP).toBe(100);
+    stuck.resolve();
+    await holding;
+  });
+
+  it('a lock that cannot be requested (an error, not a wait): the call and the pull go without it', async () => {
+    window.navigator.locks.request = () => Promise.reject(new window.DOMException('No locks here', 'SecurityError'));
+    tabA.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    expect(await tabA.db.sendXpEvents(OWNER)).toEqual({ wholeRow: false });
+    await tabA.db.loadFromRemote(OWNER);
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+  });
+});
