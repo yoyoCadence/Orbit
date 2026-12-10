@@ -511,3 +511,198 @@ describe('BUG-252 (#384 review): only the events a call holding the lock had rec
     expect(tabA.storage.getUser().totalXP).toBe(140);
   });
 });
+
+const CONFIRMED = `xpEventsConfirmed:${OWNER}`;
+const uuid = i => `${String(i).padStart(8, '0')}-1111-4222-8333-444455556666`;
+
+/** Runs `send()`, recording each localStorage write or removal it makes ([key, value | null]). */
+async function recordWrites(send) {
+  const realSet = Storage.prototype.setItem;
+  const realRemove = Storage.prototype.removeItem;
+  const writes = [];
+  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+    if (String(key).startsWith(PREFIX)) writes.push([key, String(value)]);
+    return realSet.call(this, key, value);
+  });
+  const rm = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (key) {
+    if (String(key).startsWith(PREFIX)) writes.push([key, null]);
+    return realRemove.call(this, key);
+  });
+  try { await send(); } finally { set.mockRestore(); rm.mockRestore(); }
+  return writes;
+}
+const snapshotStorage = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+  .map(key => [key, localStorage.getItem(key)]);
+/** localStorage as `base`, then `writes`: what another page sees having received only those. */
+function restoreStorage(base, writes) {
+  localStorage.clear();
+  for (const [key, value] of base) localStorage.setItem(key, value);
+  for (const [key, value] of writes) {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  }
+}
+
+describe('BUG-254 (#385 review): the record, written before the events go; under other interleavings', () => {
+  // A page in another process (Chromium) receives another page's localStorage
+  // writes one at a time: its pull may compute between them.
+  it.each([0, 1, 2])('another page\'s locked call, %i of its writes seen by the pull: still 140', async seen => {
+    const { pull } = await pullAnsweredNotWritten();     // read 100, captured 0
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    const base = snapshotStorage();
+    const writes = await recordWrites(() => tabB.db.sendXpEvents(OWNER));
+    expect(writes.map(([key]) => key.slice(PREFIX.length))).toEqual([CONFIRMED, EVENTS]);   // the record first
+    expect(server.profile.total_xp).toBe(140);
+    restoreStorage(base, writes.slice(0, seen));
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(140);    // forgotten first, 1 seen: 100
+  });
+
+  it('a call granted before the pull\'s request, recorded before the pull\'s grant: not added again (140, not 180)', async () => {
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    server.holdRpc = deferred();
+    const sending = tabB.db.sendXpEvents(OWNER);
+    await vi.waitFor(() => expect(server.profile.total_xp).toBe(140));
+    const pull = tabA.db.loadFromRemote(OWNER);           // waits for the call's hold
+    await flush();
+    expect(server.queries).toBe(0);
+    server.holdRpc.resolve();
+    await sending;
+    await pull;
+    expect(lsGet(CONFIRMED).seq).toBe(1);
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+  });
+
+  it('a call of two batches (250 events) after the answers, before the write: each counted once (350)', async () => {
+    const { pull } = await pullAnsweredNotWritten();
+    for (let i = 0; i < 250; i += 1) tabB.storage.recordXpEvent(OWNER, `session:${uuid(i)}`, 1);
+    await tabB.db.sendXpEvents(OWNER);
+    expect(server.calls.map(call => call.length)).toEqual([200, 50]);
+    expect(lsGet(CONFIRMED).seq).toBe(2);
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(350);
+  });
+
+  it('the record removed after the capture (its number starts again): left out, never added twice (110, the next pull 150)', async () => {
+    tabB.storage.recordXpEvent(OWNER, 'session:s0', 10);
+    await tabB.db.sendXpEvents(OWNER);                    // 1, in the answer
+    const { pull } = await pullAnsweredNotWritten();     // read 110, captured 1
+    localStorage.removeItem(PREFIX + CONFIRMED);
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    await tabB.db.sendXpEvents(OWNER);                    // 1 again
+    expect(lsGet(CONFIRMED).seq).toBe(1);
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(110);    // left out: the safe side
+    server.holdAvatar = null;
+    await tabA.db.loadFromRemote(OWNER);
+    expect(tabA.storage.getUser().totalXP).toBe(150);
+  });
+
+  it('the record unreadable after the capture: the same (left out, not doubled)', async () => {
+    tabB.storage.recordXpEvent(OWNER, 'session:s0', 10);
+    await tabB.db.sendXpEvents(OWNER);
+    const { pull } = await pullAnsweredNotWritten();
+    localStorage.setItem(PREFIX + CONFIRMED, '{not json');
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    await tabB.db.sendXpEvents(OWNER);
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(110);
+  });
+
+  it('the record unreadable at the capture (0), written again by a later call: that call added once (150)', async () => {
+    tabB.storage.recordXpEvent(OWNER, 'session:s0', 10);
+    await tabB.db.sendXpEvents(OWNER);
+    localStorage.setItem(PREFIX + CONFIRMED, '{not json');
+    const { pull } = await pullAnsweredNotWritten();     // read 110, captured 0
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    await tabB.db.sendXpEvents(OWNER);
+    expect(Object.keys(lsGet(CONFIRMED).events)).toEqual(['session:s1']);
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(150);
+  });
+
+  it('confirmed after the answers, then recorded again (a replayed undo) before the write: counted once (140)', async () => {
+    const { pull } = await pullAnsweredNotWritten();
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    await tabB.db.sendXpEvents(OWNER);
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);   // waiting again
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+  });
+
+  it('the record cannot be written (storage full): the call still confirms; a pull writing meanwhile leaves it out, the next has it', async () => {
+    const { pull } = await pullAnsweredNotWritten();
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    const realSet = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === PREFIX + CONFIRMED) throw new window.DOMException('full', 'QuotaExceededError');
+      return realSet.call(this, key, value);
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await tabB.db.sendXpEvents(OWNER)).toEqual({ wholeRow: false });
+    full.mockRestore();
+    expect(lsGet(EVENTS)).toBeNull();
+    expect(lsGet(CONFIRMED)).toBeNull();
+    expect(error).toHaveBeenCalled();
+    server.holdAvatar.resolve();
+    await pull;
+    expect(tabA.storage.getUser().totalXP).toBe(100);
+    server.holdAvatar = null;
+    await tabA.db.loadFromRemote(OWNER);
+    expect(tabA.storage.getUser().totalXP).toBe(140);
+  });
+});
+
+describe('BUG-254 (#385 review): a pull holding the lock drops those recorded 10 minutes before', () => {
+  it('a week after 250 confirmed at once, with no call since: the next pull drops them, keeping the number', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T08:00:00Z'));
+    for (let i = 0; i < 250; i += 1) tabB.storage.recordXpEvent(OWNER, `session:${uuid(i)}`, 1);
+    await tabB.db.sendXpEvents(OWNER);
+    expect(Object.keys(lsGet(CONFIRMED).events)).toHaveLength(250);
+    vi.setSystemTime(new Date('2026-12-17T08:00:00Z'));
+    await tabA.db.loadFromRemote(OWNER);
+    expect(tabA.storage.getUser().totalXP).toBe(350);
+    expect(lsGet(CONFIRMED)).toEqual({ ownerId: OWNER, seq: 2, events: {} });   // #385: all 250 (21 kB)
+    tabB.storage.recordXpEvent(OWNER, 'session:x', 1);
+    await tabB.db.sendXpEvents(OWNER);
+    expect(lsGet(CONFIRMED)).toMatchObject({ seq: 3, events: { 'session:x': { seq: 3, delta: 1 } } });
+  });
+
+  it('those of the last 10 minutes stay; with none older, the record is not written again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T08:00:00Z'));
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    await tabB.db.sendXpEvents(OWNER);
+    vi.setSystemTime(new Date('2026-12-10T08:05:00Z'));
+    tabB.storage.recordXpEvent(OWNER, 'session:s2', 30);
+    await tabB.db.sendXpEvents(OWNER);
+    vi.setSystemTime(new Date('2026-12-10T08:09:59Z'));
+    let writes = await recordWrites(() => tabA.db.loadFromRemote(OWNER));
+    expect(writes.filter(([key]) => key === PREFIX + CONFIRMED)).toEqual([]);
+    vi.setSystemTime(new Date('2026-12-10T08:10:00Z'));
+    writes = await recordWrites(() => tabA.db.loadFromRemote(OWNER));
+    expect(writes.filter(([key]) => key === PREFIX + CONFIRMED)).toHaveLength(1);
+    expect(lsGet(CONFIRMED)).toMatchObject({ seq: 2, events: { 'session:s2': { seq: 2, delta: 30 } } });
+    expect(lsGet(CONFIRMED).events['session:s1']).toBeUndefined();
+    expect(tabA.storage.getUser().totalXP).toBe(170);
+  });
+
+  it('a pull without the lock does not write the record (a call holding it may be writing it)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T08:00:00Z'));
+    tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
+    await tabB.db.sendXpEvents(OWNER);
+    vi.setSystemTime(new Date('2026-12-10T09:00:00Z'));
+    window.navigator.locks.request = () => Promise.reject(new window.DOMException('No locks here', 'SecurityError'));
+    const writes = await recordWrites(() => tabA.db.loadFromRemote(OWNER));
+    expect(writes.filter(([key]) => key === PREFIX + CONFIRMED)).toEqual([]);
+    expect(Object.keys(lsGet(CONFIRMED).events)).toEqual(['session:s1']);
+  });
+});
