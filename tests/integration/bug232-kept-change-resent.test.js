@@ -223,6 +223,18 @@ describe('BUG-232: storage full throughout, a rename made while a pull ran', () 
     expect(serverNames()).toEqual(['t1', 't2c']);
   });
 
+  it('only the cache full, another tab changed it and back, its cache stored (marked) and its snapshot not: the other tab\'s is sent (#392 review)', async () => {
+    const read = await renamedWhilePullingStorageFull(['tasks']);
+    // The other tab's saves: an intermediate name, then the old one again; its
+    // cache stored, marked (the snapshot is ahead of it, BUG-235); its snapshot not.
+    lsSet('tasks', [task(1), { ...task(2), _cacheRev: 'r1' }]);
+    await storageFull(async () => {
+      storage.saveTasks([{ ...read[0], name: 't1b' }, read[1]], OWNER);
+      await flush();
+    }, ['tasks']);
+    expect(serverNames()).toEqual(['t1b', 't2']);
+  });
+
   it('another tab stored a later version in the cache: the other tab\'s is sent', async () => {
     await renamedWhilePullingStorageFull();
     lsSet('tasks', [task(1), { ...task(2), name: 't2c' }]);               // another tab, after
