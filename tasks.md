@@ -36,11 +36,6 @@
   - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。
   - 方向：取代寫進去的全域快照加上標記；確認時只在它就是送出的那一份（`isSnapshotAsSent()`）時才清。
 
-- [ ] **BUG-234** 另一個分頁先在快取改了任務（拉取期間，快取存下），這頁之後改同一個任務、快取與快照都寫不進去：拉取寫回另一個分頁的版本，這頁較晚的修改遺失（#369 的獨立 review，probe P-R5；main 上也是）
-  - 情況：`loadFromRemote()` 寫回時，拉取期間另一個分頁在快取裡改過的，一律照快取的版本，當成較新的；這頁記住的修改看不出是在它之前還是之後。下一次儲存以快取目前的版本重送記住的修改，這頁的修改就此遺失。
-  - 需要兩個分頁在同一次拉取期間改同一個任務，而且這頁的快取與快照都寫不進去。
-  - 方向：記住的修改帶著記下時讀到的快取版本（`row`）；寫回時，快取的版本與它相同才表示另一個分頁在它之前改的。
-
 - [ ] **BUG-233** 拉取一開始送出並確認這頁記住的修改，送出期間這頁又存了一次（只有快取寫不進去，快照列著同一個任務）：寫回取快取的舊版本，下一次儲存以快照重送舊版本，修改遺失（#369 的獨立 review，probe P-R12；main 上也是）
   - 情況：確認時 `forgetConfirmedTaskChanges()` 忘掉這頁記住的修改；快照是送出期間那次儲存寫的，帶著同一個任務（以那時頁面的版本）。寫回時快取有它、頁面沒記住修改，照快取的舊版本；之後的儲存把快照裡的 id 當成等著的，以頁面清單（舊版本）送出，伺服器變回舊版本。
   - 時間窗很窄：送出記住修改的 await 期間，而且那次儲存只有快取寫不進去。
@@ -353,6 +348,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-234** 另一個分頁先在快取改了任務（拉取期間，快取存下），這頁之後改同一個任務、快取與快照都寫不進去：拉取寫回另一個分頁的版本，這頁較晚的修改遺失（#369 的獨立 review，probe P-R5；main 上也是）
+  - 情況：`loadFromRemote()` 寫回時，拉取期間另一個分頁在快取裡改過的，一律照快取的版本，當成較新的；這頁記住的修改看不出是在它之前還是之後。下一次儲存以快取目前的版本重送記住的修改，這頁的修改就此遺失。
+  - 需要兩個分頁在同一次拉取期間改同一個任務，而且這頁的快取與快照都寫不進去。
+  - 方向：記住的修改帶著記下時讀到的快取版本（`row`）；寫回時，快取的版本與它相同才表示另一個分頁在它之前改的。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
