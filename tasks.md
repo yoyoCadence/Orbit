@@ -334,17 +334,20 @@
 
 ## In Progress
 
-- [ ] **BUG-231** 另一個分頁刪除了任務，它的快取寫入成功、待同步快照寫入失敗（墓碑沒記下），刪除已確認：這頁快照裡等著的同一個任務，之後的儲存或拉取把它再上傳，任務復活（#363 的第三次獨立 review，probe P-F-XTAB-DELETE-SNAPFAIL-SAVE／-PULL，2026-12-08；拉取的路徑 main 上原本就有，v1.42.58 擴大到儲存；P3）
-  - 情況：這頁的快照帶著 T 的修改。另一個分頁刪除 T，快取寫入成功、快照寫不進去，刪除送出並確認。之後這頁的拉取送出快照裡的 T（main 上就這樣）；v1.42.58 起，這頁的儲存也把快照裡清單沒有的 T 留著，一樣送出。伺服器上 T 復活，之後的拉取把它帶回各裝置。
-  - 只靠空間不足幾乎碰不到：那次儲存的快取與快照寫入都是變小（拿掉 T 的內容、多一個 id），很難只有快照寫不進去。
-  - 方向：先確認是否碰得到（例如寫入錯誤、不是空間不足時）；要修的話，刪除的墓碑在快照存不下時另外記在一個小的 key，讓其他分頁看得到。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-231** 另一個分頁刪除了任務，它的快取寫入成功、待同步快照寫入失敗（墓碑沒記下），刪除已確認：這頁快照裡等著的同一個任務，之後的儲存或拉取把它再上傳，任務復活（#363 的第三次獨立 review，probe P-F-XTAB-DELETE-SNAPFAIL-SAVE／-PULL，2026-12-08；拉取的路徑 main 上原本就有，v1.42.58 擴大到儲存；P3；2026-12-12；v1.42.83）
+  - 情況：這頁的快照帶著 T 的修改。另一個分頁刪除 T，快取寫入成功、快照寫不進去，刪除送出並確認。之後這頁的拉取送出快照裡的 T（main 上就這樣）；v1.42.58 起，這頁的儲存也把快照裡清單沒有的 T 留著，一樣送出。伺服器上 T 復活，之後的拉取把它帶回各裝置。
+  - 只靠空間不足幾乎碰不到：那次儲存的快取與快照寫入都是變小（拿掉 T 的內容、多一個 id），很難只有快照寫不進去。
+  - 可能碰到的情況（從程式碼推斷，沒有在瀏覽器重現）：刪除的那個分頁同時帶著之前存不下的修改（這次一起寫進快照、快照變大），或寫入因空間以外的錯誤失敗。測試以讓快照的寫入失敗來重現。
+  - 修正（`storage.js`）：快照寫不進去時，被刪除、而存著的快照裡等著上傳的任務 id，另外記在 `taskSyncDeleted:<帳號>`（`rememberTaskTombstones()`，很小）。`saveTasks()` 與 `loadFromRemote()` 讀快照前先 `foldTaskTombstones()`：把它們移出快照的 `value`（與 `aheadOfCache`）、加進 `deletedIds`，寫入成功後清掉那個 key（另一個分頁之後記下的 id 留著）；沒有存著的快照時直接清掉。之後照一般的刪除記錄送出，確認後清掉快照。
+  - 接受：把記錄移進快照的那次寫入（變小）也失敗時，記錄留著，那次的儲存或同步仍可能送出快照裡的任務。另一個分頁在刪除之後又改了同一個任務（它的清單仍有它）時，照舊以修改為準，任務上傳（與一般的修改與刪除交錯相同）。
+  - 測試：`tests/integration/bug231-delete-tombstone-cross-tab.test.js` 9 個，main 上 6 個失敗：這頁的儲存（刪除前、後讀的清單）、另一個分頁再儲存、這頁的同步都不再上傳；離線時任務在這裡仍是刪除、上線後刪掉；快照裡等著的其他任務照舊上傳。另外 3 個：快照寫得進去、或快照沒有那個任務時不另外記；別的帳號的記錄不套用。
 
 - [x] **BUG-232** 空間一直滿時，拉取期間的改名仍在下一次儲存遺失：拉取自己寫快取也寫不進去，app 讀到舊版本，下一次儲存以快取目前的版本重送記住的修改（#369 的獨立 review，probe P-R6；main 上也是；2026-12-12；v1.42.82）
   - 情況：BUG-223 讓拉取寫回這頁記住的修改，但寫回的清單和剛失敗的那次儲存差不多大，空間仍滿時一樣寫不進去。app 重讀快取的舊版本；`saveTasks()` 對快取從沒存下的記住修改，送出 `merged` 裡的版本（「sent again, in their current version」），也就是舊名，改名遺失，伺服器與快取都是舊名。
