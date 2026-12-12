@@ -363,6 +363,9 @@
 
 ## In Progress
 
+- [ ] **BUG-225** 舊分頁把自己的使用者寫在另一個帳號（或訪客）的快取上：`saveUser()`／`saveUserLocal()`／`saveUserAndSync()` 像任務、紀錄、能量一樣，快取是別的帳號時不寫
+  - 進行中。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
