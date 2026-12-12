@@ -944,18 +944,30 @@ const _unstoredTaskReads = new Map();
  * Kept here to see the task deleted here, not to send it after the snapshot.
  */
 const _unstoredTasksInSnapshot = new Map();
+/**
+ * BUG-234: per owner, task id → the task's row in the cache (`taskRow`; null:
+ * not in it) when this page made the change kept above. A pull writing back
+ * a task another tab changed in the cache while it ran takes the cache's
+ * version as the later one, unless the cache still holds this row: then the
+ * other tab's change came before this page's.
+ */
+const _unstoredTaskCacheRows = new Map();
 
-/** Keeps these unstored changes ([id, task or null, read, inSnapshot]) for the owner; none: forgets theirs. */
+/** Keeps these unstored changes ([id, task or null, read, inSnapshot, cacheRow]) for the owner; none: forgets theirs. */
 function keepUnstoredTaskChanges(ownerId, entries) {
   if (!entries.length) {
     _unstoredTaskChanges.delete(ownerId);
     _unstoredTaskReads.delete(ownerId);
     _unstoredTasksInSnapshot.delete(ownerId);
+    _unstoredTaskCacheRows.delete(ownerId);
     return;
   }
   _unstoredTaskChanges.set(ownerId, new Map(entries.map(([id, task]) => [id, task])));
   _unstoredTaskReads.set(ownerId, new Map(entries.map(([id, , read]) => [id, read])));
   _unstoredTasksInSnapshot.set(ownerId, new Set(entries.filter(([, , , held]) => held).map(([id]) => id)));
+  _unstoredTaskCacheRows.set(ownerId, new Map(entries
+    .filter(([, , , , cacheRow]) => cacheRow !== undefined)
+    .map(([id, , , , cacheRow]) => [id, cacheRow])));
 }
 
 /** Forgets one unstored change of the owner's. */
@@ -964,6 +976,7 @@ function forgetUnstoredTaskChange(ownerId, id) {
   unstored?.delete(id);
   _unstoredTaskReads.get(ownerId)?.delete(id);
   _unstoredTasksInSnapshot.get(ownerId)?.delete(id);
+  _unstoredTaskCacheRows.get(ownerId)?.delete(id);
   if (unstored && !unstored.size) keepUnstoredTaskChanges(ownerId, []);
 }
 
@@ -2233,7 +2246,12 @@ export const db = {
         if (inCache && !keptHere?.has(task.id)) continue;
         const otherTabChanged = queriedTasks.view && inCache
           && queriedTasks.view.get(task.id)?.row !== inCache.row;
-        if (otherTabChanged) continue;
+        // BUG-234: unless this page changed it after (the cache holding the
+        // version it held then): this page's is the later one; one a stored
+        // snapshot holds, as the snapshot has it now (see above).
+        const changedHereSince = inCache && keptHere?.has(task.id)
+          && _unstoredTaskCacheRows.get(userId)?.get(task.id) === inCache.row;
+        if (otherTabChanged && !changedHereSince) continue;
         cachedTaskById.set(task.id, { ...(cachedTaskById.get(task.id) ?? remoteById.get(task.id)), ...task });
       }
     }
@@ -2935,11 +2953,27 @@ export const storage = {
     // An unstored change carried over keeps the read it was recorded in.
     // A stored snapshot holds them (#363 review).
     const held = Boolean(pendingSnapshot);
+    // BUG-234: and the task's row in the cache when the change was made: the
+    // cache's now (this save's, if stored). One kept already, unchanged (the
+    // page saves its whole list, and compares with what it last stored), keeps
+    // the row it was recorded with.
+    const unstoredCacheRows = _unstoredTaskCacheRows.get(ownerId);
+    const storedById = new Map(toCache.filter(task => task?.id).map(task => [task.id, task]));
+    const cacheRowOf = (task, version) => {
+      const kept = unstored?.get(task.id);
+      if (kept && taskRow(kept) === taskRow(version)) return unstoredCacheRows?.get(task.id);
+      const inCache = cacheStored ? storedById.get(task.id) : cachedById.get(task.id);
+      return inCache ? taskRow(inCache) : null;
+    };
     const recorded = (pendingSnapshot && cacheStored) || (!changed.length && !removedIds.length) ? [] : [
       ...removedIds.map(id => [id, null, _pageTaskReads, held]),
-      ...changed.map(task => [
-        task.id, syncableTask(task), changedIds.has(task.id) ? _pageTaskReads : unstoredReads?.get(task.id), held,
-      ]),
+      ...changed.map(task => {
+        const version = syncableTask(task);
+        return [
+          task.id, version, changedIds.has(task.id) ? _pageTaskReads : unstoredReads?.get(task.id), held,
+          cacheRowOf(task, version),
+        ];
+      }),
     ];
     // #363 review (Codex): one recorded before the page read its list again,
     // not in it: still sent before every pull until the server confirms it.
@@ -2949,7 +2983,7 @@ export const storage = {
     const carried = [...(unstored ?? [])]
       .filter(([id, task]) => task && !merged.some(t => t?.id === id) && !removedIds.includes(id))
       .filter(([id]) => !unstoredHeld?.has(id))
-      .map(([id, task]) => [id, task, unstoredReads?.get(id), false]);
+      .map(([id, task]) => [id, task, unstoredReads?.get(id), false, unstoredCacheRows?.get(id)]);
     keepUnstoredTaskChanges(ownerId, [...recorded, ...carried]);
     // Retries the whole backlog (earlier saves' changes and tombstones), not
     // just this save's.
