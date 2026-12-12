@@ -2878,11 +2878,22 @@ export const storage = {
     // stored in the cache by this save, is marked as written since: the next
     // save then takes the cache's version, even when its row is the one the
     // snapshot recorded (changed back to it, the snapshot not rewritten).
+    // A task this page's list replaces in the cache only for what this device
+    // keeps (an icon) keeps the cache's mark, so the replacement is not taken
+    // for the version the snapshot recorded (#389 review); one whose row
+    // differs from the cache's is written since, and gets a new mark.
     const ahead = ownerId ? snapshotAheadOfCache(ownerId) : {};
     const changedNow = new Set(changed.map(task => task?.id));
-    const toCache = merged.map(task => (task?.id && ahead[task.id] && changedNow.has(task.id)
-      ? { ...task, [CACHE_REV_FIELD]: uid() }
-      : task));
+    const cachedById = new Map(cached.filter(task => task?.id).map(task => [task.id, task]));
+    const toCache = merged.map(task => {
+      if (!task?.id || !ahead[task.id]) return task;
+      if (changedNow.has(task.id)) return { ...task, [CACHE_REV_FIELD]: uid() };
+      const inCache = cachedById.get(task.id);
+      if (!inCache || inCache === task) return task;
+      const { [CACHE_REV_FIELD]: _rev, ...rest } = task;
+      const rev = taskRow(task) === taskRow(inCache) ? inCache[CACHE_REV_FIELD] : uid();
+      return rev == null ? rest : { ...rest, [CACHE_REV_FIELD]: rev };
+    });
     // Not stored (storage full): what this page changed is not in the cache,
     // so the next save must still see it as changed here.
     const cacheStored = set('tasks', toCache);

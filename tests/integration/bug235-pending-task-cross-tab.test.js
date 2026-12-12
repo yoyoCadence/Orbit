@@ -236,6 +236,28 @@ describe('BUG-235: what stays as it was', () => {
     expect(serverNames()).toEqual({ [ID(1)]: 'old', [ID(2)]: 'y' });
   });
 
+  it('changed back, then another page changes only its icon: the old name is still sent (#389 review)', async () => {
+    await renamedHereWaiting();
+    // The other page's list, read before the change back (the old name, as the cache had it then).
+    const otherList = other.storage.getTasks();
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      here.storage.saveTasks(renamed(here.storage.getTasks(), 1, 'old'), OWNER);
+      await flush();
+    }, [PENDING]);
+    expect(names(lsGet(PENDING).value)[ID(1)]).toBe('new');
+
+    const iconed = otherList.map(t => (t.id === ID(1) ? { ...t, iconImg: 'data:image/png;base64,AA' } : t));
+    other.storage.saveTasks(iconed, OWNER);
+    await flush();
+    expect(cachedNames()[ID(1)]).toBe('old');
+
+    server.writeMode = 'ok';
+    other.storage.saveTasks(renamed(other.storage.getTasks(), 2, 'y'), OWNER);
+    await flush();
+    expect(serverNames()).toEqual({ [ID(1)]: 'old', [ID(2)]: 'y' });
+  });
+
   it('once the cache holds the rename too, the cache\'s version is the one sent', async () => {
     await renamedHereWaiting();
     // This page saves again with storage working: the cache now has 'new'.
