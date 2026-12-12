@@ -207,7 +207,7 @@ describe('the title template editor', () => {
     const key = `custom_${Date.now()}`;
     expect(mockState.user.customTemplates[key]).toMatchObject({ name: '我的主題', icon: '🏷️' });
     expect(mockState.user.titleTemplate).toBe(key);
-    expect(mockStorage.saveUserLocal).toHaveBeenCalledWith(mockState.user);
+    expect(mockStorage.saveUserLocal).toHaveBeenCalledWith(mockState.user, mockState.user.id);
   });
 
   it('a preference sync that fails is logged; the local save stays', async () => {

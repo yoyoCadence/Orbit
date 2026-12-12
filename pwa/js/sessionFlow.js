@@ -231,7 +231,7 @@ export function commitSession(session) {
   // Update energy
   state.energy.currentEnergy = energyAfter;
   storage.saveEnergy(state.energy, state.user?.id ?? null);
-  storage.saveUser(state.user);
+  storage.saveUser(state.user, state.user?.id ?? null);
   reconcilePersonalSpaceAfterSessionChange();
 
   updateHeader();
@@ -318,7 +318,7 @@ window.deleteSession = function (sessionId) {
   // HW-112C1: its proof photo goes too: on this device, and (signed in) the
   // cloud copy, retried until the server confirms.
   proofSessionDeleted(ownerId, sessionId, { signedIn: Boolean(ownerId) && hasStoredSession() });
-  const userSaved = storage.saveUser(state.user);
+  const userSaved = storage.saveUser(state.user, ownerId ?? null);
   const energySaved = storage.saveEnergy(state.energy, ownerId ?? null);
   // BUG-248 (#379 review): settled only once these are stored: one that
   // could not be (storage full) is replayed from its targets at the next

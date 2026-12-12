@@ -2675,7 +2675,7 @@ export const db = {
       user.isPro = true;
       user.proExpiresAt = result.expiresAt;
     }
-    storage.saveUser(user);
+    storage.saveUser(user, userId);
 
     await this.refreshProEntitlement(userId);   // server source; no-op on legacy
     return { ok: true, ownerChanged: false, result, recovered };
@@ -2704,8 +2704,18 @@ export const storage = {
 
   // ── User ─────────────────────────────────────────────────────────────────────
   getUser:    ()  => get('user'),
-  /** @returns {boolean} whether the local write succeeded (see `set`). */
-  saveUser:   (u) => {
+  /**
+   * @param {string|null} [expectedOwnerId] the account the user in memory belongs
+   *   to (null for a guest's); refused when the stored user is another's (BUG-225)
+   * @returns {boolean} whether the local write succeeded (see `set`); false
+   *   when refused.
+   */
+  saveUser:   (u, expectedOwnerId) => {
+    // BUG-225: a window that still holds another account (or a guest) would
+    // put its user over the stored one: the stored account's cached sessions,
+    // marked to upload, would then be read as that user's (its next pull
+    // uploads them under it), and the stored account's own saves are refused.
+    if (refusesStoredOwner(expectedOwnerId, 'user')) return false;
     const saved = set('user', u);
     const ownerId = u?.id;
     if (!ownerId) return saved;
@@ -2736,11 +2746,18 @@ export const storage = {
     // snapshots no longer hold it.
     stripLegacyOptOuts(ownerId);
   },
-  /** Local-only write — no Supabase sync（profile 樂觀更新）。 */
-  saveUserLocal: (u) => {
-    try { set('user', u); } catch (err) { console.error('Local user save failed:', err); }
+  /**
+   * Local-only write — no Supabase sync（profile 樂觀更新）。
+   * @param {string|null} [expectedOwnerId] as for saveUser (BUG-225)
+   * @returns {boolean} false when not stored: refused, or storage full.
+   */
+  saveUserLocal: (u, expectedOwnerId) => {
+    if (refusesStoredOwner(expectedOwnerId, 'user')) return false;
+    return set('user', u);
   },
-  saveUserAndSync: async (u) => {
+  /** @param {string|null} [expectedOwnerId] as for saveUser (BUG-225): refused, nothing is stored or sent. */
+  saveUserAndSync: async (u, expectedOwnerId) => {
+    if (refusesStoredOwner(expectedOwnerId, 'user')) return false;
     set('user', u);
     const { key: pendingKey, pending } = writeProfileSnapshot(u?.id, u);
     const synced = await db.syncProfile(u, u?.id, { wholeRow: uploadsTotalXP(u?.id, pending) });

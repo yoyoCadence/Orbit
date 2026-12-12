@@ -118,7 +118,7 @@ export function processYesterdayStreak() {
   // server grants it (PRO-014L, streakUnlock.js), after the remote load.
 
   state.user.lastStreakDate = todayStr;
-  storage.saveUser(state.user);
+  storage.saveUser(state.user, state.user?.id ?? null);
 }
 
 // ─── Streak Shield ────────────────────────────────────────────────────────────
@@ -137,7 +137,7 @@ window.useStreakShield = function () {
   state.user.streakShieldCount = Math.max(0, (state.user.streakShieldCount || 0) - 1);
   clearShieldOffer();
   sessionStorage.removeItem(FLAG_SHIELD_DISMISSED);
-  storage.saveUser(state.user);
+  storage.saveUser(state.user, state.user?.id ?? null);
   db.upsertProfile(state.user);
   renderPage(currentHash());
   showToast(`🛡 保護卡使用成功！連勝紀錄維持 ${prevStreak} 天 🔥`);
@@ -398,9 +398,11 @@ export function showMorningModal() {
 
       try {
         state.user.morningState = ms;
-        const savedUser = storage.saveUser(state.user);
+        const savedUser = storage.saveUser(state.user, state.user?.id ?? null);
         resetEnergyIfNewDay(ms);
-        if (savedUser === false) {
+        // BUG-225: refused (another tab switched the stored account) is said
+        // by the page's own toast, not as storage full.
+        if (savedUser === false && (storage.getUser()?.id ?? null) === (state.user?.id ?? null)) {
           showToast('今日狀態已套用，但無法存到這台裝置（空間不足）');
         }
         // resetEnergyIfNewDay just changed the energy value; without this the
@@ -440,7 +442,7 @@ export function checkWeeklyBonus() {
     state.user.lastWeeklyBonusDate = todayStr;
     // BUG-207C: one per week, whichever device gives it (the server counts the key once).
     storage.recordXpEvent(state.user.id ?? null, `weekly:${todayStr}`, 60);
-    storage.saveUser(state.user);
+    storage.saveUser(state.user, state.user?.id ?? null);
     updateHeader();
     showXPFloat('+60 XP 週一致性獎勵！');
   }

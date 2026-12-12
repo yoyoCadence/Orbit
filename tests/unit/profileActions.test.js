@@ -155,7 +155,7 @@ describe('avatar upload', () => {
     expect(c.querySelector('img[alt="avatar"]').getAttribute('src')).toBe('data:image/png;base64,NEW');
     await flush();
     expect(mockState.user).toMatchObject({ avatar: 'signed-avatar-url', avatarPath: 'user/avatar.jpg' });
-    expect(mockStorage.saveUserAndSync).toHaveBeenCalledWith(mockState.user);
+    expect(mockStorage.saveUserAndSync).toHaveBeenCalledWith(mockState.user, mockState.user.id);
     await new Promise(resolve => window.requestAnimationFrame(resolve));
     expect(document.getElementById('avatar-sync-status').textContent).toBe('頭像已同步');
   });
@@ -264,7 +264,7 @@ describe('avatar upload', () => {
     upload.resolve({ path: 'owner-a/avatar.jpg', url: 'signed-a' });
     await flush();
     expect(mockState.user).toMatchObject({ id: 'owner-a', avatar: 'signed-a' });
-    expect(mockStorage.saveUserAndSync).toHaveBeenCalledWith(mockState.user);
+    expect(mockStorage.saveUserAndSync).toHaveBeenCalledWith(mockState.user, mockState.user.id);
   });
 });
 
