@@ -220,6 +220,22 @@ describe('BUG-235: what stays as it was', () => {
     expect(serverNames()).toEqual({ [ID(1)]: 'second', [ID(2)]: 'y' });
   });
 
+  it('changed back to the old name, the cache stored and the snapshot not: the old name is sent (#389 review)', async () => {
+    await renamedHereWaiting();
+    server.writeMode = 'fail';
+    await storageFull(async () => {
+      here.storage.saveTasks(renamed(here.storage.getTasks(), 1, 'old'), OWNER);
+      await flush();
+    }, [PENDING]);
+    expect(cachedNames()[ID(1)]).toBe('old');
+    expect(names(lsGet(PENDING).value)[ID(1)]).toBe('new');
+
+    server.writeMode = 'ok';
+    other.storage.saveTasks(renamed(other.storage.getTasks(), 2, 'y'), OWNER);
+    await flush();
+    expect(serverNames()).toEqual({ [ID(1)]: 'old', [ID(2)]: 'y' });
+  });
+
   it('once the cache holds the rename too, the cache\'s version is the one sent', async () => {
     await renamedHereWaiting();
     // This page saves again with storage working: the cache now has 'new'.

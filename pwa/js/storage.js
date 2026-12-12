@@ -1055,6 +1055,20 @@ function forgetConfirmedTaskDeletes(ownerId, deletedIds) {
  * (and `saveTasks([])` — delete everything — would resurrect the whole list).
  * Tombstones accumulate across saves until the remote delete is confirmed.
  */
+// BUG-235: what tells one cache version of a task from another: its row, and
+// the mark a save puts on it when it stores a task the snapshot is ahead of.
+const CACHE_REV_FIELD = '_cacheRev';
+const cacheVersion = task => ({ row: taskRow(task), rev: task?.[CACHE_REV_FIELD] ?? null });
+const sameCacheVersion = (recorded, version) => Boolean(recorded) && typeof recorded === 'object'
+  && recorded.row === version.row && (recorded.rev ?? null) === version.rev;
+
+/** BUG-235: the cache version of each task the owner's snapshot is ahead of (id → version). */
+function snapshotAheadOfCache(ownerId) {
+  const { snapshot } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
+  const ahead = snapshot?.ownerId === ownerId ? snapshot.aheadOfCache : null;
+  return ahead && typeof ahead === 'object' ? ahead : {};
+}
+
 function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cacheRows = new Map() } = {}) {
   const key = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
   if (!key) return null;
@@ -1071,9 +1085,9 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   // store (storage full) is listed by another page in the cache's older one.
   // Taken from that list, as a save that did not change it, its waiting
   // version went back to the older one and was uploaded. The snapshot records
-  // the cache's row it is ahead of (`aheadOfCache`); while the cache still
-  // has that row, the snapshot's version stays. A newer row in the cache
-  // (written since) is sent as before.
+  // the cache's version it is ahead of (`aheadOfCache`); while the cache still
+  // has that version, the snapshot's stays. One a save stored in the cache
+  // since (a newer row, or the same row marked: #389 review) is sent as before.
   const changedIds = new Set(changed.map(task => task?.id).filter(Boolean));
   const waitingById = new Map(own && Array.isArray(previous.value)
     ? previous.value.filter(task => task?.id).map(task => [task.id, task])
@@ -1084,8 +1098,7 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   const aheadOfCache = {};
   const waitingVersion = task => {
     const id = task.id;
-    if (!changedIds.has(id) && waitingById.has(id)
-      && typeof wasAhead[id] === 'string' && wasAhead[id] === taskRow(task)) {
+    if (!changedIds.has(id) && waitingById.has(id) && sameCacheVersion(wasAhead[id], cacheVersion(task))) {
       aheadOfCache[id] = wasAhead[id];
       return waitingById.get(id);
     }
@@ -2852,18 +2865,6 @@ export const storage = {
     // and the snapshot would drop its tombstone (a live task) or this save
     // would upload it as well.
     const merged = mergeTasksIntoCache(list, view, cached).filter(task => !unstoredRemovedIds.includes(task?.id));
-    // Not stored (storage full): what this page changed is not in the cache,
-    // so the next save must still see it as changed here.
-    const cacheStored = set('tasks', merged);
-    if (cacheStored) rememberPageTasks(ownerId, list);
-    if (!ownerId) return true;
-    // Treat the list as unsynced until Supabase confirms it. loadFromRemote
-    // overwrites the local task cache wholesale, so without this sidecar any
-    // task added while offline (or whose upsert failed) is silently dropped
-    // on the next authenticated launch — and any delete that never landed is
-    // silently undone. The snapshot carries both halves and is only cleared
-    // once the upsert AND the delete come back confirmed.
-    const pendingKey = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
     // BUG-206: only what this save adds, changes or removes; never the tasks
     // it left as they were.
     const changedHere = changedTasks(list, view);
@@ -2873,6 +2874,27 @@ export const storage = {
       ...changedHere,
       ...merged.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)),
     ];
+    // BUG-235 (#389 review): a task the snapshot is ahead of the cache for,
+    // stored in the cache by this save, is marked as written since: the next
+    // save then takes the cache's version, even when its row is the one the
+    // snapshot recorded (changed back to it, the snapshot not rewritten).
+    const ahead = ownerId ? snapshotAheadOfCache(ownerId) : {};
+    const changedNow = new Set(changed.map(task => task?.id));
+    const toCache = merged.map(task => (task?.id && ahead[task.id] && changedNow.has(task.id)
+      ? { ...task, [CACHE_REV_FIELD]: uid() }
+      : task));
+    // Not stored (storage full): what this page changed is not in the cache,
+    // so the next save must still see it as changed here.
+    const cacheStored = set('tasks', toCache);
+    if (cacheStored) rememberPageTasks(ownerId, list);
+    if (!ownerId) return true;
+    // Treat the list as unsynced until Supabase confirms it. loadFromRemote
+    // overwrites the local task cache wholesale, so without this sidecar any
+    // task added while offline (or whose upsert failed) is silently dropped
+    // on the next authenticated launch — and any delete that never landed is
+    // silently undone. The snapshot carries both halves and is only cleared
+    // once the upsert AND the delete come back confirmed.
+    const pendingKey = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
     // Tasks this page had (with an id: one without has no row) and removed.
     const removedIds = [...new Set([
       ...[...view.keys()].filter(id => !list.some(task => task?.id === id)),
@@ -2888,7 +2910,7 @@ export const storage = {
     // task deleted elsewhere since is not a live one.
     // BUG-235: the cache not stored, what it still has of each task changed
     // here (older than the snapshot's version).
-    const cachedRows = new Map(cached.filter(task => task?.id).map(task => [task.id, taskRow(task)]));
+    const cachedRows = new Map(cached.filter(task => task?.id).map(task => [task.id, cacheVersion(task)]));
     const cacheRows = cacheStored ? new Map() : new Map(changed
       .filter(task => cachedRows.has(task.id))
       .map(task => [task.id, cachedRows.get(task.id)]));
