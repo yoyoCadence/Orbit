@@ -40,6 +40,9 @@ const ENERGY_SYNC_PENDING_KEY = 'energySyncPending';
 const ENERGY_SAVED_HERE_KEY = 'energySavedHere';
 const SESSION_SYNC_PENDING_KEY = 'sessionSyncPending';
 const TASK_SYNC_PENDING_KEY = 'taskSyncPending';
+// BUG-231: deletes a save could not record in the pending snapshot (see
+// rememberTaskTombstones).
+const TASK_SYNC_DELETED_KEY = 'taskSyncDeleted';
 // BUG-220: what a pull writes to the cache for its account.
 const ACCOUNT_CACHE_KEYS = ['user', 'tasks', 'sessions', 'energy'];
 const SESSION_SYNC_CUTOVER_KEY = 'sessionSyncCutover:v1.21';
@@ -1093,8 +1096,19 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   const { snapshot: previous } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
   const own = previous?.ownerId === ownerId;
   const carried = own && Array.isArray(previous.deletedIds) ? previous.deletedIds : [];
+  // BUG-231 (#393 review): the deletes recorded apart that the save could
+  // not fold into the snapshot (`foldTaskTombstones`) are applied here, as
+  // the snapshot's own tombstones: a task this save lists again (changed
+  // after the delete) is live, and stays; the record goes once stored. Kept,
+  // the next fold deleted the later change.
+  const apartRecord = get(ownerSyncPendingKey(TASK_SYNC_DELETED_KEY, ownerId));
+  const apartIds = taskTombstonesOf(ownerId, apartRecord);
+  const apart = new Set(apartIds);
+  const previousValue = own && Array.isArray(previous.value)
+    ? previous.value.filter(task => !apart.has(task?.id))
+    : [];
   const waitingIds = new Set([
-    ...(own && Array.isArray(previous.value) ? previous.value : []),
+    ...previousValue,
     ...changed,
   ].map(task => task?.id).filter(Boolean));
   // BUG-235: a task waiting in the snapshot in a version the cache could not
@@ -1106,9 +1120,7 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   // since (a newer row, or the same row marked: #389 review) is sent as before.
   const changedIds = new Set(changed.map(task => task?.id).filter(Boolean));
   const changedById = new Map(changed.filter(task => task?.id).map(task => [task.id, task]));
-  const waitingById = new Map(own && Array.isArray(previous.value)
-    ? previous.value.filter(task => task?.id).map(task => [task.id, task])
-    : []);
+  const waitingById = new Map(previousValue.filter(task => task?.id).map(task => [task.id, task]));
   const wasAhead = own && previous.aheadOfCache && typeof previous.aheadOfCache === 'object'
     ? previous.aheadOfCache
     : {};
@@ -1124,15 +1136,13 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
     return syncableTask(changedById.get(id) ?? task);
   };
   // A task present locally again is no longer a tombstone.
-  const deletedIds = [...new Set([...carried, ...(removedIds ?? [])])]
+  const deletedIds = [...new Set([...carried, ...(removedIds ?? []), ...apartIds])]
     .filter(id => id && !liveIds.has(id));
   // #363 review (Codex): one waiting that the device's list does not hold,
   // and not deleted, still waits, as it was: the cache never held it (storage
   // full), and the page that added it read a list without it since. Dropped,
   // no one sent it; and the page, trusting the snapshot, did not either.
-  const unlisted = own && Array.isArray(previous.value)
-    ? previous.value.filter(task => task?.id && !liveIds.has(task.id) && !deletedIds.includes(task.id))
-    : [];
+  const unlisted = previousValue.filter(task => task?.id && !liveIds.has(task.id) && !deletedIds.includes(task.id));
   const snapshot = {
     ownerId,
     // A task deleted here since is no longer sent: its tombstone is.
@@ -1141,11 +1151,84 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   };
   if (Object.keys(aheadOfCache).length) snapshot.aheadOfCache = aheadOfCache;
   if (!set(key, snapshot)) return null;
+  if (apartIds.length || apartRecord != null) retireTaskTombstones(ownerId, apartRecord, apartIds);
   // BUG-228: an older global one of theirs, whose tasks and tombstones this
   // one carries (`previous`), goes: kept, a pull after this one is sent would
   // migrate it and send it again.
   dropOwnersLegacySnapshot(TASK_SYNC_PENDING_KEY, ownerId);
   return get(key);
+}
+
+/**
+ * BUG-231: a task waiting in the owner's pending snapshot, deleted by a save
+ * whose snapshot write failed (its cache write and its delete may land): the
+ * snapshot still held the task, without its tombstone, and a later save
+ * (which keeps a waiting task no list holds) or pull, on any page, sent it
+ * again: the deleted task came back. Its id is recorded apart, in a small key
+ * every page reads (`foldTaskTombstones`). Only for one the stored snapshot
+ * holds: none other is sent again from there.
+ */
+function rememberTaskTombstones(ownerId, removedIds) {
+  const key = ownerSyncPendingKey(TASK_SYNC_DELETED_KEY, ownerId);
+  if (!key || !removedIds.length) return;
+  const { snapshot } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
+  if (snapshot?.ownerId !== ownerId || !Array.isArray(snapshot.value)) return;
+  const removed = new Set(removedIds);
+  const held = snapshot.value.map(task => task?.id).filter(id => id && removed.has(id));
+  if (!held.length) return;
+  set(key, { ownerId, ids: [...new Set([...taskTombstonesOf(ownerId, get(key)), ...held])] });
+}
+
+/** The ids a record of `rememberTaskTombstones` holds for the owner. */
+function taskTombstonesOf(ownerId, record) {
+  return record?.ownerId === ownerId && Array.isArray(record.ids)
+    ? record.ids.filter(id => typeof id === 'string' && id)
+    : [];
+}
+
+/**
+ * BUG-231: moves the tombstones recorded apart into the owner's pending
+ * snapshot, before a save or a pull reads it: the task leaves what waits to
+ * upload (and what a pull writes back), its delete is sent with the rest. The
+ * record goes once the snapshot holds them (or none is stored: nothing waits
+ * to send the task again); ids another page recorded since stay.
+ */
+function foldTaskTombstones(ownerId) {
+  const key = ownerSyncPendingKey(TASK_SYNC_DELETED_KEY, ownerId);
+  if (!key) return;
+  const record = get(key);
+  if (record == null) return;
+  const ids = taskTombstonesOf(ownerId, record);
+  const { key: pendingKey, snapshot } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
+  if (ids.length && snapshot?.ownerId === ownerId) {
+    const gone = new Set(ids);
+    const folded = {
+      ...snapshot,
+      value: (Array.isArray(snapshot.value) ? snapshot.value : []).filter(task => !gone.has(task?.id)),
+      deletedIds: [...new Set([...(Array.isArray(snapshot.deletedIds) ? snapshot.deletedIds : []), ...ids])],
+    };
+    if (snapshot.aheadOfCache && typeof snapshot.aheadOfCache === 'object') {
+      const ahead = Object.fromEntries(Object.entries(snapshot.aheadOfCache).filter(([id]) => !gone.has(id)));
+      if (Object.keys(ahead).length) folded.aheadOfCache = ahead;
+      else delete folded.aheadOfCache;
+    }
+    if (!set(pendingKey, folded)) return;
+  }
+  retireTaskTombstones(ownerId, record, ids);
+}
+
+/** Clears the record the snapshot now applies (`record`, its `ids`); ids another page recorded since stay. */
+function retireTaskTombstones(ownerId, record, ids) {
+  const key = ownerSyncPendingKey(TASK_SYNC_DELETED_KEY, ownerId);
+  const now = get(key);
+  if (now == null) return;
+  if (JSON.stringify(now) === JSON.stringify(record)) {
+    remove(key);
+    return;
+  }
+  const rest = taskTombstonesOf(ownerId, now).filter(id => !ids.includes(id));
+  if (rest.length) set(key, { ownerId, ids: rest });
+  else remove(key);
 }
 
 function loadOwnerPendingSnapshot(baseKey, ownerId) {
@@ -2058,6 +2141,7 @@ export const db = {
     // image is just as bad: an unconfirmed delete would let the pull resurrect
     // the task. Replay both halves, and let either failing abort the pull so
     // the local cache stays authoritative.
+    foldTaskTombstones(userId);   // BUG-231
     const {
       key: pendingTasksKey,
       snapshot: pendingTasks,
@@ -2869,6 +2953,7 @@ export const storage = {
     // fail before every pull from then on.
     const list = tasks.filter(task => !isTourTask(task));
     const ownerId = get('user')?.id;
+    if (ownerId) foldTaskTombstones(ownerId);   // BUG-231
     const cache = get('tasks');
     const cached = Array.isArray(cache) ? cache : [];
     // BUG-209: compared with what this page had, not with the cache, which a
@@ -2980,6 +3065,9 @@ export const storage = {
       .filter(task => cachedRows.has(task.id))
       .map(task => [task.id, cachedRows.get(task.id)]));
     const pendingSnapshot = saveOwnerPendingTasks(ownerId, merged, changed, removedIds, { cacheRows });
+    // BUG-231: not stored, the deletes of tasks the stored snapshot holds are
+    // recorded apart, or a later save or pull would send them again.
+    if (!pendingSnapshot) rememberTaskTombstones(ownerId, removedIds);
     // The stored snapshot and cache now hold every unstored change; otherwise
     // this page keeps them, deletes included (BUG-217), until the server
     // confirms them. The cache too (#363 review): what this page compares
