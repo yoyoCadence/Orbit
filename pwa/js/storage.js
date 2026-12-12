@@ -2241,9 +2241,17 @@ export const db = {
     if (hasTaskList) {
       const cachedView = taskView(cachedTasks);
       const remoteById = new Map(remoteTasks.map(t => [t.id, t]));
+      // BUG-233: the snapshot's version, too, where the snapshot recorded
+      // that it is ahead of the cache's, and the cache still holds that
+      // version (BUG-235): a save while this pull sent a change this page
+      // kept stored it in the snapshot only; confirmed, the page forgot it,
+      // and the cache's older version was written back (and sent after).
+      const aheadOfCache = snapshotAheadOfCache(userId);
       for (const task of waitingTasks(userId)) {
         const inCache = cachedView.get(task.id);
-        if (inCache && !keptHere?.has(task.id)) continue;
+        const snapshotAhead = Boolean(inCache) && !keptHere?.has(task.id)
+          && sameCacheVersion(aheadOfCache[task.id], cacheVersion(cachedTaskById.get(task.id)));
+        if (inCache && !keptHere?.has(task.id) && !snapshotAhead) continue;
         const otherTabChanged = queriedTasks.view && inCache
           && queriedTasks.view.get(task.id)?.row !== inCache.row;
         // BUG-234: unless this page changed it after (the cache holding the
