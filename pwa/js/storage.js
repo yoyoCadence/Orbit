@@ -945,11 +945,14 @@ const _unstoredTaskReads = new Map();
  */
 const _unstoredTasksInSnapshot = new Map();
 /**
- * BUG-234: per owner, task id → the task's row in the cache (`taskRow`; null:
- * not in it) when this page made the change kept above. A pull writing back
- * a task another tab changed in the cache while it ran takes the cache's
- * version as the later one, unless the cache still holds this row: then the
- * other tab's change came before this page's.
+ * BUG-234: per owner, task id → the task's version in the cache
+ * (`cacheVersion`: its row and BUG-235 mark; null: not in it) when this page
+ * made the change kept above. A pull writing back a task another tab changed
+ * in the cache while it ran takes the cache's version as the later one,
+ * unless the cache still holds this row: then the other tab's change came
+ * before this page's (the row only: a pull's write-back carries no mark).
+ * BUG-232: a save sends the change again in the version kept while the cache
+ * still holds this version (row and mark, #392 review).
  */
 const _unstoredTaskCacheRows = new Map();
 
@@ -1102,6 +1105,7 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   // has that version, the snapshot's stays. One a save stored in the cache
   // since (a newer row, or the same row marked: #389 review) is sent as before.
   const changedIds = new Set(changed.map(task => task?.id).filter(Boolean));
+  const changedById = new Map(changed.filter(task => task?.id).map(task => [task.id, task]));
   const waitingById = new Map(own && Array.isArray(previous.value)
     ? previous.value.filter(task => task?.id).map(task => [task.id, task])
     : []);
@@ -1116,7 +1120,8 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
       return waitingById.get(id);
     }
     if (changedIds.has(id) && cacheRows.has(id)) aheadOfCache[id] = cacheRows.get(id);
-    return syncableTask(task);
+    // BUG-232: a change sent again in the version kept, not the list's.
+    return syncableTask(changedById.get(id) ?? task);
   };
   // A task present locally again is no longer a tombstone.
   const deletedIds = [...new Set([...carried, ...(removedIds ?? [])])]
@@ -2258,7 +2263,7 @@ export const db = {
         // version it held then): this page's is the later one; one a stored
         // snapshot holds, as the snapshot has it now (see above).
         const changedHereSince = inCache && keptHere?.has(task.id)
-          && _unstoredTaskCacheRows.get(userId)?.get(task.id) === inCache.row;
+          && _unstoredTaskCacheRows.get(userId)?.get(task.id)?.row === inCache.row;
         if (otherTabChanged && !changedHereSince) continue;
         cachedTaskById.set(task.id, { ...(cachedTaskById.get(task.id) ?? remoteById.get(task.id)), ...task });
       }
@@ -2896,9 +2901,32 @@ export const storage = {
     const changedHere = changedTasks(list, view);
     // The unstored changes: sent again, in their current version.
     const changedIds = new Set(changedHere.map(task => task.id));
+    // BUG-232: in the version kept, while the cache still holds the task as it
+    // did when this page made the change (it never stored it: storage full,
+    // the pull's write-back too, and the page read the old version again);
+    // sent in the list's version, the change was undone. One another tab
+    // stored since goes in that version. One a stored snapshot holds, as the
+    // snapshot has it now (another tab may have changed it there since).
+    const unstoredCacheRowsNow = _unstoredTaskCacheRows.get(ownerId);
+    const cachedNowById = new Map(cached.filter(task => task?.id).map(task => [task.id, task]));
+    const { snapshot: snapshotNow } = unstoredHeld?.size
+      ? loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId) : { snapshot: null };
+    const snapshotNowById = new Map((snapshotNow && snapshotNow.ownerId === ownerId && Array.isArray(snapshotNow.value)
+      ? snapshotNow.value : []).filter(task => task?.id).map(task => [task.id, task]));
+    const keptVersion = task => {
+      const kept = unstored?.get(task.id);
+      const recorded = unstoredCacheRowsNow?.get(task.id);
+      const inCache = cachedNowById.get(task.id);
+      if (!kept || recorded === undefined) return task;
+      // #392 review: the mark too, so a version another tab stored since,
+      // changed back to the recorded row, is told apart (BUG-235).
+      if (inCache ? !sameCacheVersion(recorded, cacheVersion(inCache)) : recorded !== null) return task;
+      const waiting = unstoredHeld?.has(task.id) ? snapshotNowById.get(task.id) : kept;
+      return waiting ? { ...task, ...waiting } : task;
+    };
     const changed = [
       ...changedHere,
-      ...merged.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)),
+      ...merged.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)).map(keptVersion),
     ];
     // BUG-235 (#389 review): a task the snapshot is ahead of the cache for,
     // stored in the cache by this save, is marked as written since: the next
@@ -2961,17 +2989,17 @@ export const storage = {
     // An unstored change carried over keeps the read it was recorded in.
     // A stored snapshot holds them (#363 review).
     const held = Boolean(pendingSnapshot);
-    // BUG-234: and the task's row in the cache when the change was made: the
+    // BUG-234: and the task's version in the cache when the change was made: the
     // cache's now (this save's, if stored). One kept already, unchanged (the
     // page saves its whole list, and compares with what it last stored), keeps
-    // the row it was recorded with.
+    // the version it was recorded with.
     const unstoredCacheRows = _unstoredTaskCacheRows.get(ownerId);
     const storedById = new Map(toCache.filter(task => task?.id).map(task => [task.id, task]));
     const cacheRowOf = (task, version) => {
       const kept = unstored?.get(task.id);
       if (kept && taskRow(kept) === taskRow(version)) return unstoredCacheRows?.get(task.id);
       const inCache = cacheStored ? storedById.get(task.id) : cachedById.get(task.id);
-      return inCache ? taskRow(inCache) : null;
+      return inCache ? cacheVersion(inCache) : null;
     };
     const recorded = (pendingSnapshot && cacheStored) || (!changed.length && !removedIds.length) ? [] : [
       ...removedIds.map(id => [id, null, _pageTaskReads, held]),
