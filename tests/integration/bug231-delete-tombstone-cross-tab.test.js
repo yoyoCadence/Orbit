@@ -106,6 +106,24 @@ async function storageFull(run, keys) {
   }
 }
 
+/** The first write of `key` fails (a write error), the next ones land, while `run` runs. */
+async function firstWriteFails(run, key) {
+  const setItem = Storage.prototype.setItem;
+  let failed = false;
+  const once = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (k, value) {
+    if (!failed && k === `${PREFIX}${key}`) {
+      failed = true;
+      throw new globalThis.DOMException('error', 'UnknownError');
+    }
+    return setItem.call(this, k, value);
+  });
+  try {
+    await run();
+  } finally {
+    once.mockRestore();
+  }
+}
+
 /** A page of the app: its own copy of storage.js. */
 async function openTab() {
   vi.resetModules();
@@ -226,6 +244,64 @@ describe('BUG-231: a task deleted by another page whose snapshot write failed', 
     server.writeMode = 'ok';
     await here.db.loadFromRemote(OWNER);
     expect(serverNames()).toEqual({ [ID(2)]: 't2' });
+  });
+});
+
+describe('BUG-231 (#393 review): the record could not be folded, the save storing its snapshot', () => {
+  it('a change made here after the delete is kept, and sent', async () => {
+    await renameWaitingInSnapshot();
+    const hereList = here.storage.getTasks();                // read before the delete
+    await otherDeletesSnapshotNotStored();
+    expect(lsGet(DELETED)?.ids).toEqual([ID(1)]);
+
+    server.writeMode = 'fail';
+    await firstWriteFails(async () => {
+      here.storage.saveTasks(renamed(hereList, 1, 't1c'), OWNER);   // the fold's write fails
+      await flush();
+    }, PENDING);
+    expect(names(lsGet(PENDING).value)[ID(1)]).toBe('t1c');
+    expect(lsGet(DELETED)).toBeNull();                       // the snapshot applies it now
+
+    server.writeMode = 'ok';
+    await here.db.loadFromRemote(OWNER);
+    expect(serverNames()).toEqual({ [ID(1)]: 't1c', [ID(2)]: 't2' });
+  });
+
+  it('a save not changing it: the task is not sent, its delete is', async () => {
+    await renameWaitingInSnapshot();
+    const hereList = here.storage.getTasks();
+    await otherDeletesSnapshotNotStored();
+    server.rows.set(ID(1), row(task(1)));                    // as if the delete had not landed yet
+
+    await firstWriteFails(async () => {
+      here.storage.saveTasks(renamed(hereList, 2, 't2b'), OWNER);
+      await flush();
+    }, PENDING);
+
+    expect(server.upserted).not.toContain('1:t1b');
+    expect(serverNames()).toEqual({ [ID(2)]: 't2b' });
+    expect(lsGet(DELETED)).toBeNull();
+  });
+});
+
+describe('BUG-231: the other page\'s cache write failing too', () => {
+  it('a save here, its fold failing, does not send the task the cache still lists', async () => {
+    await renameWaitingInSnapshot();
+    await storageFull(async () => {
+      other.storage.saveTasks(without(other.storage.getTasks(), 1), OWNER);
+      await flush();
+    }, ['tasks', PENDING]);
+    expect(serverNames()).toEqual({ [ID(2)]: 't2' });
+    expect(cachedNames()[ID(1)]).toBe('t1');                 // the cache still lists it
+    expect(lsGet(DELETED)?.ids).toEqual([ID(1)]);
+
+    await firstWriteFails(async () => {
+      here.storage.saveTasks(renamed(here.storage.getTasks(), 2, 't2b'), OWNER);
+      await flush();
+    }, PENDING);
+
+    expect(server.upserted).not.toContain('1:t1b');
+    expect(serverNames()).toEqual({ [ID(2)]: 't2b' });
   });
 });
 

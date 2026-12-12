@@ -1096,8 +1096,19 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   const { snapshot: previous } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId);
   const own = previous?.ownerId === ownerId;
   const carried = own && Array.isArray(previous.deletedIds) ? previous.deletedIds : [];
+  // BUG-231 (#393 review): the deletes recorded apart that the save could
+  // not fold into the snapshot (`foldTaskTombstones`) are applied here, as
+  // the snapshot's own tombstones: a task this save lists again (changed
+  // after the delete) is live, and stays; the record goes once stored. Kept,
+  // the next fold deleted the later change.
+  const apartRecord = get(ownerSyncPendingKey(TASK_SYNC_DELETED_KEY, ownerId));
+  const apartIds = taskTombstonesOf(ownerId, apartRecord);
+  const apart = new Set(apartIds);
+  const previousValue = own && Array.isArray(previous.value)
+    ? previous.value.filter(task => !apart.has(task?.id))
+    : [];
   const waitingIds = new Set([
-    ...(own && Array.isArray(previous.value) ? previous.value : []),
+    ...previousValue,
     ...changed,
   ].map(task => task?.id).filter(Boolean));
   // BUG-235: a task waiting in the snapshot in a version the cache could not
@@ -1109,9 +1120,7 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   // since (a newer row, or the same row marked: #389 review) is sent as before.
   const changedIds = new Set(changed.map(task => task?.id).filter(Boolean));
   const changedById = new Map(changed.filter(task => task?.id).map(task => [task.id, task]));
-  const waitingById = new Map(own && Array.isArray(previous.value)
-    ? previous.value.filter(task => task?.id).map(task => [task.id, task])
-    : []);
+  const waitingById = new Map(previousValue.filter(task => task?.id).map(task => [task.id, task]));
   const wasAhead = own && previous.aheadOfCache && typeof previous.aheadOfCache === 'object'
     ? previous.aheadOfCache
     : {};
@@ -1127,15 +1136,13 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
     return syncableTask(changedById.get(id) ?? task);
   };
   // A task present locally again is no longer a tombstone.
-  const deletedIds = [...new Set([...carried, ...(removedIds ?? [])])]
+  const deletedIds = [...new Set([...carried, ...(removedIds ?? []), ...apartIds])]
     .filter(id => id && !liveIds.has(id));
   // #363 review (Codex): one waiting that the device's list does not hold,
   // and not deleted, still waits, as it was: the cache never held it (storage
   // full), and the page that added it read a list without it since. Dropped,
   // no one sent it; and the page, trusting the snapshot, did not either.
-  const unlisted = own && Array.isArray(previous.value)
-    ? previous.value.filter(task => task?.id && !liveIds.has(task.id) && !deletedIds.includes(task.id))
-    : [];
+  const unlisted = previousValue.filter(task => task?.id && !liveIds.has(task.id) && !deletedIds.includes(task.id));
   const snapshot = {
     ownerId,
     // A task deleted here since is no longer sent: its tombstone is.
@@ -1144,6 +1151,7 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   };
   if (Object.keys(aheadOfCache).length) snapshot.aheadOfCache = aheadOfCache;
   if (!set(key, snapshot)) return null;
+  if (apartIds.length || apartRecord != null) retireTaskTombstones(ownerId, apartRecord, apartIds);
   // BUG-228: an older global one of theirs, whose tasks and tombstones this
   // one carries (`previous`), goes: kept, a pull after this one is sent would
   // migrate it and send it again.
@@ -1206,7 +1214,14 @@ function foldTaskTombstones(ownerId) {
     }
     if (!set(pendingKey, folded)) return;
   }
+  retireTaskTombstones(ownerId, record, ids);
+}
+
+/** Clears the record the snapshot now applies (`record`, its `ids`); ids another page recorded since stay. */
+function retireTaskTombstones(ownerId, record, ids) {
+  const key = ownerSyncPendingKey(TASK_SYNC_DELETED_KEY, ownerId);
   const now = get(key);
+  if (now == null) return;
   if (JSON.stringify(now) === JSON.stringify(record)) {
     remove(key);
     return;
