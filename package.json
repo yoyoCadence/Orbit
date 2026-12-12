@@ -1,6 +1,6 @@
 {
   "name": "orbit",
-  "version": "1.42.78",
+  "version": "1.42.79",
   "type": "module",
   "scripts": {
     "bump": "node scripts/bump.mjs",

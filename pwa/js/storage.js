@@ -1055,7 +1055,7 @@ function forgetConfirmedTaskDeletes(ownerId, deletedIds) {
  * (and `saveTasks([])` — delete everything — would resurrect the whole list).
  * Tombstones accumulate across saves until the remote delete is confirmed.
  */
-function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = []) {
+function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cacheRows = new Map() } = {}) {
   const key = ownerSyncPendingKey(TASK_SYNC_PENDING_KEY, ownerId);
   if (!key) return null;
   const list = Array.isArray(tasks) ? tasks : [];
@@ -1067,6 +1067,31 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = []) {
     ...(own && Array.isArray(previous.value) ? previous.value : []),
     ...changed,
   ].map(task => task?.id).filter(Boolean));
+  // BUG-235: a task waiting in the snapshot in a version the cache could not
+  // store (storage full) is listed by another page in the cache's older one.
+  // Taken from that list, as a save that did not change it, its waiting
+  // version went back to the older one and was uploaded. The snapshot records
+  // the cache's row it is ahead of (`aheadOfCache`); while the cache still
+  // has that row, the snapshot's version stays. A newer row in the cache
+  // (written since) is sent as before.
+  const changedIds = new Set(changed.map(task => task?.id).filter(Boolean));
+  const waitingById = new Map(own && Array.isArray(previous.value)
+    ? previous.value.filter(task => task?.id).map(task => [task.id, task])
+    : []);
+  const wasAhead = own && previous.aheadOfCache && typeof previous.aheadOfCache === 'object'
+    ? previous.aheadOfCache
+    : {};
+  const aheadOfCache = {};
+  const waitingVersion = task => {
+    const id = task.id;
+    if (!changedIds.has(id) && waitingById.has(id)
+      && typeof wasAhead[id] === 'string' && wasAhead[id] === taskRow(task)) {
+      aheadOfCache[id] = wasAhead[id];
+      return waitingById.get(id);
+    }
+    if (changedIds.has(id) && cacheRows.has(id)) aheadOfCache[id] = cacheRows.get(id);
+    return syncableTask(task);
+  };
   // A task present locally again is no longer a tombstone.
   const deletedIds = [...new Set([...carried, ...(removedIds ?? [])])]
     .filter(id => id && !liveIds.has(id));
@@ -1080,9 +1105,10 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = []) {
   const snapshot = {
     ownerId,
     // A task deleted here since is no longer sent: its tombstone is.
-    value: [...list.filter(task => waitingIds.has(task?.id)).map(syncableTask), ...unlisted],
+    value: [...list.filter(task => waitingIds.has(task?.id)).map(waitingVersion), ...unlisted],
     deletedIds,
   };
+  if (Object.keys(aheadOfCache).length) snapshot.aheadOfCache = aheadOfCache;
   if (!set(key, snapshot)) return null;
   // BUG-228: an older global one of theirs, whose tasks and tombstones this
   // one carries (`previous`), goes: kept, a pull after this one is sent would
@@ -2860,7 +2886,13 @@ export const storage = {
     }
     // The device's list now: what waits is sent in its latest version, and a
     // task deleted elsewhere since is not a live one.
-    const pendingSnapshot = saveOwnerPendingTasks(ownerId, merged, changed, removedIds);
+    // BUG-235: the cache not stored, what it still has of each task changed
+    // here (older than the snapshot's version).
+    const cachedRows = new Map(cached.filter(task => task?.id).map(task => [task.id, taskRow(task)]));
+    const cacheRows = cacheStored ? new Map() : new Map(changed
+      .filter(task => cachedRows.has(task.id))
+      .map(task => [task.id, cachedRows.get(task.id)]));
+    const pendingSnapshot = saveOwnerPendingTasks(ownerId, merged, changed, removedIds, { cacheRows });
     // The stored snapshot and cache now hold every unstored change; otherwise
     // this page keeps them, deletes included (BUG-217), until the server
     // confirms them. The cache too (#363 review): what this page compares
