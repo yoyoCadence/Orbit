@@ -78,7 +78,7 @@ describe('weekly consistency bonus', () => {
     checkWeeklyBonus();
     expect(state.user.totalXP).toBe(160);
     expect(state.user.lastWeeklyBonusDate).toBe(MONDAY);
-    expect(storageMock.saveUser).toHaveBeenCalledWith(state.user);
+    expect(storageMock.saveUser).toHaveBeenCalledWith(state.user, state.user.id);
     expect(updateHeaderMock).toHaveBeenCalled();
     expect(feedback.showXPFloat).toHaveBeenCalledWith('+60 XP 週一致性獎勵！');
     // BUG-207C: one event per week, the same key on every device, recorded

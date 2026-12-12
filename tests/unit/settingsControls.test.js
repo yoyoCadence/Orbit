@@ -367,7 +367,7 @@ describe('preferences', () => {
     change(c.querySelector('#new-day-hour-select'), '0');
     expect(mockState.user.newDayHour).toBe(0);
     expect(mockStorage.saveUser).toHaveBeenCalledTimes(4);
-    expect(mockStorage.saveUser).toHaveBeenLastCalledWith(mockState.user);
+    expect(mockStorage.saveUser).toHaveBeenLastCalledWith(mockState.user, mockState.user.id);
   });
 
   it('has the focus sound on until it is turned off', () => {

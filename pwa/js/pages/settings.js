@@ -663,7 +663,7 @@ async function _savePublicSettings(container, changes) {
     state.user.isPublic = saved.isPublic;
     state.user.displayName = saved.displayName;
     // Local copy only: these two fields are not part of the profile push.
-    storage.saveUserLocal(state.user);
+    storage.saveUserLocal(state.user, ownerId);
     // A choice about joining supersedes an opt-out kept from an older version;
     // a rename is not such a choice and leaves it to be sent.
     // Optional call: a stale cached storage.js may lack it (INFRA-105).
@@ -1095,7 +1095,7 @@ function _setupListeners(container) {
       }
     }
     state.user.mode = newMode;
-    storage.saveUser(state.user);
+    storage.saveUser(state.user, state.user?.id ?? null);
     _renderView(container);
   });
 
@@ -1103,21 +1103,21 @@ function _setupListeners(container) {
   container.querySelector('#focus-sound-toggle')?.addEventListener('change', e => {
     if (!state.user) return;
     state.user.focusSoundEnabled = e.target.checked;
-    storage.saveUser(state.user);
+    storage.saveUser(state.user, state.user?.id ?? null);
   });
 
   // Focus default minutes (Pro)
   container.querySelector('#focus-default-min-select')?.addEventListener('change', e => {
     if (!state.user) return;
     state.user.focusDefaultMinutes = e.target.value ? Number(e.target.value) : null;
-    storage.saveUser(state.user);
+    storage.saveUser(state.user, state.user?.id ?? null);
   });
 
   // New day hour
   container.querySelector('#new-day-hour-select')?.addEventListener('change', e => {
     if (!state.user) return;
     state.user.newDayHour = Number(e.target.value);
-    storage.saveUser(state.user);
+    storage.saveUser(state.user, state.user?.id ?? null);
   });
 
   // Task CRUD

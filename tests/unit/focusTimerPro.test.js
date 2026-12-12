@@ -166,7 +166,7 @@ describe('duration picker (Pro)', () => {
     $('focus-dur-confirm').click();
     expect(picker().classList.contains('hidden')).toBe(true);
     expect(mockState.user.focusDefaultMinutes).toBe(25);
-    expect(mockStorage.saveUser).toHaveBeenCalledWith(mockState.user);
+    expect(mockStorage.saveUser).toHaveBeenCalledWith(mockState.user, null);
     expect($('focus-overlay').classList.contains('hidden')).toBe(false);
     expect($('focus-timer-mode').textContent).toBe('目標 25 分鐘');
     expect($('focus-timer-mode').className).toContain('focus-timer-mode--countdown');

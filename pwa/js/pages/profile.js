@@ -307,7 +307,13 @@ export function renderProfile(container) {
       const previousAvatarPath = state.user.avatarPath || null;
       state.user.avatar = ev.target.result;
       state.user.avatarPath = null;
-      storage.saveUserLocal(state.user);
+      if (storage.saveUserLocal(state.user, state.user?.id ?? null) === false && storedAccountIsAnother()) {
+        // BUG-225: refused, another tab switched the stored account (the page
+        // says so: app.js); nothing is uploaded either.
+        state.user.avatar = previousAvatar;
+        state.user.avatarPath = previousAvatarPath;
+        return;
+      }
       redraw();
       _setProfileSyncStatus('avatar-sync-status', '頭像上傳中...');
       try {
@@ -315,7 +321,7 @@ export function renderProfile(container) {
         if (!isSameAccount()) return;
         state.user.avatar = uploaded.url || state.user.avatar;
         state.user.avatarPath = uploaded.path;
-        const synced = await storage.saveUserAndSync(state.user);
+        const synced = await storage.saveUserAndSync(state.user, state.user?.id ?? null);
         if (!isSameAccount()) return;
         redraw();
         _setProfileSyncStatus('avatar-sync-status', synced ? '頭像已同步' : '頭像已儲存在此裝置，登入後可同步');
@@ -323,7 +329,7 @@ export function renderProfile(container) {
         // Another account now: its avatar is not this one's to keep or undo.
         if (!isSameAccount()) return;
         if (err?.message === 'Not authenticated') {
-          storage.saveUserLocal(state.user);
+          storage.saveUserLocal(state.user, state.user?.id ?? null);
           redraw();
           _setProfileSyncStatus('avatar-sync-status', '頭像已儲存在此裝置，登入後可同步');
           return;
@@ -331,7 +337,7 @@ export function renderProfile(container) {
         console.error('Avatar upload failed:', err);
         state.user.avatar = previousAvatar;
         state.user.avatarPath = previousAvatarPath;
-        storage.saveUserLocal(state.user);
+        storage.saveUserLocal(state.user, state.user?.id ?? null);
         redraw();
         _setProfileSyncStatus('avatar-sync-status', '頭像上傳失敗，請稍後再試', true);
       }
@@ -349,7 +355,7 @@ export function renderProfile(container) {
     btn.addEventListener('click', async () => {
       state.user.titleTemplate = btn.dataset.template;
       state.user.customTitle   = '';
-      storage.saveUserLocal(state.user);
+      storage.saveUserLocal(state.user, state.user?.id ?? null);
       renderProfile(container);
       updateHeader();
       await _syncUserPreference();
@@ -376,7 +382,7 @@ export function renderProfile(container) {
   document.getElementById('custom-title-save').addEventListener('click', () => {
     const val = document.getElementById('custom-title-input').value.trim();
     state.user.customTitle = val || '';
-    storage.saveUserLocal(state.user);
+    storage.saveUserLocal(state.user, state.user?.id ?? null);
     renderProfile(container);
     updateHeader();
     _syncUserPreference();
@@ -399,7 +405,7 @@ export function renderProfile(container) {
   // Custom title clear
   document.getElementById('custom-title-clear')?.addEventListener('click', () => {
     state.user.customTitle = '';
-    storage.saveUserLocal(state.user);
+    storage.saveUserLocal(state.user, state.user?.id ?? null);
     renderProfile(container);
     updateHeader();
     _syncUserPreference();
@@ -682,7 +688,7 @@ function showTemplateEditor(container, editKey) {
     // Auto-select newly created template
     if (isNew) state.user.titleTemplate = key;
 
-    storage.saveUserLocal(state.user);
+    storage.saveUserLocal(state.user, state.user?.id ?? null);
     _syncUserPreference();
     modal.remove();
     // BUG-139: the window outlives a page change; Profile is drawn only
@@ -696,7 +702,7 @@ function showTemplateEditor(container, editKey) {
     delete state.user.customTemplates[editKey];
     // Fall back to rpg if deleted template was selected
     if (state.user.titleTemplate === editKey) state.user.titleTemplate = 'rpg';
-    storage.saveUserLocal(state.user);
+    storage.saveUserLocal(state.user, state.user?.id ?? null);
     _syncUserPreference();
     modal.remove();
     // BUG-139: the window outlives a page change; Profile is drawn only
@@ -749,10 +755,19 @@ function showNameModal(container) {
     btn.textContent = '儲存中...';
     status.textContent = '本機已儲存，同步中…';
     state.user.name = name;
-    storage.saveUserLocal(state.user);
+    if (storage.saveUserLocal(state.user, state.user?.id ?? null) === false && storedAccountIsAnother()) {
+      // BUG-225: refused, another tab switched the stored account (the page
+      // says so: app.js); nothing was saved or will be sent.
+      state.user.name = previousName;
+      btn.disabled = false;
+      btn.textContent = '儲存';
+      status.textContent = '沒有儲存：另一個分頁已切換帳號，請重新整理這個頁面';
+      status.classList.add('error');
+      return;
+    }
     redraw();
     try {
-      const synced = await storage.saveUserAndSync(state.user);
+      const synced = await storage.saveUserAndSync(state.user, state.user?.id ?? null);
       if (!isSameAccount()) { modal.remove(); return; }
       status.classList.remove('error');
       if (synced) {
@@ -769,7 +784,7 @@ function showNameModal(container) {
       if (!isSameAccount()) { modal.remove(); return; }
       console.error('Name sync failed:', err);
       state.user.name = previousName;
-      storage.saveUserLocal(state.user);
+      storage.saveUserLocal(state.user, state.user?.id ?? null);
       btn.disabled = false;
       btn.textContent = '儲存';
       status.textContent = '同步失敗，請稍後再試';
@@ -777,6 +792,12 @@ function showNameModal(container) {
       redraw();
     }
   });
+}
+
+// BUG-225: the stored user is another account's (or a guest's) than the one
+// this page holds: storage refuses this page's saves of it.
+function storedAccountIsAnother() {
+  return (storage.getUser()?.id ?? null) !== (state.user?.id ?? null);
 }
 
 // BUG-138: true while the stored user is still the account `user` was (a
@@ -792,7 +813,7 @@ function _profileShown(container) {
 }
 
 async function _syncUserPreference() {
-  try { await storage.saveUserAndSync(state.user); } catch (err) {
+  try { await storage.saveUserAndSync(state.user, state.user?.id ?? null); } catch (err) {
     console.error('Profile preference sync failed:', err);
   }
 }

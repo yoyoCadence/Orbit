@@ -71,10 +71,6 @@
   - app 沒有任務刪除的復原、沒有匯入，id 都是 `uid()`：只有另一個分頁或裝置編輯這裡已刪除的任務時才可能碰到。不是同一個 id 的一般交錯是安全的（probe P-REORDER-NOREADD）。
   - 方向：記住的刪除帶著記下時的序號，確認只拿掉序號不晚於送出那次的。
 
-- [ ] **BUG-225** `storage.saveUser()`（以及 `saveUserLocal()`、`saveUserAndSync()`）不檢查快取目前是哪個帳號的，就寫入使用者：一個還以為是 A 的舊分頁，可能把 A 的使用者寫在 B（或訪客）的快取上；B 標記為等著上傳的紀錄就在 A 底下，A 的下一次拉取把它們當成 A 的上傳（#355 的獨立 review 以 probe S1 確認儲存層的結果，2026-12-07；main 上原本就有；**實際碰不碰得到未確認**）
-  - 跨帳號的資料寫入，所以要先確認。可能碰不到的原因：Supabase 的登入狀態在分頁之間共用；另一個帳號寫入使用者時，舊分頁收到 storage 事件、或回到前景時，會重新載入（HW-112D(b)）。要碰到，舊分頁得在這之前寫入使用者（例如開機時的 `processYesterdayStreak`、XP 的儲存）。
-  - 方向：先以兩個分頁的 e2e 或 probe 確認碰得到；碰得到的話，像任務、紀錄、能量的儲存一樣（`refusesStoredOwner()`），快取是別的帳號時不寫，並讓頁面知道。
-
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
@@ -363,15 +359,22 @@
 
 ## In Progress
 
-- [ ] **BUG-225** 舊分頁把自己的使用者寫在另一個帳號（或訪客）的快取上：`saveUser()`／`saveUserLocal()`／`saveUserAndSync()` 像任務、紀錄、能量一樣，快取是別的帳號時不寫
-  - 進行中。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-225** 還以為是 A 的分頁，把 A 的使用者寫在 B（或訪客）的快取上：`storage.saveUser()`、`saveUserLocal()`、`saveUserAndSync()` 不檢查快取是哪個帳號的（#355 的獨立 review 以 probe S1 確認儲存層的結果，2026-12-07；2026-12-12；v1.42.78）
+  - 碰得到（程式追蹤，沒有在真的兩個分頁重現）：分頁一顯示 A，B 的登入連結（確認信）在新分頁開啟。supabase-js 以 BroadcastChannel 把 B 的 SIGNED_IN 傳給分頁一，分頁一 `loadAndStart(B)`：`_currentSession` 已是 B，記憶中的 `state.user` 還是 A，直到它的拉取完成。分頁二的拉取先寫入 B 的快取；分頁一的 `_reloadIfAccountChangedElsewhere` 看到的是自己正在切換的帳號，不重新載入。這段時間裡分頁一的任何 `saveUser(state.user)`（設定的開關、計時、晨間狀態、週獎勵）就把 A 寫在 B 的快取上。分頁一的拉取之後成功的話會蓋回 B；失敗的話快取一直是 A 的使用者配 B 的紀錄，B 標記為等著上傳的紀錄算成 A 的待同步（`getPendingSyncSummary`），A 的下一次拉取以 A 上傳（`cachedSessions`、`isCachedOwner`）。另外，凍結的分頁、storage 事件到達前的那一刻也會（HW-112D(b) 的情況）。
+  - 修正：三個函式加上選用的 `expectedOwnerId`，與 `saveTasks()` 等相同（`refusesStoredOwner()`）：帶了而快取是別的帳號、訪客或沒有使用者時，不寫、不送出、不留個人資料的待同步，回傳 `false`，並發出 `orbit:stored-account-changed`（頁面提示「另一個分頁已切換帳號，這裡的變更沒有儲存；請重新整理這個頁面」）；不帶的照舊。`saveUserLocal()` 改為回傳是否寫入。
+    - 呼叫端都帶上記憶中的帳號（`dayCycle.js`、`focusTimer.js`、`sessionFlow.js`、`proRollover.js`、設定頁、個人頁、`storage.js` 的連勝解鎖）。`app.js` 的設定（建立使用者）不帶：它本身就是寫入快取的使用者，訪客的設定可以取代另一個帳號留下的快取（#264）。
+    - 晨間狀態被拒絕時不再說「空間不足」；個人頁的名稱與頭像被拒絕時改回原本的、不上傳，名稱視窗顯示「沒有儲存：另一個分頁已切換帳號，請重新整理這個頁面」。
+    - BUG-224 留下的「寫入使用者的那個分頁之後的儲存」：這個版本的分頁不會寫入另一個帳號的使用者了；還開著這個版本之前的分頁時照舊。
+  - 留下的：被拒絕的變更只在記憶中（例如設定的開關），重新整理後就沒有了，與任務、紀錄、能量相同。
+  - 測試：`tests/unit/bug225-save-user-owner.test.js` 8 個，main 上 8 個都失敗（4 個是寫上去了、送出或算進 A 的待同步，3 個是 `saveUserLocal()` 原本沒有回傳值，1 個是呼叫端沒有帶帳號）；`tests/e2e/bug225-stale-user-tab.test.js`（另一個分頁切換帳號的那一刻，改設定或名稱，快取仍是另一個帳號的）。6 個單元測試的呼叫斷言加上帳號。
+  - 變異測試 3 種（拿掉任一個函式的檢查）都抓到。
 
 - [x] **BUG-253** 另一個分頁撤銷這個分頁剛完成、上傳還在路上的 session：那邊的刪除先落地（沒有那一列，照樣確認），這邊的上傳之後才落地，session 回來（#384 的獨立 review；併入 #386 獨立 review 的 P3；2026-12-10；v1.42.77）
   - 原因：BUG-251 只讓同一個頁面的刪除等自己的上傳（`_sessionInserts` 是各頁面自己的）。另一個分頁重新載入、看到快取裡的那一筆、撤銷：它的刪除先送到，確認之後清掉刪除紀錄，這邊的上傳之後才落地，下一次拉取把那一列帶回各分頁。

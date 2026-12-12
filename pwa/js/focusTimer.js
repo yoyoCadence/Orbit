@@ -135,7 +135,7 @@ function _showDurationPicker(taskId, task) {
     if (_focusAlreadyRunning()) return;
     if (min) {
       state.user.focusDefaultMinutes = min;
-      storage.saveUser(state.user);
+      storage.saveUser(state.user, state.user?.id ?? null);
     }
     _launchFocus(taskId, task, min ?? null);
   };

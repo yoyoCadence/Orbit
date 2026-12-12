@@ -189,7 +189,7 @@ export function resolvePendingProRollover({ nowMs = Date.now() } = {}) {
   if (!clearPendingProRollover()) return false;
   const todayStr = effectiveToday(user.newDayHour ?? 5);
   if (applyProOnlyRolloverEffects(user, status, { prevStreak: pending.prevStreak, todayStr })) {
-    storage.saveUser(user);
+    storage.saveUser(user, user.id);
   }
   return true;
 }
