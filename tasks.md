@@ -36,11 +36,6 @@
   - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。
   - 方向：取代寫進去的全域快照加上標記；確認時只在它就是送出的那一份（`isSnapshotAsSent()`）時才清。
 
-- [ ] **BUG-232** 空間一直滿時，拉取期間的改名仍在下一次儲存遺失：拉取自己寫快取也寫不進去，app 讀到舊版本，下一次儲存以快取目前的版本重送記住的修改（#369 的獨立 review，probe P-R6；main 上也是）
-  - 情況：BUG-223 讓拉取寫回這頁記住的修改，但寫回的清單和剛失敗的那次儲存差不多大，空間仍滿時一樣寫不進去。app 重讀快取的舊版本；`saveTasks()` 對快取從沒存下的記住修改，送出 `merged` 裡的版本（「sent again, in their current version」），也就是舊名，改名遺失，伺服器與快取都是舊名。
-  - 空間不足最常見的形狀就是一直滿，所以 BUG-223 主要在拉取寫的清單較小（例如失敗的那次儲存帶了新的圖示），或空間已經釋放時才有用。
-  - 方向：快取從沒存下的記住修改，重送時用記住的版本；要分辨「頁面讀到的舊版本」與「另一個分頁之後存下的較新版本」（快取的版本與記下時讀到的相同才用記住的）。或拉取寫不進快取時，把寫回的清單交給 app，不讓它重讀快取。
-
 - [ ] **BUG-231** 另一個分頁刪除了任務，它的快取寫入成功、待同步快照寫入失敗（墓碑沒記下），刪除已確認：這頁快照裡等著的同一個任務，之後的儲存或拉取把它再上傳，任務復活（#363 的第三次獨立 review，probe P-F-XTAB-DELETE-SNAPFAIL-SAVE／-PULL，2026-12-08；拉取的路徑 main 上原本就有，v1.42.58 擴大到儲存；P3）
   - 情況：這頁的快照帶著 T 的修改。另一個分頁刪除 T，快取寫入成功、快照寫不進去，刪除送出並確認。之後這頁的拉取送出快照裡的 T（main 上就這樣）；v1.42.58 起，這頁的儲存也把快照裡清單沒有的 T 留著，一樣送出。伺服器上 T 復活，之後的拉取把它帶回各裝置。
   - 只靠空間不足幾乎碰不到：那次儲存的快取與快照寫入都是變小（拿掉 T 的內容、多一個 id），很難只有快照寫不進去。
@@ -343,6 +338,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-232** 空間一直滿時，拉取期間的改名仍在下一次儲存遺失：拉取自己寫快取也寫不進去，app 讀到舊版本，下一次儲存以快取目前的版本重送記住的修改（#369 的獨立 review，probe P-R6；main 上也是）
+  - 情況：BUG-223 讓拉取寫回這頁記住的修改，但寫回的清單和剛失敗的那次儲存差不多大，空間仍滿時一樣寫不進去。app 重讀快取的舊版本；`saveTasks()` 對快取從沒存下的記住修改，送出 `merged` 裡的版本（「sent again, in their current version」），也就是舊名，改名遺失，伺服器與快取都是舊名。
+  - 空間不足最常見的形狀就是一直滿，所以 BUG-223 主要在拉取寫的清單較小（例如失敗的那次儲存帶了新的圖示），或空間已經釋放時才有用。
+  - 方向：快取從沒存下的記住修改，重送時用記住的版本；要分辨「頁面讀到的舊版本」與「另一個分頁之後存下的較新版本」（快取的版本與記下時讀到的相同才用記住的）。或拉取寫不進快取時，把寫回的清單交給 app，不讓它重讀快取。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
