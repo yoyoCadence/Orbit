@@ -1243,9 +1243,10 @@ const refusesRows = err => typeof err?.code === 'string' && /^2[23][0-9A-Z]{3}$/
  * BUG-230: uploads the tasks; when the server refuses the rows, one by one,
  * so the ones it accepts are not held back by one it always refuses. Returns
  * those it refused ([] when it took them all). Throws when an upload fails
- * otherwise, or no session can send it (`upsertTasks` false).
+ * otherwise, or no session can send it (`upsertTasks` false), or one no
+ * longer waits as it did (`stillWaiting`).
  */
-async function upsertTasksKeepingRefused(store, tasks, ownerId) {
+async function upsertTasksKeepingRefused(store, tasks, ownerId, stillWaiting) {
   try {
     if (!await store.upsertTasks(tasks, ownerId)) throw new Error('No authenticated task sync session');
     return [];
@@ -1254,6 +1255,11 @@ async function upsertTasksKeepingRefused(store, tasks, ownerId) {
     if (tasks.length === 1) return tasks;
     const refused = [];
     for (const task of tasks) {
+      // #394 review: each one only while it still waits as it was read: a
+      // save meanwhile (a delete, confirmed) may have made it obsolete, and
+      // sent, it came back. The pull then stops, as for any other failure;
+      // what waits now is sent by the next one.
+      if (!stillWaiting(task)) throw new Error('Tasks waiting to upload changed meanwhile');
       try {
         if (!await store.upsertTasks([task], ownerId)) throw new Error('No authenticated task sync session');
       } catch (each) {
@@ -2205,7 +2211,8 @@ export const db = {
         // BUG-230: one the server refuses does not hold back the rest, nor
         // the pull: it stays waiting, alone, and shows in the list.
         const value = pendingTasks.value ?? [];
-        const refused = await upsertTasksKeepingRefused(this, value, userId);
+        const refused = await upsertTasksKeepingRefused(this, value, userId,
+          () => JSON.stringify(get(pendingTasksKey)) === JSON.stringify(pendingTasks));
         const deleted = await this.deleteTasks(pendingTasks.deletedIds ?? [], userId);
         if (!deleted) throw new Error('No authenticated task sync session');
         // This page's unstored changes it held, in that version (#363 review).
@@ -2234,7 +2241,10 @@ export const db = {
     if (unstored.length) {
       try {
         // BUG-230: as the snapshot's above: one refused stays kept, and shows.
-        const refused = unstoredTasks.length ? await upsertTasksKeepingRefused(this, unstoredTasks, userId) : [];
+        const refused = unstoredTasks.length
+          ? await upsertTasksKeepingRefused(this, unstoredTasks, userId,
+            task => _unstoredTaskChanges.get(userId)?.get(task.id) === task)
+          : [];
         const deleted = !unstoredDeletes.length || await this.deleteTasks(unstoredDeletes, userId);
         if (!deleted) throw new Error('No authenticated task sync session');
         forgetConfirmedTaskChanges(userId, unstoredTasks.filter(task => !refused.includes(task)));

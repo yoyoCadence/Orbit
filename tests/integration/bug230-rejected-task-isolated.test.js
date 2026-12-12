@@ -48,7 +48,7 @@ const CHECK = { code: '23514', message: 'new row violates check constraint "task
  */
 function makeServer() {
   const rows = new Map();
-  const server = { rows, writeError: null, upserts: 0 };
+  const server = { rows, writeError: null, upserts: 0, beforeSingle: null };
   const tasks = () => {
     let op = 'select';
     let ids = [];
@@ -58,8 +58,9 @@ function makeServer() {
       in: (_column, values) => { ids = values; return chain; },
       delete: () => { op = 'delete'; return chain; },
       order: () => Promise.resolve({ data: [...rows.values()], error: null }),
-      upsert: list => {
+      upsert: async list => {
         server.upserts += 1;
+        if (server.beforeSingle && [list].flat().length === 1) await server.beforeSingle([list].flat()[0]);
         if (server.writeError) return Promise.resolve({ data: null, error: server.writeError });
         if ([list].flat().some(r => r.name === 'bad')) return Promise.resolve({ data: null, error: CHECK });
         for (const r of [list].flat()) rows.set(r.id, r);
@@ -217,5 +218,73 @@ describe('BUG-230: a refused task this page kept (storage full, no snapshot stor
     // What this page keeps is module state: deleting it here, storage working, forgets it.
     storage.saveTasks(storage.getTasks().filter(t => t.id !== ID(3)), OWNER);
     await flush();
+  });
+});
+
+describe('BUG-230 (#394 review): a save while the pull sends the tasks one by one', () => {
+  it('a task deleted meanwhile (confirmed) is not uploaded again from what the pull read', async () => {
+    lsSet('tasks', [task(1)]);
+    lsSet(PENDING, { ownerId: OWNER, value: [task(3, 'bad'), task(1, 't1b')], deletedIds: [] });
+    const list = storage.getTasks();
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    let reached;
+    const atFirst = new Promise(resolve => { reached = resolve; });
+    server.beforeSingle = async () => {
+      server.beforeSingle = null;
+      reached();
+      await held;
+    };
+    const pull = db.loadFromRemote(OWNER);
+    await atFirst;                                           // the first one alone is on its way
+
+    storage.saveTasks(list.filter(t => t.id !== ID(1)), OWNER);   // deletes task 1
+    await flush();
+    expect(serverNames()[ID(1)]).toBeUndefined();            // confirmed
+
+    release();
+    await expect(pull).rejects.toBeTruthy();                 // stops, as for any other failure
+    expect(serverNames()[ID(1)]).toBeUndefined();            // not back
+  });
+
+  it('likewise for what this page kept (storage full): one deleted here meanwhile is not uploaded again', async () => {
+    const list = storage.getTasks();
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}tasks` || key === `${PREFIX}${PENDING}`) throw new globalThis.DOMException('full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    try {
+      server.writeError = { message: 'Failed to fetch' };
+      const kept = [task(3, 'bad'), { ...list[0], name: 't1b' }, list[1]];
+      storage.saveTasks(kept, OWNER);
+      await flush();
+      server.writeError = null;
+
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      let reached;
+      const atFirst = new Promise(resolve => { reached = resolve; });
+      server.beforeSingle = async () => {
+        server.beforeSingle = null;
+        reached();
+        await held;
+      };
+      const pull = db.loadFromRemote(OWNER);
+      await atFirst;
+
+      storage.saveTasks(kept.filter(t => t.id !== ID(1)), OWNER);   // deletes task 1 here
+      await flush();
+      expect(serverNames()[ID(1)]).toBeUndefined();
+
+      release();
+      await expect(pull).rejects.toBeTruthy();
+      expect(serverNames()[ID(1)]).toBeUndefined();
+    } finally {
+      full.mockRestore();
+      // What this page keeps is module state: saving none, storage working, forgets it.
+      storage.saveTasks([], OWNER);
+      await flush();
+    }
   });
 });
