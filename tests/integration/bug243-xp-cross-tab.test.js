@@ -11,6 +11,7 @@
  * the events as 021 does (each key once per account).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { installLocks } from '../support/webLocks.js';
 
 const mockGetSession = vi.hoisted(() => vi.fn());
 const mockFrom = vi.hoisted(() => vi.fn());
@@ -32,65 +33,6 @@ function deferred() {
   let resolve;
   const promise = new Promise(r => { resolve = r; });
   return { promise, resolve };
-}
-
-/**
- * Web Locks as the spec has them, for one window: requests per name granted
- * in order, shared ones together; a waiting one aborted by its signal.
- */
-function installLocks() {
-  const names = new Map();
-  const state = name => {
-    if (!names.has(name)) names.set(name, { held: [], waiting: [] });
-    return names.get(name);
-  };
-  const pump = name => {
-    const lock = state(name);
-    while (lock.waiting.length) {
-      const next = lock.waiting[0];
-      const free = next.mode === 'shared' ? lock.held.every(mode => mode === 'shared') : !lock.held.length;
-      if (!free) return;
-      lock.waiting.shift();
-      next.grant();
-    }
-  };
-  const locks = {
-    request(name, options, callback) {
-      if (typeof options === 'function') [callback, options] = [options, {}];
-      const mode = options.mode ?? 'exclusive';
-      const lock = state(name);
-      return new Promise((resolve, reject) => {
-        if (options.signal?.aborted) {
-          reject(new window.DOMException('The request was aborted.', 'AbortError'));
-          return;
-        }
-        const entry = { mode };
-        const abort = () => {
-          const at = lock.waiting.indexOf(entry);
-          if (at < 0) return;
-          lock.waiting.splice(at, 1);
-          reject(new window.DOMException('The request was aborted.', 'AbortError'));
-          pump(name);
-        };
-        options.signal?.addEventListener('abort', abort, { once: true });
-        entry.grant = () => {
-          options.signal?.removeEventListener('abort', abort);
-          lock.held.push(mode);
-          const release = () => {
-            lock.held.splice(lock.held.indexOf(mode), 1);
-            pump(name);
-          };
-          Promise.resolve()
-            .then(() => callback({ name, mode }))
-            .then(value => { release(); resolve(value); }, error => { release(); reject(error); });
-        };
-        lock.waiting.push(entry);
-        pump(name);
-      });
-    },
-  };
-  Object.defineProperty(window.navigator, 'locks', { value: locks, configurable: true });
-  return { held: name => [...state(name).held], waiting: name => state(name).waiting.length };
 }
 
 /**
@@ -551,12 +493,13 @@ describe('BUG-254 (#385 review): the record, written before the events go; under
     tabB.storage.recordXpEvent(OWNER, 'session:s1', 40);
     const base = snapshotStorage();
     const writes = await recordWrites(() => tabB.db.sendXpEvents(OWNER));
-    expect(writes.map(([key]) => key.slice(PREFIX.length))).toEqual([CONFIRMED, EVENTS]);   // the record first
     expect(server.profile.total_xp).toBe(140);
     restoreStorage(base, writes.slice(0, seen));
     server.holdAvatar.resolve();
     await pull;
     expect(tabA.storage.getUser().totalXP).toBe(140);    // forgotten first, 1 seen: 100
+    // #386 review: checked after the total, which the replay decides.
+    expect(writes.map(([key]) => key.slice(PREFIX.length))).toEqual([CONFIRMED, EVENTS]);   // the record first
   });
 
   it('a call granted before the pull\'s request, recorded before the pull\'s grant: not added again (140, not 180)', async () => {

@@ -506,6 +506,16 @@ function trackSessionRequest(byId, sessionId, request) {
 
 const trackSessionInsert = (sessionId, upload) => trackSessionRequest(_sessionInserts, sessionId, upload);
 
+// BUG-253 (#384 review): the requests of the browser's other pages are not in
+// these. A session another page completed, its upload on its way, undone
+// here: the delete went first (no row: confirmed), the upload landed after it
+// and put the row back, and with the undo's log entry cleared, the next pull
+// brought it back. A session's upload and its delete, in every page, take
+// turns: each holds the session's lock (Web Locks, see withLock) from its
+// first request to its last answer.
+const withSessionLock = (sessionId, task) => withLock(
+  `orbit-session:${encodeURIComponent(String(sessionId))}`, 'exclusive', task);
+
 /** This page's uploads of the session still on their way. */
 const sessionInsertsOf = sessionId => [...(_sessionInserts.get(sessionId) ?? [])];
 /** This page's deletes of the session still on their way (settled, not rejected). */
@@ -1211,8 +1221,9 @@ const xpSendCounts = ownerId => {
 // the browser's pages) from its first call to its last answer, and a pull
 // holds it, shared, from its queries to their answers (pulledTotalXP).
 // Waiting longer than this (a call or query that does not end), or without
-// Web Locks, each goes on without it, as before.
-const XP_LOCK_WAIT_MS = 10000;
+// Web Locks, each goes on without it, as before (BUG-253: a session's upload
+// and delete too).
+const LOCK_WAIT_MS = 10000;
 // BUG-252 (#384 review): the events a call holding the lock had the server
 // record (all of its batch new: none recorded before, none refused), shared by
 // the pages, each with the number of its call (one more each time): those
@@ -1220,32 +1231,34 @@ const XP_LOCK_WAIT_MS = 10000;
 // Gone from those waiting, they are added to the total it writes; not those
 // of a call without the lock (a page on the version before BUG-243, one whose
 // wait timed out, the whole row's upload), which may have been applied before
-// the queries read. Dropped after this long, by the next call or pull holding
-// the lock (BUG-254).
+// the queries read. Dropped after this long, by the next call that records
+// (all of its batch new) or pull holding the lock (BUG-254).
 const XP_EVENTS_CONFIRMED_KEY = 'xpEventsConfirmed';
 const XP_CONFIRMED_KEEP_MS = 10 * 60 * 1000;
 
-/** Runs `task(held)` holding the owner's XP lock (see above), or without it (held false). */
-async function withXpLock(ownerId, mode, task) {
+/** Runs `task(held)` holding the Web Lock `name` (see above), or without it (held false). */
+async function withLock(name, mode, task) {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
   const { AbortController } = globalThis;
   if (typeof locks?.request !== 'function' || typeof AbortController !== 'function') return task(false);
   const waiting = new AbortController();
-  const timer = setTimeout(() => waiting.abort(), XP_LOCK_WAIT_MS);
+  const timer = setTimeout(() => waiting.abort(), LOCK_WAIT_MS);
   let held = false;
   try {
-    return await locks.request(`orbit-xp-events:${encodeURIComponent(String(ownerId))}`,
-      { mode, signal: waiting.signal }, () => {
-        held = true;
-        clearTimeout(timer);
-        return task(true);
-      });
+    return await locks.request(name, { mode, signal: waiting.signal }, () => {
+      held = true;
+      clearTimeout(timer);
+      return task(true);
+    });
   } catch (error) {
     if (held) throw error;   // the task's own
     clearTimeout(timer);
     return task(false);      // waited too long, or no lock could be requested
   }
 }
+
+/** Runs `task(held)` holding the owner's XP lock (see above), or without it (held false). */
+const withXpLock = (ownerId, mode, task) => withLock(`orbit-xp-events:${encodeURIComponent(String(ownerId))}`, mode, task);
 
 function storedXpEvents(ownerId) {
   const stored = get(ownerSyncPendingKey(XP_EVENTS_PENDING_KEY, ownerId));
@@ -2440,7 +2453,12 @@ export const db = {
     return true;
   },
 
-  async insertSession(session, expectedOwnerId = null) {
+  /** BUG-253: holding the session's lock (withSessionLock) from its first request to its last answer. */
+  insertSession(session, expectedOwnerId = null) {
+    return withSessionLock(session?.id, () => this._insertSessionNow(session, expectedOwnerId));
+  },
+
+  async _insertSessionNow(session, expectedOwnerId) {
     const authSession = await this._session();
     if (!authSession || (expectedOwnerId && authSession.user.id !== expectedOwnerId)) return false;
     const ownerId = expectedOwnerId || authSession.user.id;
@@ -2470,15 +2488,18 @@ export const db = {
     // here. Their outcome does not matter: either way the delete goes next
     // (#383 review: nor one whose handling threw).
     await Promise.allSettled(sessionInsertsOf(id));
-    const session = await this._session();
-    if (!session || !expectedOwnerId || session.user.id !== expectedOwnerId) return false;
-    const { error } = await supabase
-      .from('sessions')
-      .delete()
-      .eq('id', id)
-      .eq('user_id', expectedOwnerId);
-    if (error) throw error;
-    return true;
+    // BUG-253: and after another page's (withSessionLock).
+    return withSessionLock(id, async () => {
+      const session = await this._session();
+      if (!session || !expectedOwnerId || session.user.id !== expectedOwnerId) return false;
+      const { error } = await supabase
+        .from('sessions')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', expectedOwnerId);
+      if (error) throw error;
+      return true;
+    });
   },
 
   /**
