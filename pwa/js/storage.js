@@ -1102,6 +1102,7 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
   // has that version, the snapshot's stays. One a save stored in the cache
   // since (a newer row, or the same row marked: #389 review) is sent as before.
   const changedIds = new Set(changed.map(task => task?.id).filter(Boolean));
+  const changedById = new Map(changed.filter(task => task?.id).map(task => [task.id, task]));
   const waitingById = new Map(own && Array.isArray(previous.value)
     ? previous.value.filter(task => task?.id).map(task => [task.id, task])
     : []);
@@ -1116,7 +1117,8 @@ function saveOwnerPendingTasks(ownerId, tasks, changed, removedIds = [], { cache
       return waitingById.get(id);
     }
     if (changedIds.has(id) && cacheRows.has(id)) aheadOfCache[id] = cacheRows.get(id);
-    return syncableTask(task);
+    // BUG-232: a change sent again in the version kept, not the list's.
+    return syncableTask(changedById.get(id) ?? task);
   };
   // A task present locally again is no longer a tombstone.
   const deletedIds = [...new Set([...carried, ...(removedIds ?? [])])]
@@ -2896,9 +2898,30 @@ export const storage = {
     const changedHere = changedTasks(list, view);
     // The unstored changes: sent again, in their current version.
     const changedIds = new Set(changedHere.map(task => task.id));
+    // BUG-232: in the version kept, while the cache still holds the task as it
+    // did when this page made the change (it never stored it: storage full,
+    // the pull's write-back too, and the page read the old version again);
+    // sent in the list's version, the change was undone. One another tab
+    // stored since goes in that version. One a stored snapshot holds, as the
+    // snapshot has it now (another tab may have changed it there since).
+    const unstoredCacheRowsNow = _unstoredTaskCacheRows.get(ownerId);
+    const cachedNowById = new Map(cached.filter(task => task?.id).map(task => [task.id, task]));
+    const { snapshot: snapshotNow } = unstoredHeld?.size
+      ? loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, ownerId) : { snapshot: null };
+    const snapshotNowById = new Map((snapshotNow && snapshotNow.ownerId === ownerId && Array.isArray(snapshotNow.value)
+      ? snapshotNow.value : []).filter(task => task?.id).map(task => [task.id, task]));
+    const keptVersion = task => {
+      const kept = unstored?.get(task.id);
+      const recordedRow = unstoredCacheRowsNow?.get(task.id);
+      const inCache = cachedNowById.get(task.id);
+      if (!kept || recordedRow === undefined) return task;
+      if ((inCache ? taskRow(inCache) : null) !== recordedRow) return task;
+      const waiting = unstoredHeld?.has(task.id) ? snapshotNowById.get(task.id) : kept;
+      return waiting ? { ...task, ...waiting } : task;
+    };
     const changed = [
       ...changedHere,
-      ...merged.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)),
+      ...merged.filter(task => unstored?.has(task?.id) && !changedIds.has(task.id)).map(keptVersion),
     ];
     // BUG-235 (#389 review): a task the snapshot is ahead of the cache for,
     // stored in the cache by this save, is marked as written since: the next

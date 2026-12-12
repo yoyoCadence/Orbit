@@ -339,17 +339,20 @@
 
 ## In Progress
 
-- [ ] **BUG-232** 空間一直滿時，拉取期間的改名仍在下一次儲存遺失：拉取自己寫快取也寫不進去，app 讀到舊版本，下一次儲存以快取目前的版本重送記住的修改（#369 的獨立 review，probe P-R6；main 上也是）
-  - 情況：BUG-223 讓拉取寫回這頁記住的修改，但寫回的清單和剛失敗的那次儲存差不多大，空間仍滿時一樣寫不進去。app 重讀快取的舊版本；`saveTasks()` 對快取從沒存下的記住修改，送出 `merged` 裡的版本（「sent again, in their current version」），也就是舊名，改名遺失，伺服器與快取都是舊名。
-  - 空間不足最常見的形狀就是一直滿，所以 BUG-223 主要在拉取寫的清單較小（例如失敗的那次儲存帶了新的圖示），或空間已經釋放時才有用。
-  - 方向：快取從沒存下的記住修改，重送時用記住的版本；要分辨「頁面讀到的舊版本」與「另一個分頁之後存下的較新版本」（快取的版本與記下時讀到的相同才用記住的）。或拉取寫不進快取時，把寫回的清單交給 app，不讓它重讀快取。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-232** 空間一直滿時，拉取期間的改名仍在下一次儲存遺失：拉取自己寫快取也寫不進去，app 讀到舊版本，下一次儲存以快取目前的版本重送記住的修改（#369 的獨立 review，probe P-R6；main 上也是；2026-12-12；v1.42.82）
+  - 情況：BUG-223 讓拉取寫回這頁記住的修改，但寫回的清單和剛失敗的那次儲存差不多大，空間仍滿時一樣寫不進去。app 重讀快取的舊版本；`saveTasks()` 對快取從沒存下的記住修改，送出 `merged` 裡的版本（「sent again, in their current version」），也就是舊名，改名遺失，伺服器與快取都是舊名。
+    - 只有快取寫不進去、快照存下時也一樣（補測試時找到）：快照的值由 `saveOwnerPendingTasks()` 從清單（`merged`）重建，記住的修改以清單的舊版本寫進快照並上傳。
+  - 修正（`storage.js`，方向一）：重送記住的修改（這次儲存沒改它）時，快取裡這個任務的列仍是記下時的那一列（BUG-234 的 `_unstoredTaskCacheRows`），送記住的版本，疊在清單的版本上；快照存下的修改照快照現在的版本（另一個分頁可能在快照裡又改過），快照已經沒有它時照清單的。快取的列不同（另一個分頁之後存下較新的）時照舊送清單的。`saveOwnerPendingTasks()` 寫快照時，這次送出的任務照 `changed` 裡的版本，不再照清單的。
+  - 接受：頁面在空間恢復、下一次拉取之前仍顯示舊名稱（方向二「寫回的清單交給 app」改動 app 的讀取流程，沒做）；伺服器上的是改名。在這段期間，這頁再改同一個任務的其他欄位時，以頁面上的版本（舊名）送出。
+  - 測試：`tests/integration/bug232-kept-change-resent.test.js` 6 個，main 上 4 個失敗：空間一直滿時，下一次儲存送出改名、改了別的任務時也送出；只有快取寫不進去時送快照的版本，另一個分頁在快照裡又改過時送它的。在 main 上就對的 2 個：之後在這裡再改的送較晚的；另一個分頁之後存下較新的版本時送它的。
+  - 變異測試 4 種都抓到（不用記住的版本、不比對快取的列、快照存下的也用記住的版本、快照照清單的版本）。
 
 - [x] **BUG-233** 拉取一開始送出並確認這頁記住的修改，送出期間這頁又存了一次（只有快取寫不進去，快照列著同一個任務）：寫回取快取的舊版本，下一次儲存以快照重送舊版本，修改遺失（#369 的獨立 review，probe P-R12；main 上也是；2026-12-12；v1.42.81）
   - 情況：確認時 `forgetConfirmedTaskChanges()` 忘掉這頁記住的修改；快照是送出期間那次儲存寫的，帶著同一個任務（以那時頁面的版本）。寫回時快取有它、頁面沒記住修改，照快取的舊版本。
