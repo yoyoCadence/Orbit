@@ -36,11 +36,6 @@
   - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。
   - 方向：取代寫進去的全域快照加上標記；確認時只在它就是送出的那一份（`isSnapshotAsSent()`）時才清。
 
-- [ ] **BUG-231** 另一個分頁刪除了任務，它的快取寫入成功、待同步快照寫入失敗（墓碑沒記下），刪除已確認：這頁快照裡等著的同一個任務，之後的儲存或拉取把它再上傳，任務復活（#363 的第三次獨立 review，probe P-F-XTAB-DELETE-SNAPFAIL-SAVE／-PULL，2026-12-08；拉取的路徑 main 上原本就有，v1.42.58 擴大到儲存；P3）
-  - 情況：這頁的快照帶著 T 的修改。另一個分頁刪除 T，快取寫入成功、快照寫不進去，刪除送出並確認。之後這頁的拉取送出快照裡的 T（main 上就這樣）；v1.42.58 起，這頁的儲存也把快照裡清單沒有的 T 留著，一樣送出。伺服器上 T 復活，之後的拉取把它帶回各裝置。
-  - 只靠空間不足幾乎碰不到：那次儲存的快取與快照寫入都是變小（拿掉 T 的內容、多一個 id），很難只有快照寫不進去。
-  - 方向：先確認是否碰得到（例如寫入錯誤、不是空間不足時）；要修的話，刪除的墓碑在快照存不下時另外記在一個小的 key，讓其他分頁看得到。
-
 - [ ] **BUG-230** 伺服器一直拒絕的任務（例如違反 CHECK）：待同步快照一直帶著它，之後每次拉取都在送出快照時失敗；同一個快照裡的其他修改也上傳不了，使用者看不到它、也刪不掉（#363 的第三次獨立 review，probe P-F-POISON-UNLISTED，2026-12-08；v1.42.58 起；P3）
   - 情況：頁面讀過沒有它的清單之後，`saveOwnerPendingTasks()` 把快照裡清單沒有的任務留著（BUG-222，避免遺失）；`loadFromRemote()` 先送出快照，upsert 失敗就中止。v1.42.57 以前，下一次儲存就把它丟掉（任務遺失），拉取恢復。
   - 找不到實際會被永久拒絕的任務：名稱有 maxlength 30、欄位是列舉值、id 由 `uid()` 產生。BUG-150 是同類的先例。
@@ -338,6 +333,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-231** 另一個分頁刪除了任務，它的快取寫入成功、待同步快照寫入失敗（墓碑沒記下），刪除已確認：這頁快照裡等著的同一個任務，之後的儲存或拉取把它再上傳，任務復活（#363 的第三次獨立 review，probe P-F-XTAB-DELETE-SNAPFAIL-SAVE／-PULL，2026-12-08；拉取的路徑 main 上原本就有，v1.42.58 擴大到儲存；P3）
+  - 情況：這頁的快照帶著 T 的修改。另一個分頁刪除 T，快取寫入成功、快照寫不進去，刪除送出並確認。之後這頁的拉取送出快照裡的 T（main 上就這樣）；v1.42.58 起，這頁的儲存也把快照裡清單沒有的 T 留著，一樣送出。伺服器上 T 復活，之後的拉取把它帶回各裝置。
+  - 只靠空間不足幾乎碰不到：那次儲存的快取與快照寫入都是變小（拿掉 T 的內容、多一個 id），很難只有快照寫不進去。
+  - 方向：先確認是否碰得到（例如寫入錯誤、不是空間不足時）；要修的話，刪除的墓碑在快照存不下時另外記在一個小的 key，讓其他分頁看得到。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
