@@ -329,17 +329,19 @@
 
 ## In Progress
 
-- [ ] **BUG-230** 伺服器一直拒絕的任務（例如違反 CHECK）：待同步快照一直帶著它，之後每次拉取都在送出快照時失敗；同一個快照裡的其他修改也上傳不了，使用者看不到它、也刪不掉（#363 的第三次獨立 review，probe P-F-POISON-UNLISTED，2026-12-08；v1.42.58 起；P3）
-  - 情況：頁面讀過沒有它的清單之後，`saveOwnerPendingTasks()` 把快照裡清單沒有的任務留著（BUG-222，避免遺失）；`loadFromRemote()` 先送出快照，upsert 失敗就中止。v1.42.57 以前，下一次儲存就把它丟掉（任務遺失），拉取恢復。
-  - 找不到實際會被永久拒絕的任務：名稱有 maxlength 30、欄位是列舉值、id 由 `uid()` 產生。BUG-150 是同類的先例。
-  - 方向：區分暫時的失敗（離線、逾時）與伺服器拒絕（4xx、CHECK）；被拒絕的任務留在使用者看得到的地方處理，不擋住其他同步。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-230** 伺服器一直拒絕的任務（例如違反 CHECK）：待同步快照一直帶著它，之後每次拉取都在送出快照時失敗；同一個快照裡的其他修改也上傳不了，使用者看不到它、也刪不掉（#363 的第三次獨立 review，probe P-F-POISON-UNLISTED，2026-12-08；v1.42.58 起；P3；2026-12-12；v1.42.84）
+  - 情況：頁面讀過沒有它的清單之後，`saveOwnerPendingTasks()` 把快照裡清單沒有的任務留著（BUG-222，避免遺失）；`loadFromRemote()` 先送出快照，upsert 失敗就中止。v1.42.57 以前，下一次儲存就把它丟掉（任務遺失），拉取恢復。
+  - 找不到實際會被永久拒絕的任務：名稱有 maxlength 30、欄位是列舉值、id 由 `uid()` 產生。BUG-150 是同類的先例。
+  - 修正（`storage.js`，照方向）：`loadFromRemote()` 送出快照（與這頁只記在記憶中的修改）時改用 `upsertTasksKeepingRefused()`：伺服器拒絕資料本身（`refusesRows()`：Postgres 的 22、23 類錯誤，資料錯誤與違反約束）時逐一上傳，接受的照常確認；拒絕的留下，同步繼續。快照沒被別的分頁改過時，`keepOnlyRefusedTasks()` 把它改成只剩被拒絕的任務；它們在等著上傳的 id 裡，同步寫回清單，使用者看得到，可以修正（之後的儲存上傳）或刪除（刪除送出、快照清掉）。離線、權限（RLS，42501）、schema 或其他錯誤不算拒絕，照舊中止同步。
+  - 接受：被拒絕的任務在清單上和其他任務看起來一樣，沒有標出「伺服器拒絕」（要的話是 UI 的另一件事）；之後每次同步都再送它一次。儲存的上傳仍整批送出，被拒絕時這次儲存的其他修改等下一次同步。找不到實際會被拒絕的任務（見上），測試以假伺服器拒絕名稱為 `bad` 的列。
+  - 測試：`tests/integration/bug230-rejected-task-isolated.test.js` 10 個，main 上 6 個失敗：同步上傳其他修改並完成；被拒絕的出現在清單、單獨等著；刪除後清掉；修正後上傳；之後的同步照樣完成；只記在這頁記憶中的也一樣。在 main 上就對的 4 個：離線（有、沒有刪除）時中止、不逐一重送；權限錯誤時中止；沒有被拒絕時只上傳一次。
 
 - [x] **BUG-231** 另一個分頁刪除了任務，它的快取寫入成功、待同步快照寫入失敗（墓碑沒記下），刪除已確認：這頁快照裡等著的同一個任務，之後的儲存或拉取把它再上傳，任務復活（#363 的第三次獨立 review，probe P-F-XTAB-DELETE-SNAPFAIL-SAVE／-PULL，2026-12-08；拉取的路徑 main 上原本就有，v1.42.58 擴大到儲存；P3；2026-12-12；v1.42.83）
   - 情況：這頁的快照帶著 T 的修改。另一個分頁刪除 T，快取寫入成功、快照寫不進去，刪除送出並確認。之後這頁的拉取送出快照裡的 T（main 上就這樣）；v1.42.58 起，這頁的儲存也把快照裡清單沒有的 T 留著，一樣送出。伺服器上 T 復活，之後的拉取把它帶回各裝置。
