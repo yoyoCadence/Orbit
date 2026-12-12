@@ -36,11 +36,6 @@
   - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。
   - 方向：取代寫進去的全域快照加上標記；確認時只在它就是送出的那一份（`isSnapshotAsSent()`）時才清。
 
-- [ ] **BUG-230** 伺服器一直拒絕的任務（例如違反 CHECK）：待同步快照一直帶著它，之後每次拉取都在送出快照時失敗；同一個快照裡的其他修改也上傳不了，使用者看不到它、也刪不掉（#363 的第三次獨立 review，probe P-F-POISON-UNLISTED，2026-12-08；v1.42.58 起；P3）
-  - 情況：頁面讀過沒有它的清單之後，`saveOwnerPendingTasks()` 把快照裡清單沒有的任務留著（BUG-222，避免遺失）；`loadFromRemote()` 先送出快照，upsert 失敗就中止。v1.42.57 以前，下一次儲存就把它丟掉（任務遺失），拉取恢復。
-  - 找不到實際會被永久拒絕的任務：名稱有 maxlength 30、欄位是列舉值、id 由 `uid()` 產生。BUG-150 是同類的先例。
-  - 方向：區分暫時的失敗（離線、逾時）與伺服器拒絕（4xx、CHECK）；被拒絕的任務留在使用者看得到的地方處理，不擋住其他同步。
-
 - [ ] **BUG-229** 較舊儲存的刪除確認，拿掉同一個任務較新、還沒確認的刪除：兩次刪除之間同一個 id 被重新上傳時，任務復活（#363 的獨立 review，probe P-REORDER-SAMEID，2026-12-08；main 上對沒有快照的儲存原本就有，v1.42.58 擴大到帶快照的儲存；P3）
   - 順序：S1 刪除（帶快照）→ S2 以同一個 id 加回 → S3 再刪除（快照存不下、刪除失敗）→ S1 的確認最後到達。`forgetConfirmedTaskDeletes()` 只看 id，拿掉 S3 記住的刪除；之後的拉取不送，伺服器留著 S2 上傳的任務。全部沒有快照時 main 上也一樣（probe P-REORDER-SAMEID-NOSNAP）。
   - app 沒有任務刪除的復原、沒有匯入，id 都是 `uid()`：只有另一個分頁或裝置編輯這裡已刪除的任務時才可能碰到。不是同一個 id 的一般交錯是安全的（probe P-REORDER-NOREADD）。
@@ -333,6 +328,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-230** 伺服器一直拒絕的任務（例如違反 CHECK）：待同步快照一直帶著它，之後每次拉取都在送出快照時失敗；同一個快照裡的其他修改也上傳不了，使用者看不到它、也刪不掉（#363 的第三次獨立 review，probe P-F-POISON-UNLISTED，2026-12-08；v1.42.58 起；P3）
+  - 情況：頁面讀過沒有它的清單之後，`saveOwnerPendingTasks()` 把快照裡清單沒有的任務留著（BUG-222，避免遺失）；`loadFromRemote()` 先送出快照，upsert 失敗就中止。v1.42.57 以前，下一次儲存就把它丟掉（任務遺失），拉取恢復。
+  - 找不到實際會被永久拒絕的任務：名稱有 maxlength 30、欄位是列舉值、id 由 `uid()` 產生。BUG-150 是同類的先例。
+  - 方向：區分暫時的失敗（離線、逾時）與伺服器拒絕（4xx、CHECK）；被拒絕的任務留在使用者看得到的地方處理，不擋住其他同步。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
