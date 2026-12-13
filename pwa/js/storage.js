@@ -2152,6 +2152,16 @@ function _extendsLegacyPro(user, expiresAt) {
   return true;
 }
 
+/**
+ * BUG-242: runs `task` holding the owner's opt-out lock (Web Locks, see
+ * withLock), so that two tabs pulling at once decide and send a legacy
+ * opt-out one after the other: the second then reads what the first cleared,
+ * not what both read before (sent twice, it could undo an "on the
+ * leaderboard" chosen in between). Without the lock, as before.
+ */
+const withOptOutLock = (ownerId, task) => withLock(
+  `orbit-leaderboard-opt-out:${encodeURIComponent(String(ownerId))}`, 'exclusive', task);
+
 /** PRO-014E2: sends a legacy leaderboard opt-out; throws unless a row is confirmed updated. */
 async function sendLeaderboardOptOut(userId) {
   const { data, error } = await supabase.from('profiles')
@@ -2284,7 +2294,6 @@ export const db = {
             && get(pendingProfileKey)?.ownerId !== userId
             ? ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, userId)
             : pendingProfileKey);
-          const storedKey = heldIn();
           // BUG-227: one that cannot be stored (storage full) is sent now,
           // before the snapshot, its only holder, goes; unless a choice made
           // in settings while the upload ran superseded it (#370 Codex
@@ -2296,12 +2305,13 @@ export const db = {
           // pull, this one read is_public back meanwhile). Gone, a pull in
           // another tab sent it, or an upload that settled stored it in the
           // key, sent below.
-          if (!keepLegacyLeaderboardOptOut(userId, get(storedKey))) {
+          await withOptOutLock(userId, async () => {
+            if (keepLegacyLeaderboardOptOut(userId, get(heldIn()))) return;
             await sendLeaderboardOptOut(userId);
             // Sent: a save meanwhile kept it in the snapshot it wrote, which
             // would send it again.
             stripLegacyOptOuts(userId);
-          }
+          });
           const settledKey = heldIn();
           if (isSnapshotAsSent(get(settledKey), pendingProfile)) remove(settledKey);
           else settleUnstoredSnapshot(userId, pendingProfileKey, pendingProfile);
@@ -2329,17 +2339,20 @@ export const db = {
     // superseded it, there or in another tab, which cannot clear what this
     // page keeps in memory.
     const optOutKey = ownerSyncPendingKey(LEADERBOARD_OPT_OUT_PENDING_KEY, userId);
-    if (madeLeaderboardChoice(userId)) {
-      remove(optOutKey);
-      _legacyOptOutsInMemory.delete(userId);
-    } else if (get(optOutKey)?.ownerId === userId || _legacyOptOutsInMemory.has(userId)) {
-      await sendLeaderboardOptOut(userId);
-      // BUG-240: as above. The key may have become storable during the
-      // upload, after a save kept it in the snapshot it wrote.
-      stripLegacyOptOuts(userId);
-      remove(optOutKey);
-      _legacyOptOutsInMemory.delete(userId);
-    }
+    // BUG-242: decided and sent holding the lock, as above.
+    await withOptOutLock(userId, async () => {
+      if (madeLeaderboardChoice(userId)) {
+        remove(optOutKey);
+        _legacyOptOutsInMemory.delete(userId);
+      } else if (get(optOutKey)?.ownerId === userId || _legacyOptOutsInMemory.has(userId)) {
+        await sendLeaderboardOptOut(userId);
+        // BUG-240: as above. The key may have become storable during the
+        // upload, after a save kept it in the snapshot it wrote.
+        stripLegacyOptOuts(userId);
+        remove(optOutKey);
+        _legacyOptOutsInMemory.delete(userId);
+      }
+    });
     // BUG-216: the energy and task snapshots are read as they are sent, not
     // when the pull started: a save made while the pushes before them ran
     // wrote a newer one (and may have sent it), which the older one would undo
