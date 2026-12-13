@@ -365,6 +365,29 @@ describe('BUG-207C: storage full', () => {
     expect(lsGet(PROFILE_PENDING)).toBeNull();
   });
 
+  it('...its snapshot in the global key, written over an older one there (BUG-228): the same (BUG-237, #397 review)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    lsSet('profileSyncPending', {
+      ownerId: OWNER, value: { id: OWNER, name: 'Alice', totalXP: 100 }, fields: 'pro014e2', xp: 'bug207c',
+    });
+    server.ledger.set('session:b1', 30);
+    server.profile.total_xp = 130;                       // another device's +30; this cache 100
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key.includes('xpEventsPending') || key.includes(PROFILE_PENDING)) throw new Error('QuotaExceededError');
+      return setItem.call(this, key, value);
+    });
+    server.rpcMode = 'fail';
+    await complete('s1', 40);                            // in the global key, for a reload
+    expect(lsGet('profileSyncPending')).toMatchObject({ replacing: true, value: { totalXP: 140 } });
+    expect(lsGet('profileSyncPending').xp).toBeUndefined();
+    server.rpcMode = 'ok';
+    await complete('s2', 10);
+    expect(server.profile.total_xp).toBe(180);
+    expect(server.upserts.length).toBeGreaterThan(0);
+    expect(server.upserts.map(upsert => upsert.total_xp)).toEqual(server.upserts.map(() => undefined));
+  });
+
   it('two uploads in flight cannot write an older total over a newer one (#378 reviews)', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     fillStorage();

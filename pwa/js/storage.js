@@ -109,7 +109,8 @@ const PROFILE_SNAPSHOT_XP = 'bug207c';
 // flight landed in either order. Each one this page wrote: one that could not
 // be stored leaves the one before (the pull sends that).
 const _reloadOnlyTotals = new Map();   // ownerId -> Set(snapshot as JSON, see reloadOnlyForm)
-const reloadOnlyForm = snapshot => JSON.stringify(withoutLegacyOptOut(snapshot));
+// BUG-237 (#397 review): nor the mark of one written over the v1.21 global one.
+const reloadOnlyForm = snapshot => JSON.stringify(withoutLegacyOptOut(withoutReplacingMark(snapshot)));
 
 function createProfileSnapshot(ownerId, user, { carriesTotal = false } = {}) {
   const snapshot = { ...createPendingSnapshot(ownerId, user), fields: PROFILE_SNAPSHOT_FIELDS };
