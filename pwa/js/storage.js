@@ -206,6 +206,21 @@ function writeEnergySnapshot(ownerId, energy) {
 }
 
 /**
+ * BUG-237: marks the owner's global snapshot as one a save wrote over the
+ * v1.21 one (BUG-228), not the v1.21 one. Unmarked, a confirmation of an
+ * older save cleared it: the newer save it held was lost.
+ */
+const REPLACING_FIELD = 'replacing';
+
+/** The snapshot as its save wrote it, without the mark above. */
+function withoutReplacingMark(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || !(REPLACING_FIELD in snapshot)) return snapshot;
+  const unmarked = { ...snapshot };
+  delete unmarked[REPLACING_FIELD];
+  return unmarked;
+}
+
+/**
  * BUG-219: the owner's v1.21 global profile or energy snapshot (see
  * loadOwnerPendingSnapshot) is older than any snapshot of theirs written since:
  * kept, a pull after the newer one is sent would migrate it and send the older
@@ -217,9 +232,12 @@ function writeEnergySnapshot(ownerId, energy) {
  * kept whole, it was sent later, putting back the older XP, streak and
  * shields; isPublic defaults to false, so most of these hold one).
  */
-function dropOwnersLegacySnapshot(baseKey, ownerId) {
+function dropOwnersLegacySnapshot(baseKey, ownerId, { confirmed } = {}) {
   const legacy = get(baseKey);
   if (!ownerId || legacy?.ownerId !== ownerId) return;
+  // BUG-237: one a save wrote over it here (replaceOwnersLegacySnapshot) is
+  // that save's, newer than an older save confirmed: it goes once it is sent.
+  if (confirmed && legacy[REPLACING_FIELD] === true && !isSnapshotAsSent(legacy, confirmed)) return;
   if (keepLegacyLeaderboardOptOut(ownerId, legacy)) {
     clearPendingSnapshot(baseKey, legacy);
     return;
@@ -242,7 +260,9 @@ function replaceOwnersLegacySnapshot(baseKey, ownerId, pending) {
   const legacy = get(baseKey);
   if (!ownerId || legacy?.ownerId !== ownerId) return;
   const optOutKept = keepLegacyLeaderboardOptOut(ownerId, legacy);
-  set(baseKey, optOutKept ? pending : { ...pending, [LEGACY_OPT_OUT_FIELD]: true });
+  // BUG-237: marked as a save's, not the v1.21 one (dropOwnersLegacySnapshot).
+  const replacing = { ...pending, [REPLACING_FIELD]: true };
+  set(baseKey, optOutKept ? replacing : { ...replacing, [LEGACY_OPT_OUT_FIELD]: true });
 }
 
 /**
@@ -434,7 +454,7 @@ function settleOwnerPendingSnapshot(baseKey, ownerId, key, pending) {
   const stored = get(key);
   if (isSnapshotAsSent(stored, pending) && keepLegacyLeaderboardOptOut(ownerId, stored)) remove(key);
   else settleUnstoredSnapshot(ownerId, key, pending);
-  dropOwnersLegacySnapshot(baseKey, ownerId);
+  dropOwnersLegacySnapshot(baseKey, ownerId, { confirmed: pending });
 }
 
 function clearPendingSnapshot(key, expected) {
@@ -478,8 +498,9 @@ function stripLegacyOptOuts(ownerId) {
  * (clearLeaderboardOptOutPending): it still goes once its value is confirmed.
  */
 function isSnapshotAsSent(stored, sent) {
-  return stored != null
-    && JSON.stringify(withoutLegacyOptOut(stored)) === JSON.stringify(withoutLegacyOptOut(sent));
+  // BUG-237: nor for the mark of one a save wrote over the v1.21 one.
+  const asSaved = snapshot => withoutLegacyOptOut(withoutReplacingMark(snapshot));
+  return stored != null && JSON.stringify(asSaved(stored)) === JSON.stringify(asSaved(sent));
 }
 
 function ownerSyncPendingKey(baseKey, ownerId) {
@@ -1415,9 +1436,11 @@ function loadOwnerPendingSnapshot(baseKey, ownerId) {
     // BUG-228: moved only once stored there. With storage full it stays where
     // it is and is sent from there (the pull clears the key it returns);
     // cleared, it was lost, with a leaderboard opt-out it held.
-    if (!set(key, legacy)) return { key: baseKey, snapshot: legacy };
+    // BUG-237: moved, it is the account's own, as the save wrote it.
+    const moved = withoutReplacingMark(legacy);
+    if (!set(key, moved)) return { key: baseKey, snapshot: legacy };
     clearPendingSnapshot(baseKey, legacy);
-    return { key, snapshot: legacy };
+    return { key, snapshot: moved };
   }
 
   return { key, snapshot: null };
