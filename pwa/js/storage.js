@@ -261,6 +261,7 @@ const _unstoredSnapshots = new Map();
 function writeOwnerPendingSnapshot(baseKey, ownerId, pending) {
   const key = ownerSyncPendingKey(baseKey, ownerId);
   if (!key) return null;
+  _pendingWrittenHere.add(key);   // BUG-238
   const stored = get(key);
   if (set(key, pending)) {
     _unstoredSnapshots.delete(key);
@@ -316,6 +317,86 @@ if (typeof window !== 'undefined') {
 function unstoredInPlaceOf(key, stored) {
   const unstored = key ? _unstoredSnapshots.get(key) : null;
   return unstored && isSnapshotAsSent(stored, unstored.stored) ? unstored.pending : null;
+}
+
+/**
+ * BUG-238: the order of the owner's profile or energy saves, kept beside the
+ * cache and the snapshot (not in them: the cached user and energy are read
+ * everywhere). With storage full the cache may take a save the stored
+ * snapshot could not (it is larger): BUG-246 sends that one in the stored
+ * one's place, but only while this page holds it. After a reload the pull
+ * sent the stored one, putting the server and the cache back to the older
+ * value. Each save records its mark (later than the ones recorded), and what
+ * it wrote, cache and snapshot each, by a fingerprint: so a cache or snapshot
+ * written since by anything else (a pull, another version, a local-only
+ * write) is not taken for a save's. Fixed size: rewritten, it takes no more
+ * space, and is stored with storage full (once it exists). Not a clock: one
+ * set back still marks a save after the last one recorded.
+ */
+const SAVED_MARKS_KEYS = { [PROFILE_SYNC_PENDING_KEY]: 'profileSavedMarks', [ENERGY_SYNC_PENDING_KEY]: 'energySavedMarks' };
+const NO_SAVED_MARK = `${'0'.repeat(13)}:${'0'.repeat(8)}`;
+const SAVED_MARK_FORM = /^(\d{13}):([0-9a-f]{8})$/;
+
+/** FNV-1a of the value as stored (JSON): 8 hex digits. */
+function storedFingerprint(value) {
+  const text = JSON.stringify(value) ?? '';
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+const readSavedMark = text => {
+  const match = typeof text === 'string' ? SAVED_MARK_FORM.exec(text) : null;
+  return match ? { mark: Number(match[1]), of: match[2] } : null;
+};
+
+function savedMarksOf(baseKey, ownerId) {
+  const key = ownerSyncPendingKey(SAVED_MARKS_KEYS[baseKey], ownerId);
+  const stored = key ? get(key) : null;
+  return { key, cache: readSavedMark(stored?.cache), snapshot: readSavedMark(stored?.snapshot) };
+}
+
+/** The mark of a save now: later than every one recorded. */
+function nextSavedMark(baseKey, ownerId) {
+  const { cache, snapshot } = savedMarksOf(baseKey, ownerId);
+  return Math.max(Date.now(), (cache?.mark ?? 0) + 1, (snapshot?.mark ?? 0) + 1);
+}
+
+/** Records a save: `mark`, and each of the cache and the snapshot it wrote (stored as written). */
+function recordSave(baseKey, ownerId, mark, { cacheKey, cached, snapshotKey, snapshot }) {
+  const marks = savedMarksOf(baseKey, ownerId);
+  if (!marks.key) return;
+  const form = (value, as) => `${String(mark).padStart(13, '0')}:${storedFingerprint(as ?? value)}`;
+  const previous = recorded => (recorded ? `${String(recorded.mark).padStart(13, '0')}:${recorded.of}` : NO_SAVED_MARK);
+  const wrote = (key, value) => key && JSON.stringify(get(key)) === JSON.stringify(value);
+  set(marks.key, {
+    cache: wrote(cacheKey, cached) ? form(cached) : previous(marks.cache),
+    snapshot: wrote(snapshotKey, snapshot) ? form(snapshot) : previous(marks.snapshot),
+  });
+}
+
+/** BUG-238: the snapshot keys this page wrote: what it holds of them (BUG-246, BUG-250) is what counts. */
+const _pendingWrittenHere = new Set();
+
+/**
+ * BUG-238: after a reload, the newer snapshot the stored one could not take,
+ * as the owner's cache holds it (a later save's, as recorded), put back in
+ * its place as BUG-246 records it: the pull sends it, then the stored one
+ * goes. Only from the owner's own key, and only one this page has not
+ * written; a cache or snapshot not as a save recorded it, or the stored one
+ * as new, leaves the stored one to be sent, as before.
+ */
+function recoverUnstoredSnapshot(baseKey, ownerId, key, stored, cacheKey, inPlaceOf) {
+  if (!key || key !== ownerSyncPendingKey(baseKey, ownerId) || stored?.ownerId !== ownerId) return;
+  if (_pendingWrittenHere.has(key) || unstoredInPlaceOf(key, stored) || get('user')?.id !== ownerId) return;
+  const cached = get(cacheKey);
+  const marks = savedMarksOf(baseKey, ownerId);
+  if (!marks.cache || !marks.snapshot || marks.cache.mark <= marks.snapshot.mark) return;
+  if (marks.cache.of !== storedFingerprint(cached) || marks.snapshot.of !== storedFingerprint(stored)) return;
+  _unstoredSnapshots.set(key, { stored, pending: inPlaceOf(cached) });
 }
 
 /**
@@ -2075,6 +2156,12 @@ export const db = {
       key: pendingProfileKey,
       snapshot: storedProfile,
     } = loadOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, userId);
+    // BUG-238: after a reload, as the cache holds it, as writeProfileSnapshot
+    // writes it (a total, a legacy opt-out, as the stored one holds them).
+    recoverUnstoredSnapshot(PROFILE_SYNC_PENDING_KEY, userId, pendingProfileKey, storedProfile, 'user', cached => {
+      const snapshot = createProfileSnapshot(userId, cached, { carriesTotal: carriesTotalXP(userId, storedProfile) });
+      return holdsLegacyOptOut(userId, storedProfile) ? { ...snapshot, [LEGACY_OPT_OUT_FIELD]: true } : snapshot;
+    });
     // BUG-246: a newer one this page could not store goes in its place.
     const pendingProfile = unstoredInPlaceOf(pendingProfileKey, storedProfile) ?? storedProfile;
     const sessionDeletionLog = loadSessionDeletionLog(userId);
@@ -2202,7 +2289,9 @@ export const db = {
       key: pendingEnergyKey,
       snapshot: storedEnergy,
     } = loadOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, userId);
-    // BUG-246: as the profile's above.
+    // BUG-238, BUG-246: as the profile's above.
+    recoverUnstoredSnapshot(ENERGY_SYNC_PENDING_KEY, userId, pendingEnergyKey, storedEnergy, 'energy',
+      cached => createPendingSnapshot(userId, cached));
     const pendingEnergy = unstoredInPlaceOf(pendingEnergyKey, storedEnergy) ?? storedEnergy;
     if (pendingEnergy?.ownerId === userId) {
       try {
@@ -2966,10 +3055,13 @@ export const storage = {
     // marked to upload, would then be read as that user's (its next pull
     // uploads them under it), and the stored account's own saves are refused.
     if (refusesStoredOwner(expectedOwnerId, 'user')) return false;
+    const mark = u?.id ? nextSavedMark(PROFILE_SYNC_PENDING_KEY, u.id) : null;   // BUG-238
     const saved = set('user', u);
     const ownerId = u?.id;
     if (!ownerId) return saved;
     const { key: pendingKey, pending } = writeProfileSnapshot(ownerId, u);
+    recordSave(PROFILE_SYNC_PENDING_KEY, ownerId, mark,
+      { cacheKey: 'user', cached: u, snapshotKey: pendingKey, snapshot: pending });
     db.syncProfile(u, ownerId, { wholeRow: uploadsTotalXP(ownerId, pending) })
       .then(synced => {
         if (synced) settleOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, ownerId, pendingKey, pending);
@@ -3008,8 +3100,13 @@ export const storage = {
   /** @param {string|null} [expectedOwnerId] as for saveUser (BUG-225): refused, nothing is stored or sent. */
   saveUserAndSync: async (u, expectedOwnerId) => {
     if (refusesStoredOwner(expectedOwnerId, 'user')) return false;
+    const mark = u?.id ? nextSavedMark(PROFILE_SYNC_PENDING_KEY, u.id) : null;   // BUG-238
     set('user', u);
     const { key: pendingKey, pending } = writeProfileSnapshot(u?.id, u);
+    if (u?.id) {
+      recordSave(PROFILE_SYNC_PENDING_KEY, u.id, mark,
+        { cacheKey: 'user', cached: u, snapshotKey: pendingKey, snapshot: pending });
+    }
     const synced = await db.syncProfile(u, u?.id, { wholeRow: uploadsTotalXP(u?.id, pending) });
     if (synced && pendingKey) {
       settleOwnerPendingSnapshot(PROFILE_SYNC_PENDING_KEY, u.id, pendingKey, pending);
@@ -3021,7 +3118,12 @@ export const storage = {
       // mark may be all that is stored, and a pull sending a total it left
       // out wrote over the other devices' gains. `true` (a total) is also
       // what one marked before reads as.
-      set('user', { ...u, _syncPending: pending?.xp === PROFILE_SNAPSHOT_XP ? PROFILE_SNAPSHOT_XP : true });
+      const marked = { ...u, _syncPending: pending?.xp === PROFILE_SNAPSHOT_XP ? PROFILE_SNAPSHOT_XP : true };
+      // BUG-238: still this save's, as marked (recorded as the cache holds it).
+      const recorded = savedMarksOf(PROFILE_SYNC_PENDING_KEY, u.id).cache;
+      const stillThisSave = recorded?.mark === mark && recorded.of === storedFingerprint(get('user'));
+      set('user', marked);
+      if (stillThisSave) recordSave(PROFILE_SYNC_PENDING_KEY, u.id, mark, { cacheKey: 'user', cached: marked });
     }
     return synced;
   },
@@ -3297,11 +3399,14 @@ export const storage = {
    */
   saveEnergy:  (e, expectedOwnerId) => {
     if (refusesStoredOwner(expectedOwnerId, 'energy')) return false;
-    const saved = set('energy', e);
     const ownerId = get('user')?.id;
+    const mark = ownerId ? nextSavedMark(ENERGY_SYNC_PENDING_KEY, ownerId) : null;   // BUG-238
+    const saved = set('energy', e);
     if (ownerId) markEnergySavedHere(ownerId);
     if (!ownerId) return saved;
     const { key: pendingKey, pending } = writeEnergySnapshot(ownerId, e);
+    recordSave(ENERGY_SYNC_PENDING_KEY, ownerId, mark,
+      { cacheKey: 'energy', cached: e, snapshotKey: pendingKey, snapshot: pending });
     db.upsertEnergy(e, ownerId)
       .then(synced => {
         if (synced && pending) settleOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, ownerId, pendingKey, pending);
