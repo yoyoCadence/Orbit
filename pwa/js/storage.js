@@ -219,10 +219,21 @@ const REPLACING_FIELD = 'replacing';
  */
 const _replacedUnmarkedHere = new Map();
 
-/** Whether the owner's global snapshot is one a save wrote over the v1.21 one. */
+/**
+ * BUG-237 (#397 review): a save here could store its snapshot neither in its
+ * own key nor over the global one: the global one is older than that save,
+ * whichever it is: baseKey -> its JSON.
+ */
+const _supersededHere = new Map();
+
+/**
+ * Whether the owner's global snapshot is one a save wrote over the v1.21 one,
+ * and no save since: the newest save not yet confirmed.
+ */
 function isReplacingSnapshot(baseKey, legacy) {
-  return legacy[REPLACING_FIELD] === true
-    || _replacedUnmarkedHere.get(baseKey) === JSON.stringify(legacy);
+  const json = JSON.stringify(legacy);
+  if (_supersededHere.get(baseKey) === json) return false;
+  return legacy[REPLACING_FIELD] === true || _replacedUnmarkedHere.get(baseKey) === json;
 }
 
 /** The snapshot as its save wrote it, without the mark above. */
@@ -252,6 +263,7 @@ function dropOwnersLegacySnapshot(baseKey, ownerId, { confirmed } = {}) {
   // that save's, newer than an older save confirmed: it goes once it is sent.
   if (confirmed && isReplacingSnapshot(baseKey, legacy) && !isSnapshotAsSent(legacy, confirmed)) return;
   _replacedUnmarkedHere.delete(baseKey);
+  _supersededHere.delete(baseKey);
   if (keepLegacyLeaderboardOptOut(ownerId, legacy)) {
     clearPendingSnapshot(baseKey, legacy);
     return;
@@ -280,6 +292,8 @@ function replaceOwnersLegacySnapshot(baseKey, ownerId, pending) {
     _replacedUnmarkedHere.delete(baseKey);
   } else if (set(baseKey, replacement)) {
     _replacedUnmarkedHere.set(baseKey, JSON.stringify(replacement));
+  } else {
+    _supersededHere.set(baseKey, JSON.stringify(legacy));
   }
 }
 

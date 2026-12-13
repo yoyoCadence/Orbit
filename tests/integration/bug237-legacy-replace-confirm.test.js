@@ -192,6 +192,44 @@ describe('BUG-237: no room for the mark (#397 review)', () => {
   });
 });
 
+describe('BUG-237: a newer save stored nowhere, then confirmed (#397 review)', () => {
+  it('the global one marked: it goes, no pull sends the older one', async () => {
+    lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
+    await storageFull([`energySyncPending:${OWNER}`], async () => {
+      server.next = ['fail'];
+      storage.saveEnergy(energy(30), OWNER);              // its upload failing
+      await flush();
+    });
+    expect(lsGet('energySyncPending')).toMatchObject({ value: energy(30), replacing: true });
+    await storageFull([`energySyncPending:${OWNER}`, 'energySyncPending'], async () => {
+      storage.saveEnergy(energy(20), OWNER);              // stored nowhere, confirmed
+      await flush();
+      await flush();
+    });
+    expect(lsGet('energySyncPending')).toBeNull();
+    await pull();
+    expect(server.energyUpserts).toEqual([20]);
+    expect(server.energy.current_energy).toBe(20);
+  });
+
+  it('the global one unmarked (no room for the mark): it goes too', async () => {
+    lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
+    await noRoomToGrow([`energySyncPending:${OWNER}`], ['energySyncPending'], async () => {
+      server.next = ['fail'];
+      storage.saveEnergy(energy(5), OWNER);
+      await flush();
+      expect(lsGet('energySyncPending')).toEqual({ ownerId: OWNER, value: energy(5) });
+      storage.saveEnergy(energy(100), OWNER);             // longer: stored nowhere, confirmed
+      await flush();
+      await flush();
+    });
+    expect(lsGet('energySyncPending')).toBeNull();
+    await pull();
+    expect(server.energyUpserts).toEqual([100]);
+    expect(server.energy.current_energy).toBe(100);
+  });
+});
+
 describe('BUG-237: what stays as it was', () => {
   it('the newer save\'s own confirmation: the global one goes, no pull sends it again', async () => {
     lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
