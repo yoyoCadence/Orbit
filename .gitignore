@@ -55,6 +55,5 @@ test-results/
 /playwright/.auth/
 /.playwright-cli/
 
-# Generated visual QA scratch output
-output/playwright/
-output/skill-test/
+# Generated visual QA and asset scratch output (REPO-001: none of it tracked)
+output/
