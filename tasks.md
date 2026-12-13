@@ -309,6 +309,11 @@
 
 ## Done
 
+- [x] **INFRA-119** `npm audit` 的 critical／high：開發用的間接依賴 cross-spawn 與 dompurify（2026-12-13；不改 app，不升版）
+  - cross-spawn 7.0.6 → 7.1.2（eslint 的依賴；critical：Windows 上執行 batch 檔時的指令注入）、dompurify 3.4.17 → 3.5.1（jspdf 的依賴；high：`SAFE_FOR_TEMPLATES` 被繞過）。以 `npm audit fix --package-lock-only` 只改 `package-lock.json`，不改 `package.json`，沒有 major 升級。
+  - 部署的檔案不變：app 從 cdnjs 載入 jsPDF（`export.js` 與 CSP 寫死 4.2.1），也沒有用 `html()`（只把 canvas 截圖交給 `addImage`），不會用到 DOMPurify；cross-spawn 只在開發與 CI。之後 `npm audit` 為 0。
+  - 測試：`npm ci` 後 lint 與 vitest 全部通過（183 個檔、3741 個）。
+
 - [x] **BUG-242** 兩個分頁同時拉取、都在對方拿掉選擇之前讀到帳號專屬的快照：舊的「不上排行榜」選擇送出兩次（#373 的獨立 review，probe R240-C、R240-C2，2026-12-09；同類的競態 main 上就有；P3；2026-12-13；v1.42.89）
   - R240-C：這頁從全域快照拉取，另一個分頁把它搬進帳號專屬的 key、從那裡拉取：BUG-240 之後送 2 次（main 1 次）。R240-C2（兩個分頁都從帳號專屬的 key 拉取）：main 與 BUG-240 都送 2 次。
   - 多送的是同一個 `is_public=false`：最壞是把兩次送出之間剛選的「上排行榜」改回去，不會讓人在不願意時公開。
