@@ -36,11 +36,6 @@
   - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。
   - 方向：取代寫進去的全域快照加上標記；確認時只在它就是送出的那一份（`isSnapshotAsSent()`）時才清。
 
-- [ ] **BUG-229** 較舊儲存的刪除確認，拿掉同一個任務較新、還沒確認的刪除：兩次刪除之間同一個 id 被重新上傳時，任務復活（#363 的獨立 review，probe P-REORDER-SAMEID，2026-12-08；main 上對沒有快照的儲存原本就有，v1.42.58 擴大到帶快照的儲存；P3）
-  - 順序：S1 刪除（帶快照）→ S2 以同一個 id 加回 → S3 再刪除（快照存不下、刪除失敗）→ S1 的確認最後到達。`forgetConfirmedTaskDeletes()` 只看 id，拿掉 S3 記住的刪除；之後的拉取不送，伺服器留著 S2 上傳的任務。全部沒有快照時 main 上也一樣（probe P-REORDER-SAMEID-NOSNAP）。
-  - app 沒有任務刪除的復原、沒有匯入，id 都是 `uid()`：只有另一個分頁或裝置編輯這裡已刪除的任務時才可能碰到。不是同一個 id 的一般交錯是安全的（probe P-REORDER-NOREADD）。
-  - 方向：記住的刪除帶著記下時的序號，確認只拿掉序號不晚於送出那次的。
-
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
@@ -328,6 +323,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-229** 較舊儲存的刪除確認，拿掉同一個任務較新、還沒確認的刪除：兩次刪除之間同一個 id 被重新上傳時，任務復活（#363 的獨立 review，probe P-REORDER-SAMEID，2026-12-08；main 上對沒有快照的儲存原本就有，v1.42.58 擴大到帶快照的儲存；P3）
+  - 順序：S1 刪除（帶快照）→ S2 以同一個 id 加回 → S3 再刪除（快照存不下、刪除失敗）→ S1 的確認最後到達。`forgetConfirmedTaskDeletes()` 只看 id，拿掉 S3 記住的刪除；之後的拉取不送，伺服器留著 S2 上傳的任務。全部沒有快照時 main 上也一樣（probe P-REORDER-SAMEID-NOSNAP）。
+  - app 沒有任務刪除的復原、沒有匯入，id 都是 `uid()`：只有另一個分頁或裝置編輯這裡已刪除的任務時才可能碰到。不是同一個 id 的一般交錯是安全的（probe P-REORDER-NOREADD）。
+  - 方向：記住的刪除帶著記下時的序號，確認只拿掉序號不晚於送出那次的。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
