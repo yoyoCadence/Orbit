@@ -29,7 +29,7 @@
   - 移除後回退不再只是改旗標：要先把 server 的試用與付費寫回 profile（production 寫入，需核准）；查詢與步驟寫進本任務的文件。
 
 - [ ] **REPO-001** Repo 清理（AUDIT-001 發現，需擁有者決定）
-  - `output/`：30 個 tracked 檔、約 58 MB 的舊 proof 圖，app 與測試都沒有使用（只在 `skills/orbit-idle-window-assets` 的說明中當輸出目錄、eslint 忽略）。可刪除（歷史仍保留在 git）。
+  - ~~`output/`：30 個 tracked 檔、約 58 MB 的舊 proof 圖~~ 已刪除（2026-12-13，擁有者回覆「1 4 ok」同意清理；歷史仍保留在 git）；`.gitignore` 改成整個 `output/` 不追蹤（`skills/orbit-idle-window-assets` 的說明仍以它為輸出目錄）。
   - 遠端約 160 個已合併或過時的分支、過時的 draft PR #154：可清理。
   - 2026-11-02 使用者決定：先記錄，之後自行處理（agent 不刪除）。
 
