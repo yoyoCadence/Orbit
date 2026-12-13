@@ -13,6 +13,8 @@ tests/database/run.sh tests/database/pro017.test.sql   # 指定幾份
 
 `run.sh` 為每份測試建立新的資料庫（`orbit_test_*`），依序套用 `support/supabase-standin.sql` 與 `pwa/db/0*.sql`，再以 `plpgsql.check_asserts = on` 執行測試，最後刪掉資料庫（中斷時也會刪）。只接受本機的連線設定：`PGHOST` 的每一個主機都要是本機（socket 路徑、localhost、127.0.0.1、::1）、`PGHOSTADDR` 只能是 loopback、不能設 `PGSERVICE`，否則拒絕（`ORBIT_DB_TEST_ALLOW_REMOTE=1` 可略過，但不要指向 Supabase）。輸出每份 `PASS`／`FAIL`／`SKIP`，失敗時列出 pgTAP 失敗的項目；有失敗時結束碼是 1，參數或環境不對時是 2。測試檔的路徑以執行的目錄為準。沒有安裝 pgtap 擴充套件時，`pro014d` 會 `SKIP`（Ubuntu：`apt-get install postgresql-16-pgtap`）；設定 `REQUIRE_PGTAP=1` 時改為失敗（給 CI 用）。
 
+測的是之後被 migration 移除的物件時（例如 022 移除了 `leaderboard_view`，`infra110` 與 `pro014e` 測的是移除之前），測試檔裡單獨一行寫 `-- run.sh: migrations before 022`：只套用編號小於 022 的 migration。
+
 只能對本機、可以丟棄的叢集執行，**不要指向 Supabase**：`PGHOST` 不是本機時直接拒絕（`ORBIT_DB_TEST_ALLOW_REMOTE=1` 才放行）。
 
 ### Claude Code 的雲端容器

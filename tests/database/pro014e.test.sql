@@ -7,6 +7,8 @@
 --   本檔從第一個 do $$ 到最後的 rollback; 之前 ＋ rollback;
 -- 全部在單一 transaction 內，結尾 rollback，不留下任何資料。**一定要保留開頭的 begin;**。
 -- 任一 ASSERT 失敗即中止並回報（純 SQL，不依賴 pgTAP）。成功的樣子是沒有錯誤。
+-- 022（PRO-014E3）移除了 leaderboard_view，本檔測的是移除之前的狀態，本機只套用 022 之前的 migration：
+-- run.sh: migrations before 022
 -- 合成帳號（example.invalid）的公開名稱都以「zz pro014e」開頭；production 裡真的公開使用者也會
 -- 出現在 get_leaderboard() 的結果，所以只比對這些名稱的資料列與整體的不變條件。
 -- 特殊字元一律以 chr() 寫出，檔案裡沒有看不見的字元。

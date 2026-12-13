@@ -3,6 +3,16 @@
 所有版本記錄於此。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.0.0/)。
 版本號遵循 [Semantic Versioning](https://semver.org/lang/zh-TW/)。
 
+## [1.42.90] - 2026-12-13
+
+### Removed
+- 資料庫（PRO-014E3，migration 022，尚未套用到正式環境）：移除舊的 `leaderboard_view`。E2（v1.41.18）起排行榜改用 `get_leaderboard()`，這個 view 只留給沒更新的舊版 app；它還回傳每個公開使用者的帳號 ID 與完整的加入時間。套用之後，一個月以上沒開過 app 的裝置第一次開啟時，排行榜會顯示「無法載入排行榜」，重新開一次就是新版。這個版本的 app 行為不變。
+
+### Tests
+- `pro014e3`：移除之後 view 不在了（已登入與未登入都讀不到）、022 可重複執行、`get_leaderboard()` 與它的權限不變、排行榜照常；回滾（`pro014e3.rollback.sql`）重建 018 的 view 與 015 的權限。`infra110` 與 `pro014e` 測的是移除之前，本機只套用 022 之前的 migration（`run.sh` 新增 `-- run.sh: migrations before NNN`）。`leaderboardViewDropSql`：022 只有 `DROP VIEW IF EXISTS`（沒有 CASCADE），app 的程式不再讀這個 view。
+
+---
+
 ## [1.42.89] - 2026-12-13
 
 ### Fixed

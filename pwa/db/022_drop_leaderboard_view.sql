@@ -1,0 +1,28 @@
+-- ============================================================
+-- 022_drop_leaderboard_view.sql（PRO-014E E3：移除舊的 leaderboard_view）
+-- 提案：docs/pro-014e-leaderboard-read-model-proposal.md §6 第 4 步、§9 第 11 點（E2 上線一個月後）。
+--
+-- 背景：E2（v1.41.18，2026-11-13）起 client 只用 get_leaderboard()（018），不再讀這個 view。
+--   view 留著是給還沒更新的舊版 client；它仍回傳每個公開使用者的 user_id 與完整的加入時間，
+--   而且以擁有者的權限執行（不受 profiles／sessions 的 RLS 限制）。E2 上線滿一個月，移除。
+--
+-- 影響：
+--   - v1.41.18 之後的 client：沒有影響（不讀這個 view）。
+--   - 更舊的 client（一個月以上沒有開過 app 的裝置）：排行榜顯示「無法載入排行榜」。PWA 開啟時
+--     會更新，重新開一次就是新版，改用 get_leaderboard()。
+--   - 資料不變：view 不存資料；profiles、sessions、display_name、get_leaderboard() 都不動。
+--   - 沒有其他資料庫物件依賴這個 view：DROP VIEW 不加 CASCADE，有依賴時會失敗而不是一起刪掉。
+--
+-- 與 020、021 沒有依賴：三者動的是不同的物件，套用順序不影響結果；本機測試依編號套用。
+--
+-- 注意：之後不要再執行 005、010、015 或 018：它們會重新建立這個 view，而新建的 view 會拿到
+--   Supabase 的預設權限（anon 也能讀，見 015 的注意）。真的執行了，再執行一次本檔。
+--
+-- 本檔**不含 BEGIN／COMMIT**：乾跑時包在外層的 begin; … rollback; 內。可重複執行（IF EXISTS）。
+-- 套用：專案擁有者（PRO-014E3A，另行核准）。DROP VIEW 取 view 本身的 ACCESS EXCLUSIVE，
+--   不鎖 profiles 與 sessions；先 set local lock_timeout = '5s'。
+-- 測試：tests/database/pro014e3.test.sql（ASSERT，單一 transaction，結尾 rollback）。
+-- 回滾：tests/database/pro014e3.rollback.sql（重建 018 的 view 與 015 的權限；需另行核准）。
+-- ============================================================
+
+DROP VIEW IF EXISTS public.leaderboard_view;
