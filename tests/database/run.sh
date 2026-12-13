@@ -79,9 +79,13 @@ for test in "${tests[@]}"; do
   fi
   ok=1; step="supabase-standin.sql"
   psql_q -d "$db" -f tests/database/support/supabase-standin.sql >"$log" 2>&1 || ok=0
+  # A test of a database object that a later migration removes says so in a line of its
+  # own, `-- run.sh: migrations before NNN`: only the migrations numbered below NNN apply.
+  before=$(sed -nE 's/^-- run\.sh: migrations before ([0-9]{3})$/\1/p' "$test" | head -n 1)
   if [ "$ok" = 1 ]; then
     for migration in pwa/db/0*.sql; do
       step=$(basename "$migration")
+      if [ -n "$before" ] && [ "$((10#${step:0:3}))" -ge "$((10#$before))" ]; then break; fi
       psql_q -d "$db" -f "$migration" >"$log" 2>&1 || { ok=0; break; }
     done
   fi

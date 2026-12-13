@@ -111,7 +111,7 @@
   - 提案（2026-11-11，使用者要求寫提案）：[`docs/pro-014e-leaderboard-read-model-proposal.md`](docs/pro-014e-leaderboard-read-model-proposal.md)。主要問題：排行榜顯示的 `name` 預設是 email 的 @ 前段。建議 `profiles.display_name`（開啟排行榜時自己設定）＋ RPC `get_leaderboard()`（固定欄位、`is_me` 取代 `user_id`、server 判定的 `is_pro`）；公開名稱與排行榜開關改為單獨的寫入（不隨整份 profile 同步）；拆成 E1（migration＋測試）→ EA（擁有者套用）→ E2（client）→ E3（移除舊 view）。等擁有者決定 §9（12 點）。
   - **核准（2026-11-11）**：§9 照建議，但第 2 點改為 B（既有公開使用者的 `name` 複製成 `display_name`，繼續公開）。
   - E1 完成（2026-11-12，#247，見 Done 的 PRO-014E1）；EA 已於 2026-11-13 套用（見 Done）；E2 完成（2026-11-13，#250，v1.41.18，見 Done 的 PRO-014E2）。
-  - **下一步 E3**（另行核准）：E2 上線一個月後（約 2026-12-13，§9 第 11 點）提出移除 `leaderboard_view` 的 migration（`DROP VIEW`，不重建）。在那之前，還沒更新的舊版 client 仍讀這個 view（`name` 已是公開名稱或「匿名」），profile 同步仍會上傳 `is_public`。
+  - **E3**：migration 022（移除 `leaderboard_view`）與測試寫好（2026-12-13，見 Done 的 PRO-014E3）；production 套用是 PRO-014E3A（擁有者，Next，另行核准）。套用之前，還沒更新的舊版 client 仍讀這個 view（`name` 已是公開名稱或「匿名」）；舊版 client 的 profile 同步仍會上傳 `is_public`，E3 不改這件事。
   - E2 要注意（E1 決定的規則；E2 已照做）：
     - client 以和 `profiles_display_name_check` 完全相同的規則先檢查：1–20 字（以 code point 計，JS 用 `[...name].length`）；任何位置都不能有 018 列出的字元（控制字元、半形空白以外的空白類、零寬與方向控制、ZWJ 與 ZWNJ、Hangul／Braille 的空白字元、U+1D159、U+1D173–U+1D17A、U+1BCA0–U+1BCA3、U+13430–U+1343F、U+16FE4、U+E0080–U+E00FF、U+E01F0–U+E0FFF、BOM、軟連字號）；開頭不能是空白、variation selector 或 tag；結尾不能是空白（後面只接 variation selector／tag 也不行）。以 ZWJ 組成的 emoji（例如家庭、職業的 emoji）會被擋下，單一 emoji、加 variation selector 的 emoji 與英格蘭旗可以；ZWNJ（U+200C）被擋，波斯文與部分印度文字的名稱會受影響（目前使用者用不到）。名稱可能很寬或堆疊組合符號，排行榜的 CSS 要截斷。
     - 排行榜改用 `supabase.rpc('get_leaderboard')`，欄位：`display_name, avatar_path, total_xp, week_xp, streak_days, mode, joined_on, is_me, is_pro`；`joined_on` 與本週 XP 都以 UTC 計算。
@@ -168,6 +168,11 @@
 - [ ] **BUG-207A**（擁有者）在 production 套用 `pwa/db/021_xp_events.sql`（BUG-207S，2026-12-09）
   - 只新增 `xp_events` 與 `apply_xp_events()`，不改既有欄位與權限，可重複執行。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 021 的內容 ＋ `tests/database/bug207.test.sql` 從第 0 節到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（外鍵建立時短暫鎖住 `profiles` 的寫入；逾時就失敗，稍後再試）。
   - 套用前後 client 都照常同步；BUG-207C 上線且 021 已套用後，兩台裝置各自的 XP 才不再互相覆寫。回滾：`tests/database/bug207.rollback.sql`（需另行核准）。
+
+- [ ] **PRO-014E3A**（擁有者）在 production 套用 `pwa/db/022_drop_leaderboard_view.sql`（PRO-014E3，2026-12-13；另行核准）
+  - 只移除 `leaderboard_view`（`DROP VIEW IF EXISTS`，不加 CASCADE），可重複執行；與 020、021 沒有依賴，誰先套都可以。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 022 的內容 ＋ `tests/database/pro014e3.test.sql` 從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set local lock_timeout = '5s'`（DROP VIEW 只鎖 view 本身，本機看過不鎖 profiles 與 sessions）。
+  - 套用後檢查：`select to_regclass('public.leaderboard_view');` 是 NULL；用 app 打開排行榜照常顯示。v1.41.18 之前的舊版 app 在更新前會顯示「無法載入排行榜」。
+  - 套用後不要再執行 005、010、015、018（會重建 view，並拿到 anon 也能讀的預設權限）；真的執行了，再套一次 022。回滾：`tests/database/pro014e3.rollback.sql`（重建 018 的 view 與 015 的權限，需另行核准）。
 
 - [ ] **HW-112D** 佐證照片：擁有者驗收與後續評估（HW-112C1／C2a／C2b 已完成，見 Done）
   - 留下的 P3（#257 審查，不急）：(1) ~~永遠上傳不了的照片會讓「檢查同步」一直說還有照片沒上傳~~ 已於 #261 完成（v1.41.26，擁有者 2026-11-19 同意，見 Done 的 HW-112D (a)）；(2) ~~`storage.saveSessions()` 不檢查擁有者~~ 已於 #262 完成（v1.41.27，見 Done 的 HW-112D (b)）。
@@ -308,6 +313,12 @@
 ---
 
 ## Done
+
+- [x] **PRO-014E3** 移除舊的 `leaderboard_view`（migration 022 與測試；production 套用是 PRO-014E3A；2026-12-13；v1.42.90）
+  - 依提案 §9 第 11 點（E2 上線一個月後，E2 是 v1.41.18、2026-11-13）。擁有者 2026-12-13 說「繼續做其他能做的開發工作」；套用到 production 另行核准。
+  - 022：`DROP VIEW IF EXISTS public.leaderboard_view;`，不加 CASCADE（有物件依賴時失敗，而不是一起刪掉；本機沒有）。只鎖 view 本身（本機以 `pg_locks` 看過，不鎖 profiles 與 sessions）。與 020、021 沒有依賴。
+  - 影響：E2 之後的 client 不讀這個 view（`pwa/js` 裡沒有，單元測試鎖住）；更舊的 client 排行榜顯示「無法載入排行榜」，PWA 更新後就好。資料、`display_name`、`get_leaderboard()` 都不變。
+  - 測試：`tests/database/pro014e3.test.sql`（view 不在、022 可重複執行、`get_leaderboard()` 的欄位與權限不變、已登入照常看到排行榜而不公開的人不在、已登入與未登入讀 view 都只得到「找不到」）；在沒有 022 的資料庫上失敗。`pro014e3.rollback.sql` 演練過：回滾後 `infra110`、`pro014e` 通過，再套 022（兩次）後 `pro014e3` 通過。`infra110` 與 `pro014e` 測的是移除之前，`run.sh` 新增 `-- run.sh: migrations before NNN`，只套用編號較小的 migration（沒有這行時 `infra110` 在 022 之後失敗）。單元：`leaderboardViewDropSql.test.js` 3 個。
 
 - [x] **INFRA-120** 開發用套件更新到 `package.json` 範圍內的最新版（2026-12-13；不改 app，不升版）
   - `npm update`，只改 `package-lock.json`：@playwright/test 1.65.1 → 1.66.0、vitest 與 @vitest/coverage-v8 5.0.5 → 5.1.2、eslint 9.39.4 → 9.39.5、fake-indexeddb 6.2.8 → 6.2.9、jsdom 29.0.2 → 29.1.1，以及它們的間接依賴。app 用的 pixi.js、supabase-js、jspdf、html2canvas 是精確版本，沒有改；部署的檔案不變。

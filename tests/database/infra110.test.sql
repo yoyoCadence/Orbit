@@ -1,6 +1,8 @@
 -- INFRA-110：leaderboard_view 只給已登入的使用者讀（015）。
 --
 -- 前置：已套用 005、010 與 015（Supabase 本機、preview 與 production 乾跑皆可）。
+-- 022（PRO-014E3）移除了 leaderboard_view，本檔測的是移除之前的狀態，本機只套用 022 之前的 migration：
+-- run.sh: migrations before 022
 -- 執行：psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/database/infra110.test.sql
 -- 乾跑（SQL Editor）：begin; ＋ 015 的內容 ＋ 本檔從第一個 do $$ 到最後的 rollback; 之前 ＋ rollback;
 -- 全部在單一 transaction 內，結尾 rollback，不留下任何變更。
