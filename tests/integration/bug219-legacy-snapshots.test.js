@@ -202,7 +202,8 @@ describe('#362 review: this account\'s own snapshot cannot be stored (storage fu
       await flush();
     });
 
-    expect(lsGet('energySyncPending')).toEqual({ ownerId: OWNER, value: energy(30) });
+    // BUG-237: marked as a save's (not the v1.21 one).
+    expect(lsGet('energySyncPending')).toEqual({ ownerId: OWNER, value: energy(30), replacing: true });
     server.upsertMode = 'ok';
     await pull();
     await pull();
@@ -229,7 +230,7 @@ describe('#362 review: this account\'s own snapshot cannot be stored (storage fu
       await expect(storage.saveUserAndSync(user(200))).rejects.toThrow('offline');
     });
 
-    expect(lsGet('profileSyncPending')).toEqual({ ownerId: OWNER, value: user(200), fields: 'pro014e2' });
+    expect(lsGet('profileSyncPending')).toEqual({ ownerId: OWNER, value: user(200), fields: 'pro014e2', replacing: true });
     server.upsertMode = 'ok';
     await pull();
     await pull();
