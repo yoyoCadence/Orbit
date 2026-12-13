@@ -839,6 +839,50 @@ describe('BUG-240: an opt-out the pull finds elsewhere once its upload ends', ()
     expect(server.profileUpserts).toEqual([100, 200]);
   });
 
+  it('moved only while the opt-out is sent: cleared there too, the next pull does not upload it again (BUG-241)', async () => {
+    const { pulling } = await pullFromTheGlobalKey();
+    server.optOutMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      server.heldResponses[0]();                          // the upload confirmed
+      await vi.waitFor(() => expect(server.heldOptOuts.length).toBe(1));
+      getPendingSyncSummary(OWNER);                       // moves it, the opt-out on its way
+      expect(lsGet('profileSyncPending')).toBeNull();
+      expect(lsGet(PROFILE_OWN)).toEqual(holdingOptOut(100));
+      server.heldOptOuts[0]();
+      await pulling;
+    });
+    expect(server.optOutsSent).toBe(1);
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+    server.upsertMode = 'ok';
+    server.optOutMode = 'ok';
+    server.profile.total_xp = 500;                        // another device, meanwhile
+    await pull();
+    expect(server.profileUpserts).toEqual([100]);
+    expect(server.profile.total_xp).toBe(500);
+    expect(server.optOutsSent).toBe(1);
+  });
+
+  it('...a save replaced it there meanwhile: that one stays, and the next pull sends it (BUG-241)', async () => {
+    const { pulling } = await pullFromTheGlobalKey();
+    server.optOutMode = 'held';
+    await storageFull([OPT_OUT], async () => {
+      server.heldResponses[0]();
+      await vi.waitFor(() => expect(server.heldOptOuts.length).toBe(1));
+      getPendingSyncSummary(OWNER);
+      server.upsertMode = 'fail';
+      storage.saveUser(user(200));
+      await flush();
+      server.heldOptOuts[0]();
+      await pulling;
+    });
+    expect(lsGet(PROFILE_OWN)).toMatchObject({ value: { totalXP: 200 } });
+    server.upsertMode = 'ok';
+    server.optOutMode = 'ok';
+    await pull();
+    expect(server.profileUpserts.at(-1)).toBe(200);
+    expect(lsGet(PROFILE_OWN)).toBeNull();
+  });
+
   it('moved, then sent by another tab\'s pull: this pull does not send it again', async () => {
     const { pulling } = await pullFromTheGlobalKey();
     vi.resetModules();
