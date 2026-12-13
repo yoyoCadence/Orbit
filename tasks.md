@@ -302,17 +302,20 @@
 
 ## In Progress
 
-- [ ] **BUG-242** 兩個分頁同時拉取、都在對方拿掉選擇之前讀到帳號專屬的快照：舊的「不上排行榜」選擇送出兩次（#373 的獨立 review，probe R240-C、R240-C2，2026-12-09；同類的競態 main 上就有；P3）
-  - R240-C：這頁從全域快照拉取，另一個分頁把它搬進帳號專屬的 key、從那裡拉取：BUG-240 之後送 2 次（main 1 次）。R240-C2（兩個分頁都從帳號專屬的 key 拉取）：main 與 BUG-240 都送 2 次。
-  - 多送的是同一個 `is_public=false`：最壞是把兩次送出之間剛選的「上排行榜」改回去，不會讓人在不願意時公開。
-  - 方向：以跨分頁的鎖（`navigator.locks`）包住「判斷＋送出」。依 BUG-240 的停止規則記下，不另開 PR。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-242** 兩個分頁同時拉取、都在對方拿掉選擇之前讀到帳號專屬的快照：舊的「不上排行榜」選擇送出兩次（#373 的獨立 review，probe R240-C、R240-C2，2026-12-09；同類的競態 main 上就有；P3；2026-12-13；v1.42.89）
+  - R240-C：這頁從全域快照拉取，另一個分頁把它搬進帳號專屬的 key、從那裡拉取：BUG-240 之後送 2 次（main 1 次）。R240-C2（兩個分頁都從帳號專屬的 key 拉取）：main 與 BUG-240 都送 2 次。
+  - 多送的是同一個 `is_public=false`：最壞是把兩次送出之間剛選的「上排行榜」改回去，不會讓人在不願意時公開。
+  - 修正（`storage.js` 的 `loadFromRemote()`，照方向）：送出快照裡的選擇、送出自己 key 裡的選擇，兩處的「判斷＋送出＋清掉」都在 `withOptOutLock()`（Web Locks `orbit-leaderboard-opt-out:<id>`，獨佔）裡做，判斷在拿到鎖之後才讀。鎖裡不再拿別的鎖；沒有 Web Locks 或等超過 10 秒時照舊不鎖（`withLock()`）。
+  - 接受：舊版本的分頁不拿這個鎖，和新版本的分頁同時拉取時仍可能送兩次（多送的是同一個 `is_public=false`）。
+  - 擁有者 2026-12-13 回覆「1 4 ok」，解除 BUG-240 的停止規則，開 PR。
+  - 測試：`tests/integration/bug242-optout-cross-tab.test.js` 6 個，main 上 3 個失敗：R240-C2、R240-C，以及選擇存在自己 key 時兩個分頁都讀到；在 main 上就對的 3 個：一個分頁、沒有 Web Locks、送出失敗後下一次拉取再送。兩處的鎖拿掉各自被測試抓到。
 
 - [x] **BUG-241** 從 v1.21 的全域快照送出、送出選擇期間它才被搬進帳號專屬的 key：搬過去的那一份留著，下一次拉取再上傳一次舊的值（#373 的獨立 review，probe R240-B，2026-12-09；main 上也是，BUG-240 只修了上傳期間搬走的；P3；2026-12-13；v1.42.88）
   - `storedKey` 在送出選擇（`await sendLeaderboardOptOut()`）之前決定；送出期間同步狀態讀取搬走全域的，清掉時仍看全域的 key（已不在）。
