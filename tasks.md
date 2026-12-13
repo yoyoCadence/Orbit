@@ -324,17 +324,19 @@
 
 ## In Progress
 
-- [ ] **BUG-229** 較舊儲存的刪除確認，拿掉同一個任務較新、還沒確認的刪除：兩次刪除之間同一個 id 被重新上傳時，任務復活（#363 的獨立 review，probe P-REORDER-SAMEID，2026-12-08；main 上對沒有快照的儲存原本就有，v1.42.58 擴大到帶快照的儲存；P3）
-  - 順序：S1 刪除（帶快照）→ S2 以同一個 id 加回 → S3 再刪除（快照存不下、刪除失敗）→ S1 的確認最後到達。`forgetConfirmedTaskDeletes()` 只看 id，拿掉 S3 記住的刪除；之後的拉取不送，伺服器留著 S2 上傳的任務。全部沒有快照時 main 上也一樣（probe P-REORDER-SAMEID-NOSNAP）。
-  - app 沒有任務刪除的復原、沒有匯入，id 都是 `uid()`：只有另一個分頁或裝置編輯這裡已刪除的任務時才可能碰到。不是同一個 id 的一般交錯是安全的（probe P-REORDER-NOREADD）。
-  - 方向：記住的刪除帶著記下時的序號，確認只拿掉序號不晚於送出那次的。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-229** 較舊儲存的刪除確認，拿掉同一個任務較新、還沒確認的刪除：兩次刪除之間同一個 id 被重新上傳時，任務復活（#363 的獨立 review，probe P-REORDER-SAMEID，2026-12-08；main 上對沒有快照的儲存原本就有，v1.42.58 擴大到帶快照的儲存；P3；2026-12-13；v1.42.85）
+  - 順序：S1 刪除（帶快照）→ S2 以同一個 id 加回 → S3 再刪除（快照存不下、刪除失敗）→ S1 的確認最後到達。`forgetConfirmedTaskDeletes()` 只看 id，拿掉 S3 記住的刪除；之後的拉取不送，伺服器留著 S2 上傳的任務。全部沒有快照時 main 上也一樣（probe P-REORDER-SAMEID-NOSNAP）。
+  - app 沒有任務刪除的復原、沒有匯入，id 都是 `uid()`：只有另一個分頁或裝置編輯這裡已刪除的任務時才可能碰到（從程式碼推斷，沒有在瀏覽器重現）。
+  - 修正（`storage.js`，照方向）：每次 `saveTasks()` 取一個遞增的序號；`keepUnstoredTaskChanges()` 記住的刪除帶著記下它的那次儲存的序號（`_unstoredTaskDeleteSeqs`；已記住的刪除被之後的儲存再記一次時保留原來的序號）。`forgetConfirmedTaskDeletes()` 多一個送出時的序號：儲存的確認傳那次儲存的序號，`loadFromRemote()` 傳送出前最後一次儲存的序號；序號較晚的刪除不拿掉。
+  - 接受：只改記在這頁記憶中的刪除；快照裡的刪除仍照 BUG-231 的紀錄與 `deletedIds` 處理。較晚記下的刪除如果其實是同一次刪除（之間沒有加回），只是多送一次，伺服器本來就沒有那列。
+  - 測試：`tests/integration/bug229-delete-confirm-order.test.js` 8 個，main 上 5 個失敗：下一次同步、下一次儲存仍送出較新的刪除（S1 沒有快照、有快照）；同步送出記住的刪除（記憶中的、快照中的）期間加回、再刪除。在 main 上就對的 3 個：送出它的儲存確認後忘掉；同步確認後忘掉；之後的儲存再記一次同一個刪除時第一次的確認仍算數。
 
 - [x] **BUG-230** 伺服器一直拒絕的任務（例如違反 CHECK）：待同步快照一直帶著它，之後每次拉取都在送出快照時失敗；同一個快照裡的其他修改也上傳不了，使用者看不到它、也刪不掉（#363 的第三次獨立 review，probe P-F-POISON-UNLISTED，2026-12-08；v1.42.58 起；P3；2026-12-12；v1.42.84）
   - 情況：頁面讀過沒有它的清單之後，`saveOwnerPendingTasks()` 把快照裡清單沒有的任務留著（BUG-222，避免遺失）；`loadFromRemote()` 先送出快照，upsert 失敗就中止。v1.42.57 以前，下一次儲存就把它丟掉（任務遺失），拉取恢復。
