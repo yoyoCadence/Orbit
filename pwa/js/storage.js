@@ -212,6 +212,19 @@ function writeEnergySnapshot(ownerId, energy) {
  */
 const REPLACING_FIELD = 'replacing';
 
+/**
+ * BUG-237 (#397 review): with no room for the mark, the save's snapshot is
+ * stored unmarked, in the space the older one had; this page then knows it
+ * as that save's: baseKey -> the stored snapshot's JSON.
+ */
+const _replacedUnmarkedHere = new Map();
+
+/** Whether the owner's global snapshot is one a save wrote over the v1.21 one. */
+function isReplacingSnapshot(baseKey, legacy) {
+  return legacy[REPLACING_FIELD] === true
+    || _replacedUnmarkedHere.get(baseKey) === JSON.stringify(legacy);
+}
+
 /** The snapshot as its save wrote it, without the mark above. */
 function withoutReplacingMark(snapshot) {
   if (!snapshot || typeof snapshot !== 'object' || !(REPLACING_FIELD in snapshot)) return snapshot;
@@ -237,7 +250,8 @@ function dropOwnersLegacySnapshot(baseKey, ownerId, { confirmed } = {}) {
   if (!ownerId || legacy?.ownerId !== ownerId) return;
   // BUG-237: one a save wrote over it here (replaceOwnersLegacySnapshot) is
   // that save's, newer than an older save confirmed: it goes once it is sent.
-  if (confirmed && legacy[REPLACING_FIELD] === true && !isSnapshotAsSent(legacy, confirmed)) return;
+  if (confirmed && isReplacingSnapshot(baseKey, legacy) && !isSnapshotAsSent(legacy, confirmed)) return;
+  _replacedUnmarkedHere.delete(baseKey);
   if (keepLegacyLeaderboardOptOut(ownerId, legacy)) {
     clearPendingSnapshot(baseKey, legacy);
     return;
@@ -261,8 +275,12 @@ function replaceOwnersLegacySnapshot(baseKey, ownerId, pending) {
   if (!ownerId || legacy?.ownerId !== ownerId) return;
   const optOutKept = keepLegacyLeaderboardOptOut(ownerId, legacy);
   // BUG-237: marked as a save's, not the v1.21 one (dropOwnersLegacySnapshot).
-  const replacing = { ...pending, [REPLACING_FIELD]: true };
-  set(baseKey, optOutKept ? replacing : { ...replacing, [LEGACY_OPT_OUT_FIELD]: true });
+  const replacement = optOutKept ? pending : { ...pending, [LEGACY_OPT_OUT_FIELD]: true };
+  if (set(baseKey, { ...replacement, [REPLACING_FIELD]: true })) {
+    _replacedUnmarkedHere.delete(baseKey);
+  } else if (set(baseKey, replacement)) {
+    _replacedUnmarkedHere.set(baseKey, JSON.stringify(replacement));
+  }
 }
 
 /**

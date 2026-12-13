@@ -82,6 +82,23 @@ async function storageFull(keys, run) {
   }
 }
 
+/** Like storageFull, but `growOnly` keys take a value no longer than the one stored (#397 review). */
+async function noRoomToGrow(fullKeys, growOnly, run) {
+  const setItem = Storage.prototype.setItem;
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+    if (fullKeys.some(k => key === `${PREFIX}${k}`)) throw new globalThis.DOMException('full', 'QuotaExceededError');
+    if (growOnly.some(k => key === `${PREFIX}${k}`) && String(value).length > (localStorage.getItem(key) ?? '').length) {
+      throw new globalThis.DOMException('full', 'QuotaExceededError');
+    }
+    return setItem.call(this, key, value);
+  });
+  try {
+    return await run();
+  } finally {
+    full.mockRestore();
+  }
+}
+
 let server;
 beforeEach(() => {
   localStorage.clear();
@@ -134,6 +151,44 @@ describe('BUG-237: an older save\'s confirmation, the global one holding a newer
     await pull();
     expect(server.profileUpserts.at(-1)).toBe(200);
     expect(lsGet('profileSyncPending')).toBeNull();
+  });
+});
+
+describe('BUG-237: no room for the mark (#397 review)', () => {
+  it('energy: stored unmarked in the older one\'s space, kept past the older save\'s confirmation, sent by the next pull', async () => {
+    lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
+    await noRoomToGrow([`energySyncPending:${OWNER}`], ['energySyncPending'], async () => {
+      server.next = ['hold', 'fail'];
+      storage.saveEnergy(energy(30), OWNER);
+      await flush();
+      storage.saveEnergy(energy(20), OWNER);
+      await flush();
+      expect(lsGet('energySyncPending')).toEqual({ ownerId: OWNER, value: energy(20) });
+      server.release();
+      await flush();
+      await flush();
+    });
+    expect(lsGet('energySyncPending')?.value).toEqual(energy(20));
+    await pull();
+    expect(server.energyUpserts).toEqual([30, 20]);
+    expect(server.energy.current_energy).toBe(20);
+    expect(lsGet('energySyncPending')).toBeNull();
+    await pull();
+    expect(server.energyUpserts).toEqual([30, 20]);
+  });
+
+  it('unmarked, then the newer save\'s own confirmation: the global one goes', async () => {
+    lsSet('energySyncPending', { ownerId: OWNER, value: energy(60) });
+    await noRoomToGrow([`energySyncPending:${OWNER}`], ['energySyncPending'], async () => {
+      server.next = ['fail'];
+      storage.saveEnergy(energy(30), OWNER);
+      await flush();
+      storage.saveEnergy(energy(20), OWNER);
+      await flush();
+    });
+    expect(lsGet('energySyncPending')).toBeNull();
+    await pull();
+    expect(server.energyUpserts).toEqual([20]);
   });
 });
 
