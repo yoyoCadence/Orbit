@@ -309,6 +309,11 @@
 
 ## Done
 
+- [x] **INFRA-120** 開發用套件更新到 `package.json` 範圍內的最新版（2026-12-13；不改 app，不升版）
+  - `npm update`，只改 `package-lock.json`：@playwright/test 1.65.1 → 1.66.0、vitest 與 @vitest/coverage-v8 5.0.5 → 5.1.2、eslint 9.39.4 → 9.39.5、fake-indexeddb 6.2.8 → 6.2.9、jsdom 29.0.2 → 29.1.1，以及它們的間接依賴。app 用的 pixi.js、supabase-js、jspdf、html2canvas 是精確版本，沒有改；部署的檔案不變。
+  - 沒做的（major，要另外評估）：eslint 10（npm 已標示 9.x 不再支援）、jsdom 31。
+  - 測試：lint、vitest 全部通過（183 個檔、3741 個）；e2e 由 CI 以 Playwright 1.66 的 Chromium 執行。
+
 - [x] **INFRA-119** `npm audit` 的 critical／high：開發用的間接依賴 cross-spawn 與 dompurify（2026-12-13；不改 app，不升版）
   - cross-spawn 7.0.6 → 7.1.2（eslint 的依賴；critical：Windows 上執行 batch 檔時的指令注入）、dompurify 3.4.17 → 3.5.1（jspdf 的依賴；high：`SAFE_FOR_TEMPLATES` 被繞過）。以 `npm audit fix --package-lock-only` 只改 `package-lock.json`，不改 `package.json`，沒有 major 升級。
   - 部署的檔案不變：app 從 cdnjs 載入 jsPDF（`export.js` 與 CSP 寫死 4.2.1），也沒有用 `html()`（只把 canvas 截圖交給 `addImage`），不會用到 DOMPurify；cross-spawn 只在開發與 CI。之後 `npm audit` 為 0。
