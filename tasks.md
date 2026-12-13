@@ -307,18 +307,20 @@
 
 ## In Progress
 
-- [ ] **BUG-241** 從 v1.21 的全域快照送出、送出選擇期間它才被搬進帳號專屬的 key：搬過去的那一份留著，下一次拉取再上傳一次舊的值（#373 的獨立 review，probe R240-B，2026-12-09；main 上也是，BUG-240 只修了上傳期間搬走的；P3）
-  - `storedKey` 在送出選擇（`await sendLeaderboardOptOut()`）之前決定；送出期間同步狀態讀取搬走全域的，清掉時仍看全域的 key（已不在）。
-  - 下一次拉取再上傳那一份：另一台裝置期間寫入的值被蓋回（probe：total_xp 500 → 100）。BUG-207C 之後 XP 不再整列上傳，剩其他欄位。
-  - 條件很窄：v1.21 預覽版留下的全域快照、key 存不下、時間點剛好，還要另一台裝置在兩次拉取之間改動。
-  - 方向：送出之後以同一條規則重新決定要清的 key（review 的候選修法通過 probe 與既有測試）。依 BUG-240 的停止規則記下，不另開 PR。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-241** 從 v1.21 的全域快照送出、送出選擇期間它才被搬進帳號專屬的 key：搬過去的那一份留著，下一次拉取再上傳一次舊的值（#373 的獨立 review，probe R240-B，2026-12-09；main 上也是，BUG-240 只修了上傳期間搬走的；P3；2026-12-13；v1.42.88）
+  - `storedKey` 在送出選擇（`await sendLeaderboardOptOut()`）之前決定；送出期間同步狀態讀取搬走全域的，清掉時仍看全域的 key（已不在）。
+  - 下一次拉取再上傳那一份：另一台裝置期間寫入的值被蓋回（probe：total_xp 500 → 100）。BUG-207C 之後 XP 不再整列上傳，剩其他欄位。
+  - 條件很窄：v1.21 預覽版留下的全域快照、key 存不下、時間點剛好，還要另一台裝置在兩次拉取之間改動。
+  - 修正（`storage.js` 的 `loadFromRemote()`，照方向）：要清的 key 在送出選擇之後以同一條規則重新決定（`heldIn()`）；送出前判斷選擇是否還在，照舊用送出前的 key。
+  - 擁有者 2026-12-13 回覆「1 4 ok」，解除 BUG-240 的停止規則，開 PR。
+  - 測試：`tests/integration/bug227-legacy-opt-out-storage-full.test.js` 加 2 個：送出選擇期間才搬走的清掉，下一次拉取不再上傳（另一台裝置的 total_xp 500 留著；main 上失敗）；期間被新的儲存取代的留著，由下一次拉取送出。
 
 - [x] **BUG-237** BUG-228 的取代遇到連續兩次存不下：帳號專屬的 key 存不下，存了 30（上傳進行中）又存 20（上傳失敗），全域快照是 20；30 的上傳確認時清掉了全域的 20，伺服器與快取都是 30，20 遺失（#370 的獨立 review，probe R10，2026-12-08；main 上 20 從來沒存下，結果一樣；只影響執行過 v1.21 預覽版的裝置；P3；2026-12-13；v1.42.87）
   - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。

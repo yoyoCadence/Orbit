@@ -2277,12 +2277,14 @@ export const db = {
           // started: what is there now is the one sent, moved, or a save's
           // since, which holds an opt-out only if it took it over (from the
           // moved one, or kept in the key when the global one went: sent
-          // below). Moved only while the opt-out is sent, it is left and
-          // uploaded again by the next pull (BUG-241).
-          const storedKey = pendingProfileKey === PROFILE_SYNC_PENDING_KEY
+          // below). BUG-241: decided again once the opt-out is sent, as it
+          // may have been moved only then (left, the next pull uploaded it
+          // again, over another device's values).
+          const heldIn = () => (pendingProfileKey === PROFILE_SYNC_PENDING_KEY
             && get(pendingProfileKey)?.ownerId !== userId
             ? ownerSyncPendingKey(PROFILE_SYNC_PENDING_KEY, userId)
-            : pendingProfileKey;
+            : pendingProfileKey);
+          const storedKey = heldIn();
           // BUG-227: one that cannot be stored (storage full) is sent now,
           // before the snapshot, its only holder, goes; unless a choice made
           // in settings while the upload ran superseded it (#370 Codex
@@ -2300,7 +2302,8 @@ export const db = {
             // would send it again.
             stripLegacyOptOuts(userId);
           }
-          if (isSnapshotAsSent(get(storedKey), pendingProfile)) remove(storedKey);
+          const settledKey = heldIn();
+          if (isSnapshotAsSent(get(settledKey), pendingProfile)) remove(settledKey);
           else settleUnstoredSnapshot(userId, pendingProfileKey, pendingProfile);
         }
       } catch (err) {
