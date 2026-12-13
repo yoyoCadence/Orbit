@@ -25,10 +25,6 @@
   - 條件很窄：v1.21 預覽版留下的全域快照、key 存不下、時間點剛好，還要另一台裝置在兩次拉取之間改動。
   - 方向：送出之後以同一條規則重新決定要清的 key（review 的候選修法通過 probe 與既有測試）。依 BUG-240 的停止規則記下，不另開 PR。
 
-- [ ] **BUG-237** BUG-228 的取代遇到連續兩次存不下：帳號專屬的 key 存不下，存了 30（上傳進行中）又存 20（上傳失敗），全域快照是 20；30 的上傳確認時清掉了全域的 20，伺服器與快取都是 30，20 遺失（#370 的獨立 review，probe R10，2026-12-08；main 上 20 從來沒存下，結果一樣；只影響執行過 v1.21 預覽版的裝置；P3）
-  - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。
-  - 方向：取代寫進去的全域快照加上標記；確認時只在它就是送出的那一份（`isSnapshotAsSent()`）時才清。
-
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
@@ -316,6 +312,10 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-237** BUG-228 的取代遇到連續兩次存不下：帳號專屬的 key 存不下，存了 30（上傳進行中）又存 20（上傳失敗），全域快照是 20；30 的上傳確認時清掉了全域的 20，伺服器與快取都是 30，20 遺失（#370 的獨立 review，probe R10，2026-12-08；main 上 20 從來沒存下，結果一樣；只影響執行過 v1.21 預覽版的裝置；P3）
+  - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。
+  - 方向：取代寫進去的全域快照加上標記；確認時只在它就是送出的那一份（`isSnapshotAsSent()`）時才清。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
