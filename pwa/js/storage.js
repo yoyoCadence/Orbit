@@ -960,12 +960,25 @@ const _unstoredTasksInSnapshot = new Map();
 const _unstoredTaskCacheRows = new Map();
 
 /** Keeps these unstored changes ([id, task or null, read, inSnapshot, cacheRow]) for the owner; none: forgets theirs. */
+/**
+ * BUG-229: per owner, for each delete this page keeps (null above), the save
+ * that recorded it (`_taskSaveSeq`): kept since, through later saves, it keeps
+ * that one. A confirmation forgets a delete only if its save was sent at or
+ * after it: an older save's, answered last, confirmed an earlier delete of
+ * the same id (the task added again since), and forgot this one.
+ */
+const _unstoredTaskDeleteSeqs = new Map();
+
+/** BUG-229: counts the task saves (and marks a pull's sends) of this page. */
+let _taskSaveSeq = 0;
+
 function keepUnstoredTaskChanges(ownerId, entries) {
   if (!entries.length) {
     _unstoredTaskChanges.delete(ownerId);
     _unstoredTaskReads.delete(ownerId);
     _unstoredTasksInSnapshot.delete(ownerId);
     _unstoredTaskCacheRows.delete(ownerId);
+    _unstoredTaskDeleteSeqs.delete(ownerId);
     return;
   }
   _unstoredTaskChanges.set(ownerId, new Map(entries.map(([id, task]) => [id, task])));
@@ -974,6 +987,9 @@ function keepUnstoredTaskChanges(ownerId, entries) {
   _unstoredTaskCacheRows.set(ownerId, new Map(entries
     .filter(([, , , , cacheRow]) => cacheRow !== undefined)
     .map(([id, , , , cacheRow]) => [id, cacheRow])));
+  _unstoredTaskDeleteSeqs.set(ownerId, new Map(entries
+    .filter(([, task, , , , seq]) => task === null && seq !== undefined)
+    .map(([id, , , , , seq]) => [id, seq])));
 }
 
 /** Forgets one unstored change of the owner's. */
@@ -983,6 +999,7 @@ function forgetUnstoredTaskChange(ownerId, id) {
   _unstoredTaskReads.get(ownerId)?.delete(id);
   _unstoredTasksInSnapshot.get(ownerId)?.delete(id);
   _unstoredTaskCacheRows.get(ownerId)?.delete(id);
+  _unstoredTaskDeleteSeqs.get(ownerId)?.delete(id);
   if (unstored && !unstored.size) keepUnstoredTaskChanges(ownerId, []);
 }
 
@@ -1046,14 +1063,18 @@ function forgetConfirmedTaskChanges(ownerId, sent) {
  * BUG-222: and those tasks among the confirmed ones, however the delete was
  * sent (with a snapshot too), or every later save would send it again.
  */
-function forgetConfirmedTaskDeletes(ownerId, deletedIds) {
+function forgetConfirmedTaskDeletes(ownerId, deletedIds, sentSeq = Infinity) {
   const confirmed = _confirmedUnstoredTaskIds.get(ownerId);
   if (confirmed) {
     for (const id of deletedIds) confirmed.delete(id);
     if (!confirmed.size) _confirmedUnstoredTaskIds.delete(ownerId);
   }
+  // BUG-229: only a delete recorded before the save (or pull) that sent it.
+  const seqs = _unstoredTaskDeleteSeqs.get(ownerId);
   for (const id of deletedIds) {
-    if (_unstoredTaskChanges.get(ownerId)?.get(id) === null) forgetUnstoredTaskChange(ownerId, id);
+    if (_unstoredTaskChanges.get(ownerId)?.get(id) !== null) continue;
+    if ((seqs?.get(id) ?? 0) > sentSeq) continue;
+    forgetUnstoredTaskChange(ownerId, id);
   }
 }
 
@@ -2207,6 +2228,8 @@ export const db = {
       snapshot: pendingTasks,
     } = loadOwnerPendingSnapshot(TASK_SYNC_PENDING_KEY, userId);
     if (pendingTasks?.ownerId === userId) {
+      // BUG-229: the saves recorded up to now: a delete kept after is not this one's.
+      const sentSeq = _taskSaveSeq;
       try {
         // BUG-230: one the server refuses does not hold back the rest, nor
         // the pull: it stays waiting, alone, and shows in the list.
@@ -2217,7 +2240,7 @@ export const db = {
         if (!deleted) throw new Error('No authenticated task sync session');
         // This page's unstored changes it held, in that version (#363 review).
         forgetConfirmedTaskChanges(userId, value.filter(task => !refused.includes(task)));
-        forgetConfirmedTaskDeletes(userId, pendingTasks.deletedIds ?? []);
+        forgetConfirmedTaskDeletes(userId, pendingTasks.deletedIds ?? [], sentSeq);
         if (refused.length) {
           console.warn(`The server refused ${refused.length} waiting task(s); kept to correct or delete.`);
           keepOnlyRefusedTasks(pendingTasksKey, pendingTasks, refused);
@@ -2239,6 +2262,7 @@ export const db = {
     const unstoredTasks = unstored.map(([, task]) => task).filter(Boolean);
     const unstoredDeletes = unstored.filter(([, task]) => task === null).map(([id]) => id);
     if (unstored.length) {
+      const sentSeq = _taskSaveSeq;   // BUG-229
       try {
         // BUG-230: as the snapshot's above: one refused stays kept, and shows.
         const refused = unstoredTasks.length
@@ -2248,7 +2272,7 @@ export const db = {
         const deleted = !unstoredDeletes.length || await this.deleteTasks(unstoredDeletes, userId);
         if (!deleted) throw new Error('No authenticated task sync session');
         forgetConfirmedTaskChanges(userId, unstoredTasks.filter(task => !refused.includes(task)));
-        forgetConfirmedTaskDeletes(userId, unstoredDeletes);
+        forgetConfirmedTaskDeletes(userId, unstoredDeletes, sentSeq);
       } catch (err) {
         console.warn('Could not push unstored local tasks before remote load:', err);
         throw err;
@@ -3026,6 +3050,7 @@ export const storage = {
     const list = tasks.filter(task => !isTourTask(task));
     const ownerId = get('user')?.id;
     if (ownerId) foldTaskTombstones(ownerId);   // BUG-231
+    const saveSeq = ++_taskSaveSeq;   // BUG-229
     const cache = get('tasks');
     const cached = Array.isArray(cache) ? cache : [];
     // BUG-209: compared with what this page had, not with the cache, which a
@@ -3162,7 +3187,9 @@ export const storage = {
       return inCache ? cacheVersion(inCache) : null;
     };
     const recorded = (pendingSnapshot && cacheStored) || (!changed.length && !removedIds.length) ? [] : [
-      ...removedIds.map(id => [id, null, _pageTaskReads, held]),
+      // BUG-229: a delete kept already keeps the save that recorded it.
+      ...removedIds.map(id => [id, null, _pageTaskReads, held, undefined,
+        unstored?.get(id) === null ? (_unstoredTaskDeleteSeqs.get(ownerId)?.get(id) ?? saveSeq) : saveSeq]),
       ...changed.map(task => {
         const version = syncableTask(task);
         return [
@@ -3193,7 +3220,7 @@ export const storage = {
         // With a snapshot too: the version sent is compared (#363 review).
         if (upserted) forgetConfirmedTaskChanges(ownerId, upserts);
         // A confirmed delete is confirmed whichever save's it was.
-        if (deleted) forgetConfirmedTaskDeletes(ownerId, deletedIds);
+        if (deleted) forgetConfirmedTaskDeletes(ownerId, deletedIds, saveSeq);
         if (upserted && deleted && pendingKey && pendingSnapshot) {
           clearPendingSnapshot(pendingKey, pendingSnapshot);
         }

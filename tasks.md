@@ -36,11 +36,6 @@
   - 情況：`settleOwnerPendingSnapshot()` → `dropOwnersLegacySnapshot()` 假設全域快照比之後寫的都舊；`replaceOwnersLegacySnapshot()` 寫進去的全域快照可能比確認的那一份新。`loadOwnerPendingSnapshot()` 有帳號專屬的快照時清掉全域的，也是同一個假設。
   - 方向：取代寫進去的全域快照加上標記；確認時只在它就是送出的那一份（`isSnapshotAsSent()`）時才清。
 
-- [ ] **BUG-229** 較舊儲存的刪除確認，拿掉同一個任務較新、還沒確認的刪除：兩次刪除之間同一個 id 被重新上傳時，任務復活（#363 的獨立 review，probe P-REORDER-SAMEID，2026-12-08；main 上對沒有快照的儲存原本就有，v1.42.58 擴大到帶快照的儲存；P3）
-  - 順序：S1 刪除（帶快照）→ S2 以同一個 id 加回 → S3 再刪除（快照存不下、刪除失敗）→ S1 的確認最後到達。`forgetConfirmedTaskDeletes()` 只看 id，拿掉 S3 記住的刪除；之後的拉取不送，伺服器留著 S2 上傳的任務。全部沒有快照時 main 上也一樣（probe P-REORDER-SAMEID-NOSNAP）。
-  - app 沒有任務刪除的復原、沒有匯入，id 都是 `uid()`：只有另一個分頁或裝置編輯這裡已刪除的任務時才可能碰到。不是同一個 id 的一般交錯是安全的（probe P-REORDER-NOREADD）。
-  - 方向：記住的刪除帶著記下時的序號，確認只拿掉序號不晚於送出那次的。
-
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
   - `upsertProfile()` 送出整列 `PROFILE_FIELDS`（`total_xp`、`streak_days`、`last_streak_date`、保護卡…），值是這台裝置記憶中的；`loadFromRemote()` 在拉取前先送出待同步的個人資料。XP 以這台裝置的總數加上這次的獲得計算，兩台各自從自己的舊總數加上去，後送的蓋掉先送的；XP 不從紀錄重算，所以不會自己恢復。`energy` 也是整列。
   - 和 BUG-206 不同，只送改變的欄位不夠：兩台都改了 `total_xp`。可能的做法：XP 由 server 以紀錄（`sessions`，逐列同步、不會互相覆蓋）計算或以 RPC 累加，client 不再寫總數。屬 schema／RPC 變更，先寫提案、核准後才實作（AGENTS.md §3、CLAUDE.md 的高風險變更）。先以 e2e（兩台裝置、同一個假伺服器）確認會發生。
@@ -335,6 +330,13 @@
 ---
 
 ## Done
+
+- [x] **BUG-229** 較舊儲存的刪除確認，拿掉同一個任務較新、還沒確認的刪除：兩次刪除之間同一個 id 被重新上傳時，任務復活（#363 的獨立 review，probe P-REORDER-SAMEID，2026-12-08；main 上對沒有快照的儲存原本就有，v1.42.58 擴大到帶快照的儲存；P3；2026-12-13；v1.42.85）
+  - 順序：S1 刪除（帶快照）→ S2 以同一個 id 加回 → S3 再刪除（快照存不下、刪除失敗）→ S1 的確認最後到達。`forgetConfirmedTaskDeletes()` 只看 id，拿掉 S3 記住的刪除；之後的拉取不送，伺服器留著 S2 上傳的任務。全部沒有快照時 main 上也一樣（probe P-REORDER-SAMEID-NOSNAP）。
+  - app 沒有任務刪除的復原、沒有匯入，id 都是 `uid()`：只有另一個分頁或裝置編輯這裡已刪除的任務時才可能碰到（從程式碼推斷，沒有在瀏覽器重現）。
+  - 修正（`storage.js`，照方向）：每次 `saveTasks()` 取一個遞增的序號；`keepUnstoredTaskChanges()` 記住的刪除帶著記下它的那次儲存的序號（`_unstoredTaskDeleteSeqs`；已記住的刪除被之後的儲存再記一次時保留原來的序號）。`forgetConfirmedTaskDeletes()` 多一個送出時的序號：儲存的確認傳那次儲存的序號，`loadFromRemote()` 傳送出前最後一次儲存的序號；序號較晚的刪除不拿掉。
+  - 接受：只改記在這頁記憶中的刪除；快照裡的刪除仍照 BUG-231 的紀錄與 `deletedIds` 處理。較晚記下的刪除如果其實是同一次刪除（之間沒有加回），只是多送一次，伺服器本來就沒有那列。
+  - 測試：`tests/integration/bug229-delete-confirm-order.test.js` 8 個，main 上 5 個失敗：下一次同步、下一次儲存仍送出較新的刪除（S1 沒有快照、有快照）；同步送出記住的刪除（記憶中的、快照中的）期間加回、再刪除。在 main 上就對的 3 個：送出它的儲存確認後忘掉；同步確認後忘掉；之後的儲存再記一次同一個刪除時第一次的確認仍算數。
 
 - [x] **BUG-230** 伺服器一直拒絕的任務（例如違反 CHECK）：待同步快照一直帶著它，之後每次拉取都在送出快照時失敗；同一個快照裡的其他修改也上傳不了，使用者看不到它、也刪不掉（#363 的第三次獨立 review，probe P-F-POISON-UNLISTED，2026-12-08；v1.42.58 起；P3；2026-12-12；v1.42.84）
   - 情況：頁面讀過沒有它的清單之後，`saveOwnerPendingTasks()` 把快照裡清單沒有的任務留著（BUG-222，避免遺失）；`loadFromRemote()` 先送出快照，upsert 失敗就中止。v1.42.57 以前，下一次儲存就把它丟掉（任務遺失），拉取恢復。
