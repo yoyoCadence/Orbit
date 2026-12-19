@@ -28,9 +28,9 @@
 --   該次開啟不再送；所以 client 先上線、之後才套用本檔也不會讓同步失敗。
 --   套用前回答只在 profiles（與之前相同）。
 --
--- 鎖：可為 NULL、沒有預設值的 ADD COLUMN 只改 catalog、不重寫表，但仍要 energy 的
---   ACCESS EXCLUSIVE 鎖，會等排在前面的查詢、等待期間擋住精力的讀寫。套用時先
---   `set lock_timeout = '5s'`，逾時就失敗、稍後再試。
+-- 鎖：可為 NULL、沒有預設值的 ADD COLUMN 不重寫表（morning_state 的 CHECK 會掃描整張表
+--   驗證一次；每個帳號一列，很小），但仍要 energy 的 ACCESS EXCLUSIVE 鎖，會等排在前面的
+--   查詢、等待期間擋住精力的讀寫。套用時先 `set lock_timeout = '5s'`，逾時就失敗、稍後再試。
 -- 可重複執行：ADD COLUMN IF NOT EXISTS（欄位已存在時，連同它的 CHECK 一起略過）。
 -- 回復：tests/database/bug262.rollback.sql（client 會回到 PGRST204 的退路）。
 -- ============================================================

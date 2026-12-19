@@ -338,7 +338,7 @@
 ## Done
 
 - [x] **BUG-262S** `energy` 加 `morning_state`、`morning_state_on`（migration 023；[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.1 節；2026-12-19；不升版）
-  - 023：`morning_state text`（CHECK 只能是 good／normal／tired，NULL 可以）、`morning_state_on date`，都可為 NULL、沒有預設值，現有的列是 NULL（client 退回 `profiles.morning_state`，與之前相同）。`ADD COLUMN IF NOT EXISTS`，可重複執行；只改 catalog，不重寫表。
+  - 023：`morning_state text`（CHECK 只能是 good／normal／tired，NULL 可以）、`morning_state_on date`，都可為 NULL、沒有預設值，現有的列是 NULL（client 退回 `profiles.morning_state`，與之前相同）。`ADD COLUMN IF NOT EXISTS`，可重複執行；不重寫表（CHECK 會掃描整張表驗證一次，每個帳號一列）。
   - RLS 與權限不變：沿用 002 的四個 owner-only policy，權限是整張表的。刻意不加 trigger（BUG-258 會讓時區不同的裝置每次拉取都再問，提案第 6 節）、不限制 `morning_state_on` 的範圍、不要求兩欄同時有值（client 讀取時比對日期）。
   - 測試（`tests/database/bug262.test.sql`）：結構（型別、可為 NULL、沒有預設值、一個 CHECK、沒有 trigger、RLS 與四個只給 authenticated 的 policy）；本人以 client 的 upsert 寫回答與日期，三個值與 NULL 可以、其他值（含大小寫與空白不同的）被拒；還沒更新的 client 只送舊欄位時兩欄照舊；別人的列讀不到、改不到、不能以別人的 `user_id` upsert；anon 讀不到、改不到；再跑一次不會多一個 CHECK。
     - 把 023 改壞時都失敗：拿掉 CHECK、加預設值、日期改成 text、日期 NOT NULL、加 FOR ALL policy、加 trigger、沒有 023。
