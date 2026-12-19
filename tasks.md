@@ -17,9 +17,6 @@
 - [ ] **BUG-258** `energy.last_reset_date` 仍以整列上傳，較舊的裝置會把它寫回昨天（BUG-257 提案第 6 節；P3，另案評估、不排入）
   - 結果：那台（或拉到它的）再問一次早晨視窗，與 BUG-257 之前相同；精力本身由 session 推算，不受影響。
   - 可能的做法：上傳改成條件更新（`update … where last_reset_date is null or last_reset_date <= 這台的`），不改 schema；舊版 client 仍會寫回。
-- [ ] **BUG-259** 個人資料整列上傳會把較早一天的 `morning_state` 寫回，BUG-257 之後它是每台推算精力的基準（#407 獨立 review P2-1 的剩餘部分；P3，另案評估、不排入）
-  - 情境：手機 07:00 回答疲憊（75），完成耗 15 的任務（60）。電腦每天第一次從快取開機時 `processYesterdayStreak` 存 user，把昨天的「充沛」整列寫回 server。電腦這邊早晨視窗同時出現，回答之後以回答為準並上傳（#407 已修）；但在電腦回答之前拉取的手機會顯示 85，手機若在下一次拉取之前存了個人資料（完成任務），會把「充沛」推回去、蓋掉電腦的回答，之後兩台都以 100 為基準到隔天。
-  - 只影響顯示，不遺失資料。可能的做法：個人資料的上傳只在這台改過 `morning_state` 時才帶它（像 BUG-207C 對 `total_xp` 的標記），或這台今天還沒重置時（`lastResetDate` 不是今天）不帶 `morning_state`。
 
 - [ ] **BUG-256** #404（BUG-255）獨立 review 的 P3，依停止規則記下、不另開 PR（2026-12-19；P3）
   - P3-1：重複刪除的時間窗變長。拉取不再等刪除（BUG-255），所以設定頁的手動同步（它不等 `backfilled`），或拉取失敗後的下一次同步，可能在前一次的刪除還在等鎖時再送一次。無害：session id 是 UUID 不會重用，第二個刪除刪到 0 列照樣確認（review 的 probe：送出順序 `insert s1`、`delete s1`、`delete s1`，那一列不在，同步結果 0）。要收掉的話，拉取也併入這個頁面在路上的刪除（`sessionDeletesOf()`，目前只在這個頁面也在上傳那一筆時才用）。
@@ -318,6 +315,10 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-259** 個人資料整列上傳會把較早一天的 `morning_state` 寫回，BUG-257 之後它是每台推算精力的基準（#407 獨立 review P2-1 的剩餘部分；P3；2026-12-19 開始：#407 複審指出時間窗可能長達數小時、app 裡沒有地方改回來）
+  - 情境：手機 07:00 回答疲憊（75），完成耗 15 的任務（60）。電腦每天第一次從快取開機時 `processYesterdayStreak` 存 user，把昨天的「充沛」整列寫回 server。電腦這邊早晨視窗同時出現，回答之後以回答為準並上傳（#407 已修）；但在電腦回答之前拉取的手機會顯示 85，手機若在下一次拉取之前存了個人資料（完成任務），會把「充沛」推回去、蓋掉電腦的回答，之後兩台都以 100 為基準到隔天。
+  - 只影響顯示，不遺失資料。可能的做法：個人資料的上傳只在這台改過 `morning_state` 時才帶它（像 BUG-207C 對 `total_xp` 的標記），或這台今天還沒重置時（`lastResetDate` 不是今天）不帶 `morning_state`。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
