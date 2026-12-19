@@ -83,6 +83,26 @@ function dailyPlanDate() {
   return effectiveToday(get('user')?.newDayHour ?? 5);
 }
 
+/**
+ * BUG-259: whether the owner's morning state may go up with their profile.
+ * Since BUG-257 it is every device's energy base for the day, and the profile
+ * goes up whole: a device not asked today yet (the first cached boot of a new
+ * day, a tab the browser restores in the background) held an earlier day's
+ * answer and wrote it over the one another device gave this morning; the
+ * other devices then worked energy out from that base until this one was
+ * answered, or, if one of them pushed it back, until the next day.
+ *
+ * Today's answer is one the stored energy holds today's reset for: set here
+ * answering the morning modal (the profile's upload reaches this after its
+ * awaits, the reset having run since), or pulled along with the profile of the
+ * device that answered. Otherwise the row leaves morning_state out and the
+ * server keeps its own (a new row takes the column's default, 'normal').
+ */
+function holdsTodaysMorningState(ownerId, user) {
+  if (!ownerId || (get('user')?.id ?? null) !== ownerId) return false;
+  return get('energy')?.lastResetDate === effectiveToday(user?.newDayHour ?? 5);
+}
+
 function createPendingSnapshot(ownerId, value) {
   return {
     ownerId,
@@ -2782,10 +2802,12 @@ export const db = {
     // Keep large local previews out of profiles; avatarPath points to Storage.
     const avatarUrl = user.avatarPath || ((user.avatar && user.avatar.startsWith('data:'))
       ? null : (user.avatar || null));
+    const ownerId = expectedOwnerId || session.user.id;
     const row = toRow(PROFILE_FIELDS, user);
     if (!totalXP) delete row.total_xp;
+    if (!holdsTodaysMorningState(ownerId, user)) delete row.morning_state;   // BUG-259
     const { error } = await supabase.from('profiles').upsert({
-      user_id:    expectedOwnerId || session.user.id,
+      user_id:    ownerId,
       avatar_url: avatarUrl,
       ...row,
     });

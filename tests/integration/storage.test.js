@@ -1917,11 +1917,16 @@ describe('db.upsertProfile()', () => {
     mockGetSession.mockResolvedValue({ data: { session: FAKE_SESSION } });
     const chain = makeChain();
     mockFrom.mockImplementation(() => chain);
+    // BUG-259: morning_state goes up with today's reset stored for this account.
+    localStorage.setItem('yoyo_user', JSON.stringify({ id: 'user-abc', name: 'Alice', newDayHour: 0 }));
+    localStorage.setItem('yoyo_energy', JSON.stringify({
+      currentEnergy: 90, maxEnergy: 100, lastResetDate: new Date().toLocaleDateString('sv'),
+    }));
 
     await db.upsertProfile({
       name: 'Alice', avatar: null, totalXP: 100,
       streakDays: 3, lastStreakDate: '2026-04-12',
-      lastWeeklyBonusDate: null, morningState: 'good',
+      lastWeeklyBonusDate: null, morningState: 'good', newDayHour: 0,
       mode: 'advanced', isPublic: true,
     }, undefined, { totalXP: true });   // BUG-207C: by default the total stays out
 

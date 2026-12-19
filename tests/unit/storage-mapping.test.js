@@ -598,6 +598,16 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
 // ─── 寫入方向：upsert / insert payload ────────────────────────────────────────
 
 describe('upsertProfile — user object → DB payload', () => {
+  // BUG-259: morning_state goes up only with today's reset stored for this
+  // account; here it is (noon, 17 July), so every field is mapped.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 6, 17, 12, 0, 0));
+    localStorage.setItem('yoyo_user', JSON.stringify({ id: 'uid-1', name: 'A' }));
+    localStorage.setItem('yoyo_energy', JSON.stringify({ currentEnergy: 90, maxEnergy: 100, lastResetDate: '2026-07-17' }));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
   it('全欄位 user 逐欄映射（avatarPath 優先作為 avatar_url）', async () => {
     await db.upsertProfile({
       id: 'uid-1', name: '阿橘', avatar: 'data:image/png;base64,xxx', avatarPath: 'uid-1/a.jpg',

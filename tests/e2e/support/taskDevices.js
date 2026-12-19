@@ -61,26 +61,28 @@ async function started(page, server) {
 
 /**
  * A device that has used the account before: its cache, and supabase-js's
- * session. `options`: more for its fake (e.g. missingRpcs).
+ * session. `options`: more for its fake (e.g. missingRpcs); `cache.user` and
+ * `cache.energy`: what differs in its cache (BUG-259: last used yesterday).
  */
-export async function openDevice(browser, baseURL, shared = null, options = {}) {
+export async function openDevice(browser, baseURL, shared = null, { cache = {}, ...options } = {}) {
   const context = await browser.newContext({ baseURL });
   const page = await context.newPage();
   const server = await fakeSupabase(page, {
     ...(shared ? { db: shared.db, tokens: TOKENS } : { rows: rows(), tokens: TOKENS }),
     ...options,
   });
-  await page.addInitScript(({ key, session, user, tasks, today }) => {
+  await page.addInitScript(({ key, session, user, tasks, energy }) => {
     if (localStorage.getItem('yoyo_user')) return;
     localStorage.setItem('yoyo_user', JSON.stringify(user));
     localStorage.setItem('yoyo_tasks', JSON.stringify(tasks));
     localStorage.setItem('yoyo_sessions', '[]');
-    localStorage.setItem('yoyo_energy', JSON.stringify({ currentEnergy: 90, maxEnergy: 100, lastResetDate: today }));
+    localStorage.setItem('yoyo_energy', JSON.stringify(energy));
     localStorage.setItem('yoyo_tourDone', '1');
     localStorage.setItem(key, JSON.stringify(session));
   }, {
     key: SESSION_KEY, session: sessionFor(A),
-    user: { ...GUEST_USER, id: A.id, name: 'Alice', newDayHour: 0 }, tasks: cachedTasks(), today: TODAY,
+    user: { ...GUEST_USER, id: A.id, name: 'Alice', newDayHour: 0, ...cache.user }, tasks: cachedTasks(),
+    energy: { currentEnergy: 90, maxEnergy: 100, lastResetDate: TODAY, ...cache.energy },
   });
   await started(page, server);
   return { context, page, server };

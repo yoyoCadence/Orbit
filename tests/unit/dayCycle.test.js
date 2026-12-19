@@ -174,6 +174,10 @@ describe('showMorningModal', () => {
 
     expect(document.querySelectorAll('#morning-modal')).toHaveLength(0);
     expect(toastMock).toHaveBeenCalledTimes(1);
+    // BUG-259 (#407 review): no setting changes the morning state; the toast
+    // pointed to one. Not stored, it is asked again on the next launch.
+    expect(toastMock).toHaveBeenCalledWith('今日狀態儲存失敗；重新開啟 app 時若再詢問，請再選一次');
+    expect(state.energy.lastResetDate).toBe(YESTERDAY);
   });
 
   it('closes and tells the user when the write is merely rejected', () => {
