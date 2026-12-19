@@ -316,15 +316,19 @@
 
 ## In Progress
 
-- [ ] **BUG-260** #408 獨立 review 的 P3：空間不足時早晨的回答沒有上傳、拉取期間回答被拉到的舊狀態蓋掉、只有畫面出錯也說儲存失敗
-  - In progress.
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-260** #408 獨立 review 的 P3：空間不足時早晨的回答沒有上傳、拉取期間回答被拉到的舊狀態蓋掉、只有畫面出錯也說儲存失敗（2026-12-19；v1.42.94）
+  - P3-1（BUG-259 造成的退步）：空間不足時 `saveEnergy` 存不進今天的重置，但照樣上傳今天的精力那一列；`holdsTodaysMorningState` 只看存著的精力（昨天），把回答的 `morning_state` 拿掉，server 變成今天的精力配舊的狀態。現在 `saveEnergy` 記下這個頁面為每個帳號最後存的 `lastResetDate`（`_resetDateSavedHere`，存進快取與否），是今天也算。
+  - P3-2 Q2（之前就有）：這台自己的拉取進行中回答，拉到的個人資料（回答之前讀的）寫進快取蓋掉回答，BUG-218 卻留下今天的精力，下一次存個人資料就把舊的狀態當作今天的推回去。現在 `loadFromRemote` 在快取的 `morningState` 和拉取開始時不同（拉取開始之後才回答）時留著它。沒有用「BUG-218 留下精力」當條件：精力等上傳（例如另一台較晚回答、這台的精力那一列沒送成）時，那樣會把另一台較晚的回答蓋回去。
+  - P3-2 Q4 與文件：提案第 6 節記下這兩個修正，以及剩下的時間窗（精力那一列先送到的兩個請求之間；個人資料上傳失敗、精力成功時延長到下一次同步）；「上面兩種都不再發生」改成說明是哪兩種。
+  - P3-3：早晨視窗的 handler 把儲存（`saveUser`、重置、依回答推算）和重畫（`updateHeader`、`renderPage`）分成兩個 try，重畫出錯只記 log，不再說「今日狀態儲存失敗」。
+  - 測試：`tests/integration/bug260-morning-answer.test.js`（4 個，真的 `storage.js`：空間不足時回答照樣上傳、昨天存的重置今天不算、拉取期間回答留著且下次送出、拉取期間只用了精力仍拿拉到的狀態；main 上 2 個失敗）；`dayCycle` 加 2 個（別的帳號拒絕時不提示、只有重畫出錯時不提示），storage mock 補上 `getUser`（之前缺它，呼叫丟錯被唯一的 catch 接住，「只是被拒絕」的測試數到的是錯的提示），並檢查空間不足提示的文字。變異測試 4 種都抓到（不看這個頁面存的、不看日期、拉取不留回答、以 BUG-218 留下精力為條件）。
 
 - [x] **BUG-259** 個人資料整列上傳會把較早一天的 `morning_state` 寫回，BUG-257 之後它是每台推算精力的基準（#407 獨立 review P2-1 的剩餘部分與複審；2026-12-19；v1.42.93）
   - 問題：一台裝置在新的一天第一次從快取開機（`processYesterdayStreak` 存 user），或瀏覽器在背景還原分頁時，整列上傳它記憶體裡昨天的早晨狀態，蓋掉另一台今天早上的回答。其他裝置每次拉取都以昨天的基準推算精力，直到這台回答（可能數小時）；其中一台若在這段時間存了個人資料，會再推回去，錯到隔天，而 app 裡沒有其他地方能改早晨狀態。

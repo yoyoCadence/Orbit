@@ -97,11 +97,18 @@ function dailyPlanDate() {
  * awaits, the reset having run since), or pulled along with the profile of the
  * device that answered. Otherwise the row leaves morning_state out and the
  * server keeps its own (a new row takes the column's default, 'normal').
+ * BUG-260 (#408 review): or one this page saved today's reset for, stored or
+ * not: with storage full the energy is not stored but still uploaded
+ * (saveEnergy), and the answer saved with it must go too.
  */
 function holdsTodaysMorningState(ownerId, user) {
   if (!ownerId || (get('user')?.id ?? null) !== ownerId) return false;
-  return get('energy')?.lastResetDate === effectiveToday(user?.newDayHour ?? 5);
+  const today = effectiveToday(user?.newDayHour ?? 5);
+  return get('energy')?.lastResetDate === today || _resetDateSavedHere.get(ownerId) === today;
 }
+
+/** BUG-260: ownerId -> the `lastResetDate` of the energy this page last saved for them. */
+const _resetDateSavedHere = new Map();
 
 function createPendingSnapshot(ownerId, value) {
   return {
@@ -2665,6 +2672,19 @@ export const db = {
     if (canonicalUser) {
       canonicalUser.totalXP = pulledTotalXP(userId, canonicalUser.totalXP, queriedXp, cacheIsOwners ? get('user') : null);
     }
+    // BUG-218: energy used here while the pull ran, or still waiting to
+    // upload, stays as it is here; its upload brings the server up to date.
+    const keepsCachedEnergy = cacheIsOwners && energyChangedDuringPull(userId, queriedEnergy, get('energy'));
+    // BUG-260 (#408 review): a morning answer given while the pull ran stays
+    // too. The pulled state is the one the server held before it; written
+    // over the answer, with today's reset kept above, BUG-259 sent it back on
+    // this page's next profile save. Only an answer given since the pull
+    // began: one waiting from before went up first (syncProfile above), and
+    // another device's later answer, pulled, is not undone.
+    const answeredDuringPull = cacheIsOwners && localUser?.id === userId
+      && typeof get('user')?.morningState === 'string'
+      && get('user').morningState !== localUser?.morningState;
+    if (canonicalUser && answeredDuringPull) canonicalUser.morningState = get('user').morningState;
     const replacing = !cacheIsOwners;
     if (replacing) ACCOUNT_CACHE_KEYS.forEach(remove);
     const stored = [
@@ -2674,9 +2694,6 @@ export const db = {
     ];
     // Sent below; those added while the pull ran are being sent by their save.
     saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
-    // BUG-218: energy used here while the pull ran, or still waiting to
-    // upload, stays as it is here; its upload brings the server up to date.
-    const keepsCachedEnergy = cacheIsOwners && energyChangedDuringPull(userId, queriedEnergy, get('energy'));
     if (!keepsCachedEnergy && canonicalEnergy) stored.push(set('energy', canonicalEnergy));
     const notStored = replacing && stored.includes(false);
     if (notStored) {
@@ -3496,7 +3513,10 @@ export const storage = {
     const ownerId = get('user')?.id;
     const mark = ownerId ? nextSavedMark(ENERGY_SYNC_PENDING_KEY, ownerId) : null;   // BUG-238
     const saved = set('energy', e);
-    if (ownerId) markEnergySavedHere(ownerId);
+    if (ownerId) {
+      markEnergySavedHere(ownerId);
+      _resetDateSavedHere.set(ownerId, e?.lastResetDate ?? '');   // BUG-260
+    }
     if (!ownerId) return saved;
     const { key: pendingKey, pending } = writeEnergySnapshot(ownerId, e);
     recordSave(ENERGY_SYNC_PENDING_KEY, ownerId, mark,
