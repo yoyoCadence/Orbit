@@ -192,8 +192,9 @@
   - 套用後檢查：`select to_regclass('public.leaderboard_view');` 是 NULL；用 app 打開排行榜照常顯示。v1.41.18 之前的舊版 app 在更新前會顯示「無法載入排行榜」。
   - 套用後不要再執行 005、010、015、018（會重建 view，並拿到 anon 也能讀的預設權限）；真的執行了，再套一次 022。回滾：`tests/database/pro014e3.rollback.sql`（重建 018 的 view 與 015 的權限，需另行核准）。
 
-- [ ] **BUG-262A**（擁有者）在 production 套用 `pwa/db/023_energy_morning_state.sql`（BUG-262S 合併之後）
-  - 步驟與乾跑照 BUG-128A（`lock_timeout`），測試檔是 `tests/database/bug262.test.sql`；BUG-262S 的 PR 會寫出完整步驟。
+- [ ] **BUG-262A**（擁有者）在 production 套用 `pwa/db/023_energy_morning_state.sql`（BUG-262S，2026-12-19）
+  - 只在 `energy` 新增兩個可為 NULL、沒有預設值的欄位（`morning_state` 有 CHECK），不加 trigger、不改 policy 與權限，可重複執行；與 020～022 沒有依賴，誰先套都可以。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 023 的內容 ＋ `tests/database/bug262.test.sql` 從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的查詢，等待期間擋住精力的讀寫；逾時就失敗，稍後再試）。
+  - 套用後檢查：`select column_name from information_schema.columns where table_schema = 'public' and table_name = 'energy' and column_name like 'morning_state%';` 有兩列。回滾：`tests/database/bug262.rollback.sql`（需另行核准；client 會回到 PGRST204 的退路）。
   - 不套用的話：BUG-262C 不生效（退回現在的行為），BUG-262R 不能做。若不打算套用，告訴 agent，改為停止處理這一類（提案第 7 節第 11 點）。
 
 - [ ] **HW-112D** 佐證照片：擁有者驗收與後續評估（HW-112C1／C2a／C2b 已完成，見 Done）
@@ -329,15 +330,20 @@
 
 ## In Progress
 
-- [ ] **BUG-262S** `energy` 加 `morning_state`、`morning_state_on`（migration 023 與 `tests/database/bug262.test.sql`；[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.1、8 節）
-  - 兩欄可為 NULL、沒有預設值；`morning_state` 只能是 good／normal／tired；不加 trigger；RLS 與權限沿用 002。高風險變更：PR 說明風險，production 由擁有者套用（BUG-262A）。不升版。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-262S** `energy` 加 `morning_state`、`morning_state_on`（migration 023；[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.1 節；2026-12-19；不升版）
+  - 023：`morning_state text`（CHECK 只能是 good／normal／tired，NULL 可以）、`morning_state_on date`，都可為 NULL、沒有預設值，現有的列是 NULL（client 退回 `profiles.morning_state`，與之前相同）。`ADD COLUMN IF NOT EXISTS`，可重複執行；只改 catalog，不重寫表。
+  - RLS 與權限不變：沿用 002 的四個 owner-only policy，權限是整張表的。刻意不加 trigger（BUG-258 會讓時區不同的裝置每次拉取都再問，提案第 6 節）、不限制 `morning_state_on` 的範圍、不要求兩欄同時有值（client 讀取時比對日期）。
+  - 測試（`tests/database/bug262.test.sql`）：結構（型別、可為 NULL、沒有預設值、一個 CHECK、沒有 trigger、RLS 與四個只給 authenticated 的 policy）；本人以 client 的 upsert 寫回答與日期，三個值與 NULL 可以、其他值（含大小寫與空白不同的）被拒；還沒更新的 client 只送舊欄位時兩欄照舊；別人的列讀不到、改不到、不能以別人的 `user_id` upsert；anon 讀不到、改不到；再跑一次不會多一個 CHECK。
+    - 把 023 改壞時都失敗：拿掉 CHECK、加預設值、日期改成 text、日期 NOT NULL、加 FOR ALL policy、加 trigger、沒有 023。
+    - 本機演練：023 套用兩次、回滾兩次、回滾後再套用都成功（`tests/database/bug262.rollback.sql`）。全部資料庫測試 13 PASS、1 SKIP（pgTAP 沒有安裝）。
+  - client（BUG-262C）之後才會用到；這個 PR 不改 app。
 
 - [x] **BUG-262** 早晨的回答與當天的重置分在兩列：提案與 #410 獨立 review 的測試缺口（2026-12-19）
   - 提案：[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md)。BUG-259～261 三個 PR 都在推斷「這台的 `morning_state` 是不是今天的」，每一輪 review 都在新的邊界找到同一類的洞，根源是回答（個人資料那一列）和重置日期（精力那一列）不在同一次寫入。建議方案 D：`energy` 加 `morning_state`、`morning_state_on`，回答隨重置的那一列一起上傳；拉取進行中的回答由 BUG-218 既有的精力保護涵蓋；所有 client 更新後刪掉 BUG-259～261 的推斷（BUG-262R）。不選 RPC（之後的整列上傳仍會拆開兩列）、繼續補推斷（第四輪）、profile 加 trigger（仍是兩列，且過渡期舊版的回答存不上去）。
