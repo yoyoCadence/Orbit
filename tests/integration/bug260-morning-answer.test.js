@@ -451,4 +451,94 @@ describe('BUG-261 (#409 review): what counts as an answer, and an older reset pu
     expect(profileRows().at(-1)).toMatchObject({ morning_state: 'tired' });
     expect(server.profile.morning_state).toBe('tired');
   });
+
+  describe('BUG-263 (#410 review P3-1): this page\'s own answer of today', () => {
+    const unstorable = failing => {
+      const setItem = Storage.prototype.setItem;
+      return vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+        if (failing(key)) { const err = new Error('quota'); err.name = 'QuotaExceededError'; throw err; }
+        return setItem.call(this, key, value);
+      });
+    };
+    /** apply_xp_events answers once the returned promise's `resolve` is called. */
+    function holdXpCall() {
+      const xpAnswered = deferred();
+      mockRpc.mockImplementation((name, args) => (name === 'apply_xp_events'
+        ? xpAnswered.promise.then(() => ({ data: [{ total_xp: 105, applied: args?.events?.length ?? 0, duplicates: 0, rejected: 0 }], error: null }))
+        : Promise.resolve({ data: null, error: null })));
+      return xpAnswered;
+    }
+
+    it('nothing storable: an answer given during the pull, its profile row built after the pull wrote, keeps morning_state', async () => {
+      // BUG-218 sees no energy saved (its token cannot be stored either), so
+      // the pull writes the energy (not stored) and forgets this page's reset
+      // date (BUG-261); main before BUG-263 then left the answer out.
+      lsSet('user', user({ morningState: 'good' }));
+      lsSet('energy', energy(YESTERDAY));
+      server.profile.morning_state = 'good';
+      const done = await pullAnswerHeld();
+      const full = unstorable(() => true);
+      recordXpEvent(OWNER, 'task:bug263', 5);
+      const xpAnswered = holdXpCall();
+      storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
+      storage.saveEnergy(energy(TODAY, 75), OWNER);
+      await settle();
+      expect(energyRows().at(-1)).toMatchObject({ last_reset_date: TODAY });
+      expect(profileRows()).toHaveLength(0);   // waiting on the XP call
+
+      await done();
+      xpAnswered.resolve();
+      await settle();
+      full.mockRestore();
+
+      expect(profileRows().at(-1)).toMatchObject({ morning_state: 'tired' });
+      expect(server.profile.morning_state).toBe('tired');
+    });
+
+    it('this page\'s answer from yesterday, the same state, does not pass for today', async () => {
+      vi.setSystemTime(new Date(2026, 6, 16, 12, 0, 0));
+      lsSet('user', user({ morningState: 'good' }));
+      lsSet('energy', energy('2026-07-15'));
+      storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
+      storage.saveEnergy(energy(YESTERDAY, 75), OWNER);
+      await settle();
+      expect(server.profile.morning_state).toBe('tired');
+
+      // Today: another device answered normal; this page, not asked yet and
+      // with its user and energy unstorable, saves its profile.
+      vi.setSystemTime(new Date(2026, 6, 17, 12, 0, 0));
+      server.profile = { ...server.profile, morning_state: 'normal' };
+      const full = unstorable(key => key === `${PREFIX}user` || key === `${PREFIX}energy`);
+      storage.saveUser({ ...storage.getUser(), totalXP: 110 }, OWNER);
+      await settle();
+      full.mockRestore();
+
+      expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
+      expect(server.profile.morning_state).toBe('normal');
+    });
+
+    it('a state this page pulled, not its answer, does not pass with storage full', async () => {
+      // This page answered tired today; its own pull then brought another
+      // device's later answer (normal) and an older reset, none of it stored.
+      lsSet('user', user({ morningState: 'good' }));
+      lsSet('energy', energy(YESTERDAY));
+      storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
+      storage.saveEnergy(energy(TODAY, 75), OWNER);
+      await settle();
+      server.profile = { ...server.profile, morning_state: 'normal' };
+      server.energy = { ...server.energy, last_reset_date: YESTERDAY, current_energy: 50 };
+      await db.loadFromRemote(OWNER);
+      expect(storage.getUser().morningState).toBe('normal');
+
+      // Its profile goes up again with the pulled state, the reset date forgotten.
+      const full = unstorable(key => key === `${PREFIX}user` || key === `${PREFIX}energy`);
+      server.profile = { ...server.profile, morning_state: 'good' };
+      storage.saveUser({ ...storage.getUser(), totalXP: 110 }, OWNER);
+      await settle();
+      full.mockRestore();
+
+      expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
+      expect(server.profile.morning_state).toBe('good');
+    });
+  });
 });
