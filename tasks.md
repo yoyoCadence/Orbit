@@ -180,9 +180,6 @@
 
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
-- [ ] **BUG-262S** `energy` 加 `morning_state`、`morning_state_on`（migration 023 與 `tests/database/bug262.test.sql`；[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.1、8 節）
-  - 兩欄可為 NULL、沒有預設值；`morning_state` 只能是 good／normal／tired；不加 trigger；RLS 與權限沿用 002。高風險變更：PR 說明風險，production 由擁有者套用（BUG-262A）。不升版。
-
 - [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
   - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
   - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
@@ -196,8 +193,9 @@
   - 套用後檢查：`select to_regclass('public.leaderboard_view');` 是 NULL；用 app 打開排行榜照常顯示。v1.41.18 之前的舊版 app 在更新前會顯示「無法載入排行榜」。
   - 套用後不要再執行 005、010、015、018（會重建 view，並拿到 anon 也能讀的預設權限）；真的執行了，再套一次 022。回滾：`tests/database/pro014e3.rollback.sql`（重建 018 的 view 與 015 的權限，需另行核准）。
 
-- [ ] **BUG-262A**（擁有者）在 production 套用 `pwa/db/023_energy_morning_state.sql`（BUG-262S 合併之後）
-  - 步驟與乾跑照 BUG-128A（`lock_timeout`），測試檔是 `tests/database/bug262.test.sql`；BUG-262S 的 PR 會寫出完整步驟。
+- [ ] **BUG-262A**（擁有者）在 production 套用 `pwa/db/023_energy_morning_state.sql`（BUG-262S，2026-12-19）
+  - 只在 `energy` 新增兩個可為 NULL、沒有預設值的欄位（`morning_state` 有 CHECK），不加 trigger、不改 policy 與權限，可重複執行；與 020～022 沒有依賴，誰先套都可以。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 023 的內容 ＋ `tests/database/bug262.test.sql` 從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的查詢，等待期間擋住精力的讀寫；逾時就失敗，稍後再試）。
+  - 套用後檢查：`select column_name from information_schema.columns where table_schema = 'public' and table_name = 'energy' and column_name like 'morning_state%';` 有兩列。回滾：`tests/database/bug262.rollback.sql`（需另行核准；client 會回到 PGRST204 的退路）。
   - 不套用的話：BUG-262C 與 BUG-262R 都不做，提案第 2 節的 1～4 留著（窄、只影響顯示）。現在已停止為這一類補推斷（BUG-263，提案第 7 節第 11 點）。
 
 - [ ] **HW-112D** 佐證照片：擁有者驗收與後續評估（HW-112C1／C2a／C2b 已完成，見 Done）
@@ -339,6 +337,19 @@
 ---
 
 ## Done
+
+- [x] **BUG-262S** `energy` 加 `morning_state`、`morning_state_on`（migration 023；[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.1 節；2026-12-19；不升版）
+  - 023：`morning_state text`（CHECK 只能是 good／normal／tired，NULL 可以）、`morning_state_on date`，都可為 NULL、沒有預設值，現有的列是 NULL（client 退回 `profiles.morning_state`，與之前相同）。`ADD COLUMN IF NOT EXISTS`，可重複執行；不重寫表（CHECK 會掃描整張表驗證一次，每個帳號一列）。
+  - RLS 與權限不變：沿用 002 的四個 owner-only policy，權限是整張表的。刻意不加 trigger（擋住較舊日期的 BUG-258 trigger 會把錯的未來日期固定住，提案第 6 節）、不限制 `morning_state_on` 的範圍、不要求兩欄同時有值（client 讀取時比對日期）。
+  - 測試（`tests/database/bug262.test.sql`）：結構（型別、可為 NULL、沒有預設值、一個 CHECK、沒有 trigger、RLS 與四個只給 authenticated 的 policy）；本人以 client 的 upsert 寫回答與日期，三個值與 NULL 可以、其他值（含大小寫與空白不同的）被拒；還沒更新的 client 只送舊欄位時兩欄照舊；別人的列讀不到、改不到、不能以別人的 `user_id` upsert；anon 讀不到、改不到；再跑一次不會多一個 CHECK。
+    - 把 023 改壞時都失敗：拿掉 CHECK、加預設值、日期改成 text、日期 NOT NULL、加 FOR ALL policy、加 trigger、沒有 023。
+    - 本機演練：023 套用兩次、回滾兩次、回滾後再套用都成功（`tests/database/bug262.rollback.sql`）。全部資料庫測試 13 PASS、1 SKIP（pgTAP 沒有安裝）。
+  - client（BUG-262C）之後才會用到；這個 PR 不改 app。
+- [x] **BUG-264** #412 review 的 P3（2026-12-19；只改測試與文件，不升版）
+  - P3-1：回答紀錄的「今天」是有效日（`newDayHour`），之前沒有測試；把記錄的日期改成固定 `newDayHour` 5 或日曆日都會過。補上：`newDayHour` 8，06:00 回答（有效日是前一天），09:00 另一台回答了，這個頁面存個人資料時不帶 `morning_state`。上面兩種改壞的寫法都失敗。
+  - P3-2：一個 main 之前不會送的情況寫進提案第 7 節第 12 點：user 與精力都寫不進去，而且快取裡舊的狀態剛好等於這個頁面今天的回答時，另一台之後的回答會被這個頁面的回答蓋掉（與 7c43bef 相同，後寫者勝）。接受，不修。
+  - P3-3：BUG-263 第三個測試的名稱與註解不準（寫不進去是在拉取之後才設，拉到的重置日期有存進去）；第二個測試不需要寫不進去。改名稱與註解，拿掉多餘的設定；拿掉「日期」或「狀態」的比對時仍各自有測試失敗。
+  - P3-4：提案第 7 節第 11 點「S 已經寫好」在 #412 時不成立，改成「S 成本低，先做（BUG-262S）」。
 
 - [x] **BUG-263** #411 獨立 review 的 P3：現在選 E、修 BUG-261 的退步、提案的更正（2026-12-19；v1.42.96）
   - P3-1（結論）：BUG-262 提案第 7 節第 11 點寫了「擁有者近期不會套用 migration 時應選 E」，020～022 都還沒套用，條件現在就成立，提案卻引 BUG-207S／C 的先例照 D 實作。改成：現在選 E，停止為這一類補推斷；D 留作設計，順序 S → A → C，BUG-262C 移到 Backlog、BUG-262A 之後才做（不在 023 套用之前上線：每次開啟多一次 PGRST204 的退路，沒有收益）。BUG-262S 照做（成本低，讓擁有者可以和 020～022 一起套用）。
