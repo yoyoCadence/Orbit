@@ -1538,7 +1538,8 @@ describe('db.loadFromRemote()', () => {
     mockGetSession.mockResolvedValue({ data: { session: FAKE_SESSION } });
     recordSessionDeletion('user-abc', 's1', '2026-04-13T11:00:00.000Z');
 
-    await db.loadFromRemote('user-abc');
+    const { backfilled } = await db.loadFromRemote('user-abc');
+    await backfilled;                                        // BUG-255: the deletes settle with it
 
     expect(lsGet('sessions')).toEqual([]);
     expect(loadSessionDeletionLog('user-abc').s1.remoteConfirmedAt).toBeTruthy();

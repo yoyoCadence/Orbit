@@ -538,16 +538,19 @@ describe('a pull that stops before it writes (the account changed)', () => {
   it('one it queued that another tab\'s pull uploads before this one writes: not sent again', async () => {
     localStorage.removeItem(`${PREFIX}sessionSyncCutover:v1.21:${OWNER}`);
     lsSet('sessions', [makeSession({ id: 'legacy' })]);
-    // An undo still to confirm: the pull retries its delete before it writes.
-    recordSessionDeletion(OWNER, 'undone', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
-    server.holdDelete = deferred();
+    server.holdAnswer = deferred();
     const pull = db.loadFromRemote(OWNER);
-    await vi.waitFor(() => expect(server.deleting).toBe(true));
-    expect(ids(lsGet(PENDING)?.value)).toEqual(['legacy']);              // queued
+    await vi.waitFor(() => expect(server.queried).toBe(true));
+    // Held at its account check right before it writes (BUG-255: no delete
+    // holds the pull before the write any more).
+    const ownerCheck = deferred();
+    mockGetSession.mockImplementation(() => ownerCheck.promise);
+    server.holdAnswer.resolve();
+    await vi.waitFor(() => expect(ids(lsGet(PENDING)?.value)).toEqual(['legacy']));   // queued
     // The other tab's pull sent it, and it was confirmed (clearSessionSyncPending).
     server.rows.set('legacy', serverRow('legacy'));
     localStorage.removeItem(`${PREFIX}${PENDING}`);
-    server.holdDelete.resolve();
+    ownerCheck.resolve({ data: { session: { user: { id: OWNER } } } });
     await pull;
     await flush();
 
@@ -980,7 +983,7 @@ describe('BUG-252 (#384 review): a sync that leaves an undone session\'s delete 
     expect(server.deletes).toEqual([]);
     expect(sync.summary.deletions).toBe(1);
     server.insertMode = 'ok';
-    await db.loadFromRemote(OWNER);
+    await (await db.loadFromRemote(OWNER)).backfilled;       // BUG-255: the deletes settle with it
     expect(server.deletes).toEqual(['s1']);
     expect(storage.getPendingSyncSummary(OWNER).deletions).toBe(0);
   });
@@ -996,7 +999,7 @@ describe('BUG-252 (#384 review): a sync that leaves an undone session\'s delete 
     await sync.done;                                       // `backfilled` does not reject
     expect(server.deletes).toEqual(['s1']);
     expect(sync.summary.deletions).toBe(1);
-    expect(console.warn).toHaveBeenCalledWith('Could not delete an undone session after its upload:', expect.any(Error));
+    expect(console.warn).toHaveBeenCalledWith('Could not delete an undone session:', expect.any(Error));
   });
 
   it('an upload whose handling threw (the cache not a list) does not stop the undo\'s delete', async () => {
