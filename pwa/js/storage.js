@@ -38,6 +38,8 @@ const ENERGY_SYNC_PENDING_KEY = 'energySyncPending';
 // (any tab), per owner. A pull's own write leaves it, so a pull tells a save
 // made here from another pull's write of an older or newer answer.
 const ENERGY_SAVED_HERE_KEY = 'energySavedHere';
+// BUG-260 (#409 review): likewise for a save that changes the morning state.
+const MORNING_ANSWER_SAVED_HERE_KEY = 'morningAnswerSavedHere';
 const SESSION_SYNC_PENDING_KEY = 'sessionSyncPending';
 const TASK_SYNC_PENDING_KEY = 'taskSyncPending';
 // BUG-231: deletes a save could not record in the pending snapshot (see
@@ -97,11 +99,18 @@ function dailyPlanDate() {
  * awaits, the reset having run since), or pulled along with the profile of the
  * device that answered. Otherwise the row leaves morning_state out and the
  * server keeps its own (a new row takes the column's default, 'normal').
+ * BUG-260 (#408 review): or one this page saved today's reset for, stored or
+ * not: with storage full the energy is not stored but still uploaded
+ * (saveEnergy), and the answer saved with it must go too.
  */
 function holdsTodaysMorningState(ownerId, user) {
   if (!ownerId || (get('user')?.id ?? null) !== ownerId) return false;
-  return get('energy')?.lastResetDate === effectiveToday(user?.newDayHour ?? 5);
+  const today = effectiveToday(user?.newDayHour ?? 5);
+  return get('energy')?.lastResetDate === today || _resetDateSavedHere.get(ownerId) === today;
 }
+
+/** BUG-260: ownerId -> the `lastResetDate` of the energy this page last saved for them. */
+const _resetDateSavedHere = new Map();
 
 function createPendingSnapshot(ownerId, value) {
   return {
@@ -900,6 +909,41 @@ function markEnergySavedHere(ownerId) {
 
 /** The owner's last energy-save token on this device; null before any. */
 const energySavedHere = ownerId => get(ownerSyncPendingKey(ENERGY_SAVED_HERE_KEY, ownerId)) ?? null;
+
+/** BUG-260: ownerId -> this page's last morning-answer record (kept when the stored one cannot be written). */
+const _morningAnswersSavedHere = new Map();
+
+/**
+ * BUG-260 (#409 review): records that this device (any tab) saved a change to
+ * the owner's morning state, and the answer: `{ token, morningState, at }`.
+ * A pull's own write of the user leaves it, so a pull tells an answer given
+ * here from another tab's pull writing the answer it read, older or newer
+ * than its own. The answer is kept with it, not read back from the cached
+ * user: with storage full that write may have failed (#409 review).
+ */
+function markMorningAnswerSavedHere(ownerId, morningState) {
+  const record = { token: uid(), morningState, at: Date.now() };
+  _morningAnswersSavedHere.set(ownerId, record);
+  const key = ownerSyncPendingKey(MORNING_ANSWER_SAVED_HERE_KEY, ownerId);
+  if (key) set(key, record);
+}
+
+/** The owner's morning-answer records: the stored one (any tab's) and this page's. */
+const morningAnswersSavedHere = ownerId => ({
+  stored: get(ownerSyncPendingKey(MORNING_ANSWER_SAVED_HERE_KEY, ownerId)) ?? null,
+  page: _morningAnswersSavedHere.get(ownerId) ?? null,
+});
+
+/** The latest morning answer saved on this device since `start` (morningAnswersSavedHere), or null. */
+function morningAnswerSince(ownerId, start) {
+  const now = morningAnswersSavedHere(ownerId);
+  const changed = [[now.stored, start.stored], [now.page, start.page]]
+    .filter(([record, before]) => record && typeof record === 'object'
+      && typeof record.morningState === 'string' && record.token !== before?.token)
+    .map(([record]) => record);
+  if (!changed.length) return null;
+  return changed.reduce((latest, record) => ((record.at ?? 0) > (latest.at ?? 0) ? record : latest)).morningState;
+}
 
 /** The owner's energy waits to upload: its pending snapshot is stored. */
 const energyWaiting = ownerId => loadOwnerPendingSnapshot(ENERGY_SYNC_PENDING_KEY, ownerId).snapshot?.ownerId === ownerId;
@@ -2238,6 +2282,7 @@ export const db = {
 
     // Push any locally pending changes before overwriting with remote data
     const localUser = get('user');
+    const answersAtStart = morningAnswersSavedHere(userId);   // BUG-260
     const {
       key: pendingProfileKey,
       snapshot: storedProfile,
@@ -2665,6 +2710,19 @@ export const db = {
     if (canonicalUser) {
       canonicalUser.totalXP = pulledTotalXP(userId, canonicalUser.totalXP, queriedXp, cacheIsOwners ? get('user') : null);
     }
+    // BUG-218: energy used here while the pull ran, or still waiting to
+    // upload, stays as it is here; its upload brings the server up to date.
+    const keepsCachedEnergy = cacheIsOwners && energyChangedDuringPull(userId, queriedEnergy, get('energy'));
+    // BUG-260 (#408 review): a morning answer given while the pull ran stays
+    // too. The pulled state is the one the server held before it; written
+    // over the answer, with today's reset kept above, BUG-259 sent it back on
+    // this page's next profile save. Only an answer given on this device
+    // since the pull began: one waiting from before went up first
+    // (syncProfile above), another device's later answer, pulled, is not
+    // undone, and another tab's pull writing the state it read is no answer
+    // (#409 review).
+    const answerDuringPull = cacheIsOwners ? morningAnswerSince(userId, answersAtStart) : null;
+    if (canonicalUser && answerDuringPull) canonicalUser.morningState = answerDuringPull;
     const replacing = !cacheIsOwners;
     if (replacing) ACCOUNT_CACHE_KEYS.forEach(remove);
     const stored = [
@@ -2674,9 +2732,6 @@ export const db = {
     ];
     // Sent below; those added while the pull ran are being sent by their save.
     saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
-    // BUG-218: energy used here while the pull ran, or still waiting to
-    // upload, stays as it is here; its upload brings the server up to date.
-    const keepsCachedEnergy = cacheIsOwners && energyChangedDuringPull(userId, queriedEnergy, get('energy'));
     if (!keepsCachedEnergy && canonicalEnergy) stored.push(set('energy', canonicalEnergy));
     const notStored = replacing && stored.includes(false);
     if (notStored) {
@@ -3150,9 +3205,13 @@ export const storage = {
     // uploads them under it), and the stored account's own saves are refused.
     if (refusesStoredOwner(expectedOwnerId, 'user')) return false;
     const mark = u?.id ? nextSavedMark(PROFILE_SYNC_PENDING_KEY, u.id) : null;   // BUG-238
+    const storedUser = get('user');
     const saved = set('user', u);
     const ownerId = u?.id;
     if (!ownerId) return saved;
+    // BUG-260 (#409 review): a pull running now keeps this answer.
+    if (storedUser?.id === ownerId && typeof u.morningState === 'string'
+      && u.morningState !== storedUser.morningState) markMorningAnswerSavedHere(ownerId, u.morningState);
     const { key: pendingKey, pending } = writeProfileSnapshot(ownerId, u);
     recordSave(PROFILE_SYNC_PENDING_KEY, ownerId, mark,
       { cacheKey: 'user', cached: u, snapshotKey: pendingKey, snapshot: pending });
@@ -3496,7 +3555,10 @@ export const storage = {
     const ownerId = get('user')?.id;
     const mark = ownerId ? nextSavedMark(ENERGY_SYNC_PENDING_KEY, ownerId) : null;   // BUG-238
     const saved = set('energy', e);
-    if (ownerId) markEnergySavedHere(ownerId);
+    if (ownerId) {
+      markEnergySavedHere(ownerId);
+      _resetDateSavedHere.set(ownerId, e?.lastResetDate ?? '');   // BUG-260
+    }
     if (!ownerId) return saved;
     const { key: pendingKey, pending } = writeEnergySnapshot(ownerId, e);
     recordSave(ENERGY_SYNC_PENDING_KEY, ownerId, mark,

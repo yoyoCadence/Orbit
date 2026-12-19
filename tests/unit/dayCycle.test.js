@@ -24,6 +24,10 @@ const storageMock = vi.hoisted(() => ({
   isProUser:  vi.fn(() => false),
   // BUG-257: the stored sessions the morning reset counts (none here).
   getSessions: vi.fn(() => []),
+  // BUG-260: the handler asks who the stored account is when a save is refused.
+  // Missing, the call threw and the old single catch showed its toast, so the
+  // "merely rejected" test below counted the wrong toast.
+  getUser: vi.fn(() => ({ id: 'u1' })),
 }));
 const toastMock = vi.hoisted(() => vi.fn());
 const renderPageMock = vi.hoisted(() => vi.fn());
@@ -89,6 +93,9 @@ beforeEach(() => {
   storageMock.saveEnergy.mockReturnValue(true);
   // clearAllMocks keeps a mockReturnValue: one test's sessions must not leak.
   storageMock.getSessions.mockReturnValue([]);
+  storageMock.getUser.mockReturnValue({ id: 'u1' });
+  renderPageMock.mockImplementation(() => {});
+  updateHeaderMock.mockImplementation(() => {});
   seedSignedInUser();
 });
 
@@ -190,6 +197,37 @@ describe('showMorningModal', () => {
     // Energy still advances in memory so the app stays usable this session.
     expect(state.energy.lastResetDate).not.toBe(YESTERDAY);
     expect(toastMock).toHaveBeenCalledTimes(1);
+    expect(toastMock).toHaveBeenCalledWith('今日狀態已套用，但無法存到這台裝置（空間不足）');
+  });
+
+  it('leaves a refusal for another stored account to that page\'s own toast', () => {
+    // BUG-225: another tab switched the stored account; not storage full.
+    storageMock.saveUser.mockReturnValue(false);
+    storageMock.getUser.mockReturnValue({ id: 'u2' });
+
+    showMorningModal();
+    clickState('normal');
+
+    expect(document.querySelectorAll('#morning-modal')).toHaveLength(0);
+    expect(toastMock).not.toHaveBeenCalled();
+  });
+
+  it('does not say the answer failed to save when only drawing the page fails', () => {
+    // BUG-260 (#408 review): the answer and today's energy were saved; one
+    // catch for both told the user to answer again for a render error.
+    renderPageMock.mockImplementation(() => { throw new Error('render'); });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    showMorningModal();
+    clickState('tired');
+
+    expect(document.querySelectorAll('#morning-modal')).toHaveLength(0);
+    expect(storageMock.saveUser).toHaveBeenCalledTimes(1);
+    expect(storageMock.saveEnergy).toHaveBeenCalledTimes(1);
+    expect(state.energy.lastResetDate).toBe(TODAY);
+    expect(toastMock).not.toHaveBeenCalled();
+    expect(errSpy).toHaveBeenCalled();
+    errSpy.mockRestore();
   });
 
   it('closes without throwing when the session ended while it was open', () => {

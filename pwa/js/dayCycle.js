@@ -412,26 +412,33 @@ export function showMorningModal() {
       // hiding #main-app never removed it). Nothing left to record.
       if (!state.user) return;
 
+      let savedUser;
       try {
         state.user.morningState = ms;
-        const savedUser = storage.saveUser(state.user, state.user?.id ?? null);
+        savedUser = storage.saveUser(state.user, state.user?.id ?? null);
         resetEnergyIfNewDay(ms);
         rebaseEnergyOnMorningAnswer(ms);
-        // BUG-225: refused (another tab switched the stored account) is said
-        // by the page's own toast, not as storage full.
-        if (savedUser === false && (storage.getUser()?.id ?? null) === (state.user?.id ?? null)) {
-          showToast('今日狀態已套用，但無法存到這台裝置（空間不足）');
-        }
-        // resetEnergyIfNewDay just changed the energy value; without this the
-        // header kept showing yesterday's number until some later action
-        // happened to refresh it.
-        updateHeader();
-        renderPage(currentHash());
       } catch (err) {
         console.error('Morning state could not be applied:', err);
         // BUG-259 (#407 review): no setting changes it; asked again on the next
         // launch while today's reset is not stored (energy.lastResetDate).
         showToast('今日狀態儲存失敗；重新開啟 app 時若再詢問，請再選一次');
+        return;
+      }
+      // BUG-225: refused (another tab switched the stored account) is said
+      // by the page's own toast, not as storage full.
+      if (savedUser === false && (storage.getUser()?.id ?? null) === (state.user?.id ?? null)) {
+        showToast('今日狀態已套用，但無法存到這台裝置（空間不足）');
+      }
+      // resetEnergyIfNewDay just changed the energy value; without this the
+      // header kept showing yesterday's number until some later action
+      // happened to refresh it. BUG-260 (#408 review): drawing it failing is
+      // not the answer failing to be saved, which the toast above said.
+      try {
+        updateHeader();
+        renderPage(currentHash());
+      } catch (err) {
+        console.error('Morning state applied; the page could not be redrawn:', err);
       }
     });
   });
