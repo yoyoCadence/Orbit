@@ -109,7 +109,12 @@ function holdsTodaysMorningState(ownerId, user) {
   return get('energy')?.lastResetDate === today || _resetDateSavedHere.get(ownerId) === today;
 }
 
-/** BUG-260: ownerId -> the `lastResetDate` of the energy this page last saved for them. */
+/**
+ * BUG-260: ownerId -> the `lastResetDate` of the energy this page last saved
+ * for them; BUG-261 (#409 review): or wrote from a pull. An older reset a pull
+ * brought (an older client wrote yesterday's row back) replaces today's, as in
+ * the cache: the answer saved with today's no longer goes up as today's.
+ */
 const _resetDateSavedHere = new Map();
 
 function createPendingSnapshot(ownerId, value) {
@@ -914,12 +919,16 @@ const energySavedHere = ownerId => get(ownerSyncPendingKey(ENERGY_SAVED_HERE_KEY
 const _morningAnswersSavedHere = new Map();
 
 /**
- * BUG-260 (#409 review): records that this device (any tab) saved a change to
- * the owner's morning state, and the answer: `{ token, morningState, at }`.
+ * BUG-260 (#409 review): records that this device (any tab) saved a morning
+ * answer for the owner, and the answer: `{ token, morningState, at }`.
  * A pull's own write of the user leaves it, so a pull tells an answer given
  * here from another tab's pull writing the answer it read, older or newer
  * than its own. The answer is kept with it, not read back from the cached
  * user: with storage full that write may have failed (#409 review).
+ * BUG-261 (#409 review): only the morning modal's save records one
+ * (`saveUser(…, { morningAnswer: true })`). Inferred from a change to the
+ * stored state, an answer the same as yesterday's was not recorded, and a
+ * tab still holding yesterday's user recorded its old state as an answer.
  */
 function markMorningAnswerSavedHere(ownerId, morningState) {
   const record = { token: uid(), morningState, at: Date.now() };
@@ -2732,7 +2741,11 @@ export const db = {
     ];
     // Sent below; those added while the pull ran are being sent by their save.
     saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
-    if (!keepsCachedEnergy && canonicalEnergy) stored.push(set('energy', canonicalEnergy));
+    if (!keepsCachedEnergy && canonicalEnergy) {
+      stored.push(set('energy', canonicalEnergy));
+      // BUG-261 (#409 review): the reset this page now holds is the pulled one.
+      _resetDateSavedHere.set(userId, canonicalEnergy.lastResetDate ?? '');
+    }
     const notStored = replacing && stored.includes(false);
     if (notStored) {
       ACCOUNT_CACHE_KEYS.forEach(remove);
@@ -3195,10 +3208,13 @@ export const storage = {
   /**
    * @param {string|null} [expectedOwnerId] the account the user in memory belongs
    *   to (null for a guest's); refused when the stored user is another's (BUG-225)
+   * @param {{ morningAnswer?: boolean }} [options] `morningAnswer`: this save
+   *   is the morning modal's answer (`u.morningState`); a pull running now
+   *   keeps it (BUG-260, BUG-261).
    * @returns {boolean} whether the local write succeeded (see `set`); false
    *   when refused.
    */
-  saveUser:   (u, expectedOwnerId) => {
+  saveUser:   (u, expectedOwnerId, { morningAnswer = false } = {}) => {
     // BUG-225: a window that still holds another account (or a guest) would
     // put its user over the stored one: the stored account's cached sessions,
     // marked to upload, would then be read as that user's (its next pull
@@ -3210,8 +3226,9 @@ export const storage = {
     const ownerId = u?.id;
     if (!ownerId) return saved;
     // BUG-260 (#409 review): a pull running now keeps this answer.
-    if (storedUser?.id === ownerId && typeof u.morningState === 'string'
-      && u.morningState !== storedUser.morningState) markMorningAnswerSavedHere(ownerId, u.morningState);
+    if (morningAnswer && storedUser?.id === ownerId && typeof u.morningState === 'string') {
+      markMorningAnswerSavedHere(ownerId, u.morningState);
+    }
     const { key: pendingKey, pending } = writeProfileSnapshot(ownerId, u);
     recordSave(PROFILE_SYNC_PENDING_KEY, ownerId, mark,
       { cacheKey: 'user', cached: u, snapshotKey: pendingKey, snapshot: pending });

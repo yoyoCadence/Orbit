@@ -415,7 +415,8 @@ export function showMorningModal() {
       let savedUser;
       try {
         state.user.morningState = ms;
-        savedUser = storage.saveUser(state.user, state.user?.id ?? null);
+        // BUG-261: marked as the answer, so a pull running now keeps it.
+        savedUser = storage.saveUser(state.user, state.user?.id ?? null, { morningAnswer: true });
         resetEnergyIfNewDay(ms);
         rebaseEnergyOnMorningAnswer(ms);
       } catch (err) {

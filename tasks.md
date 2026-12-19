@@ -316,15 +316,24 @@
 
 ## In Progress
 
-- [ ] **BUG-261** #409 獨立 review 的 P3：早晨的回答改由早晨視窗明確記錄、拉取帶來較舊的重置時不再放行、補測試缺口
-  - In progress.
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-261** #409 獨立 review 的 P3：早晨的回答改由早晨視窗明確記錄、拉取帶來較舊的重置時不再放行、補測試缺口（2026-12-19；v1.42.95）
+  - P3-2：BUG-260 從「`saveUser` 改變了存著的早晨狀態」推斷這是回答，記下紀錄讓進行中的拉取留著它。推斷有兩種錯：
+    - 和這台快取裡昨天的狀態相同的回答（連兩天選同一個）不記，拉取把另一台的狀態寫回，下一次存個人資料再當作今天的推上去（之前就有，BUG-260 沒涵蓋）。
+    - 記憶體還是昨天的分頁在拉取進行中存 user（完成任務）會記，這個分頁的拉取把那個分頁昨天的狀態當作回答留著，再由 BUG-260 的重置日期送出（BUG-260 造成）。
+    - 修正：`saveUser(u, ownerId, { morningAnswer: true })`，只有早晨視窗傳這個選項；其他存檔不記。
+  - P3-1：`_resetDateSavedHere` 只在 `saveEnergy` 時更新。拉取寫入較舊的重置（舊版 client 把昨天的那一列寫回，BUG-258）之後，它仍是今天，閘門照樣放行，把拉到的舊狀態送上去，蓋掉另一台較晚的回答（#408 會拿掉）。現在拉取寫入精力時也記下它的 `lastResetDate`。
+  - P3-3：補測試缺口。
+    - 拉取開始之前的回答不算（拿掉紀錄的比較時沒有測試失敗）。
+    - 拉取進行中存檔但沒有回答時，拿拉到的狀態。
+    - BUG-260 新增的兩個「寫不進快取」測試，假 server 的值原本就是預期的回答，完全不留回答也會通過；改成別的值。
+  - 測試：`tests/integration/bug260-morning-answer.test.js` 的回答都改成傳 `morningAnswer`，另加 5 個（相同的回答仍是回答、停在昨天的分頁存 user 不算、拉取進行中存檔不改狀態時拿拉到的、拉取開始之前的回答不算、拉到較舊的重置後不帶）；main 上 3 個失敗。`dayCycle` 加 1 個（存回答時帶 `morningAnswer`，main 上失敗）。變異測試 5 種都抓到（不比紀錄、每次 `saveUser` 都記、改回推斷、拉取不記重置日期、拉取不留回答）。
 
 - [x] **BUG-260** #408 獨立 review 的 P3：空間不足時早晨的回答沒有上傳、拉取期間回答被拉到的舊狀態蓋掉、只有畫面出錯也說儲存失敗（2026-12-19；v1.42.94）
   - P3-1（BUG-259 造成的退步）：空間不足時 `saveEnergy` 存不進今天的重置，但照樣上傳今天的精力那一列；`holdsTodaysMorningState` 只看存著的精力（昨天），把回答的 `morning_state` 拿掉，server 變成今天的精力配舊的狀態。現在 `saveEnergy` 記下這個頁面為每個帳號最後存的 `lastResetDate`（`_resetDateSavedHere`，存進快取與否），是今天也算。

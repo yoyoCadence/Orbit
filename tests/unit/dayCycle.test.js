@@ -169,6 +169,14 @@ describe('showMorningModal', () => {
     expect(storageMock.saveEnergy).toHaveBeenCalledTimes(1);
   });
 
+  it('saves the answer marked as the answer (BUG-261)', () => {
+    showMorningModal();
+    clickState('tired');
+
+    expect(storageMock.saveUser).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'u1', morningState: 'tired' }), 'u1', { morningAnswer: true });
+  });
+
   it('closes and warns instead of freezing when localStorage is full', () => {
     // BUG-105 regression: set() used to throw QuotaExceededError straight out
     // of the handler, skipping modal.remove() and stranding the user.
