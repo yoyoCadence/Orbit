@@ -13,6 +13,7 @@ import {
 } from './engine.js';
 import { getLevelInfo, getDisplayTitle } from './leveling.js';
 import { uid } from './utils.js';
+import { deriveCurrentEnergy } from './energyFromSessions.js';
 import { eToday } from './dayCycle.js';
 import { renderPage, currentHash } from './router.js';
 import { showToast, showXPFloat, showLevelUp } from './ui/feedback.js';
@@ -196,6 +197,17 @@ function storedAccountIsAnother() {
   return true;
 }
 
+// BUG-257: the sessions energy is worked out from. The stored list, not this
+// page's: another tab's are only there (BUG-210). This page's change is applied
+// on top, for when the cache could not store it (storage full).
+function sessionsForEnergy({ added = null, removedId = null } = {}) {
+  const sessions = storage.getSessions().filter(session => session?.id !== removedId);
+  if (added && !sessions.some(session => session?.id === added.id)) sessions.push(added);
+  return sessions;
+}
+
+const energyOf = sessions => deriveCurrentEnergy(state.energy, sessions, state.user?.morningState);
+
 export function commitSession(session) {
   if (!session?.id || state.sessions.some(existing => existing.id === session.id)) {
     return false;
@@ -203,21 +215,30 @@ export function commitSession(session) {
   if (storedAccountIsAnother()) return false;
   const oldLevel = getLevelInfo(state.user.totalXP || 0).level;
 
-  const energyBefore = Number.isFinite(state.energy.currentEnergy)
+  // BUG-257: from the sessions since the morning reset (another device's and
+  // tab's included); null with no reset yet, then as before.
+  const derivedBefore = energyOf(sessionsForEnergy());
+  const derivedAfter = derivedBefore === null ? null : energyOf(sessionsForEnergy({ added: session }));
+  const energyBefore = derivedBefore ?? (Number.isFinite(state.energy.currentEnergy)
     ? state.energy.currentEnergy
-    : 0;
+    : 0);
   const maxEnergy = Number.isFinite(state.energy.maxEnergy)
     ? Math.max(0, state.energy.maxEnergy)
     : 100;
   let energyAfter = energyBefore;
-  if (session.energyCost > 0) {
-    energyAfter = Math.max(0, energyAfter - session.energyCost);
-  }
-  if (session.energyGain > 0) {
-    energyAfter = Math.min(maxEnergy, energyAfter + session.energyGain);
+  if (derivedAfter !== null) {
+    energyAfter = derivedAfter;
+  } else {
+    if (session.energyCost > 0) {
+      energyAfter = Math.max(0, energyAfter - session.energyCost);
+    }
+    if (session.energyGain > 0) {
+      energyAfter = Math.min(maxEnergy, energyAfter + session.energyGain);
+    }
   }
   // Local-only settlement metadata makes undo exact at clamp boundaries. It is
   // preserved by the local merge and intentionally omitted from DB field maps.
+  // BUG-257: undo works it out again instead; kept for a version before it.
   session._energyDeltaApplied = energyAfter - energyBefore;
 
   // Persist session
@@ -274,7 +295,11 @@ window.deleteSession = function (sessionId) {
   const undoXP = -(Number.isFinite(session.finalXP) ? session.finalXP : 0);
   const targetTotalXP = Math.max(0, (state.user.totalXP || 0) + undoXP);
   let targetEnergyCurrent = state.energy.currentEnergy;
-  if (Number.isFinite(session._energyDeltaApplied)) {
+  // BUG-257: as if it had never been done, from the sessions left.
+  const derivedTarget = energyOf(sessionsForEnergy({ removedId: sessionId }));
+  if (derivedTarget !== null) {
+    targetEnergyCurrent = derivedTarget;
+  } else if (Number.isFinite(session._energyDeltaApplied)) {
     targetEnergyCurrent = Math.min(
       state.energy.maxEnergy,
       Math.max(0, state.energy.currentEnergy - session._energyDeltaApplied),

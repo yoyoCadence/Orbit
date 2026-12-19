@@ -1,7 +1,7 @@
 // Service Worker
 // Bump CACHE version on every deploy: since INFRA-107 a new worker is the only
 // way new HTML and code reach users.
-const CACHE = 'orbit-v1.42.91';
+const CACHE = 'orbit-v1.42.92';
 
 const SHELL = [
   './',
@@ -22,6 +22,7 @@ const SHELL = [
   './js/leveling.js',
   './js/titleBreathing.js',
   './js/engine.js',
+  './js/energyFromSessions.js',
   './js/defaultTasks.js',
   './js/utils.js',
   './js/timeBand.js',

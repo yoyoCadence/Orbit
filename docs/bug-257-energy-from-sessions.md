@@ -1,6 +1,6 @@
 # BUG-257：精力由當天的 session 推算，不再信任整列覆寫的數字
 
-狀態：提案（2026-12-19）。依使用者「提案後 自我檢視 然後開始實作」與「核准項目先做建議的做法、在 PR 說明風險」，採第 3 節的方案 B，實作為 BUG-257C。**不改 schema，沒有 production 步驟。**
+狀態：提案（2026-12-19，#406）；實作 BUG-257C 完成（v1.42.92）。依使用者「提案後 自我檢視 然後開始實作」與「核准項目先做建議的做法、在 PR 說明風險」，採第 3 節的方案 B。**不改 schema，沒有 production 步驟。**
 
 ## 1. 問題
 
@@ -59,10 +59,11 @@ deriveCurrentEnergy(energy, sessions, morningState) → number | null
 
 | 時機 | 改成 |
 |------|------|
-| 完成（`commitSession`） | 把新的 session 放進清單後推算；`_energyDeltaApplied` 照舊記「顯示的精力改變了多少」（降版時舊版的撤銷仍讀得到） |
+| 完成（`commitSession`） | 把新的 session 放進清單後推算；`_energyDeltaApplied` 照舊記這一筆自己的影響（加入它之後的推算減加入之前的；降版時舊版的撤銷仍讀得到） |
 | 撤銷（`deleteSession`） | 拿掉那個 session 後推算，作為 `targetEnergyCurrent`（刪除紀錄照舊記下，降版與重播仍讀得到） |
 | 早晨重置（`resetEnergyIfNewDay`） | 設好 `lastResetDate` 之後推算（今天在重置之前完成的 session 也算進去，見第 5 節） |
-| 載入與每次同步之後：`refreshCanonicalStateAndReconcilePersonalSpaceV2`（個人空間 V2 的 controller，從 storage 重新讀 central state 的唯一入口；`app.js` 的 `loadStateFromStorage` 在重播撤銷之後呼叫它，設定頁的手動同步也直接呼叫它） | 推算；和快取的不同時寫回並上傳 |
+| 早晨視窗的回答（`showMorningModal`） | 重置之後再以回答的狀態推算一次、不同時才存：視窗開著時拉取已帶來另一台今天的重置，重置就不會再做，回答仍是今天的基準（#407 review） |
+| 載入與每次同步之後：`refreshCanonicalStateAndReconcilePersonalSpaceV2`（個人空間 V2 的 controller，從 storage 重新讀 central state 的唯一入口；`app.js` 的 `loadStateFromStorage` 在重播撤銷之後呼叫它，設定頁的手動同步也直接呼叫它） | 推算；和快取的不同時寫回並上傳。只在今天已重置時：新的一天還沒回答早晨視窗的，照舊顯示快取的數字，不把較早的 `last_reset_date` 上傳到另一台今天已重置的那一列（#407 review） |
 
 - 回傳 `null` 時，每個地方都照原本的算法。
 - **推算用 storage 裡的 session 清單**（`storage.getSessions()`），不是這個頁面記憶體裡的：BUG-210 之後，快取保留其他分頁加的 session，記憶體裡的清單可能少了它們。快取寫不進去（空間不足）時，以記憶體裡的清單補上這個頁面剛加的、拿掉剛撤銷的。
@@ -86,7 +87,9 @@ deriveCurrentEnergy(energy, sessions, morningState) → number | null
 ## 6. 風險與留下的限制
 
 - **基準依賴 `morning_state`**：它在個人資料裡整列同步（BUG-207 之後，個人資料除了 `total_xp` 仍整列 upsert）。
-  - 還沒拉取的裝置在新的一天、早晨視窗出現之前存了個人資料（例如被凍結的分頁一醒來就完成任務），會把昨天的狀態蓋回去，基準差最多 25（100 與 75）。早晨視窗一分鐘內出現（日期監看），選了之後就恢復。
+  - 還沒拉取的裝置在新的一天存了個人資料，會把它記憶體裡較早一天的狀態整列蓋回去，基準差最多 25（100 與 75）。每天第一次從快取開機就會發生（`processYesterdayStreak` 存 user），不只是被凍結的分頁。
+    - 這台：早晨視窗同時出現，回答之後以回答為準並上傳（#407 review 修正；之前要等下一次完成任務才恢復）。
+    - 另一台：在這台回答之前拉取的，顯示錯的基準到下一次拉取為止；它若在這段時間存了個人資料（例如完成任務），會把錯的狀態再推回 server，蓋掉這台的回答（BUG-259，Backlog）。
   - 兩台在同一天各選一次（另一台還沒拉到這台的重置）：以最後上傳的為準，兩台拉取後一致。這是使用者自己最新的回答，可以接受。
   - 另一台的個人資料先送到、精力那一列還沒送到：這台的 `lastResetDate` 還是昨天、`morningState` 已是今天的，推算以今天的基準算昨天開始的 session，到精力那一列送到為止。
 - **`last_reset_date` 仍會被較舊的裝置寫回昨天**：整列上傳的問題本身沒變，結果是那台（或拉到它的）再問一次早晨視窗，與現在相同。要修需要條件更新（`update … where last_reset_date <= 這台的`），不在這次範圍，記入 Backlog 待評估。
@@ -94,6 +97,7 @@ deriveCurrentEnergy(energy, sessions, morningState) → number | null
 - **順序依賴裝置時鐘**：`completedAt` 是完成那台的時間。兩台時鐘差很多時，推算的順序不是真正的順序，只在碰到 0 或 100 時影響結果；所有裝置的結果仍然相同。
 - **有效日期**：session 的 `date` 以完成當時的換日時間（`newDayHour`）與時區決定。當天改換日時間或在不同時區的兩台裝置，可能有 session 落在另一天，與其他依日期的功能（每日上限、每日報告）相同。
 - **拉取的筆數**：拉取 sessions 依 `completed_at` 由新到舊，API 設定的 max rows（Supabase 預設 1000）只會截掉最舊的，今天的都在。
+- **空間不足**（實作時確認）：快取寫不進去的 session，推算只補上這次剛完成的那一筆。這個頁面更早存不進快取的 session 不算（只在記憶體裡的清單可能也有另一個分頁已撤銷的，不能一起算），存進去或拉取之後才算。以前記憶體裡的數字有算到它們。
 - **效能**：每次推算掃一次本機的 session 清單（`date >= lastResetDate` 通常幾十筆），沒有可感的成本。
 - **回滾**：只有 client，退回前一版即可；退回後整列覆寫的問題回來，沒有資料遷移要還原。
 
@@ -118,14 +122,20 @@ deriveCurrentEnergy(energy, sessions, morningState) → number | null
 
 ## 7.1 自我檢視之後留給實作驗證的
 
-- 重新讀 central state 也發生在訪客、遷移中（`provisionalMigration`）與帳號載入失敗（BUG-141）時。推算只在有 user 時做，存檔經過 `saveEnergy` 的帳號檢查（BUG-225）。實作以測試確認這三種情況不會寫到別人的快取，也不會在沒有改變時上傳。
+- 重新讀 central state 也發生在訪客、遷移中（`provisionalMigration`）與帳號載入失敗（BUG-141）時。推算只在有 user 時做，存檔經過 `saveEnergy` 的帳號檢查（BUG-225）。
+  - 結果：沒有 user 不推算、訪客只改記憶體、數字相同不存，有測試。遷移中與 BUG-141 沒有個別的測試：兩者走同一個函式，推算只用 storage 讀到的 user，以它的 id 存檔，不會寫到別人的快取（#407 獨立 review 逐條確認）。
+
+## 7.2 獨立 review 之後的修正（#407）
+
+14. **早晨視窗在今天已重置之後才回答**：從快取開機時視窗先出現，拉取接著帶來另一台今天的重置與較舊的 `morning_state`；回答時 `resetEnergyIfNewDay` 因為已是今天而不做，精力停在別的基準，要到下一次完成任務才恢復。**改成回答之後一定以回答的狀態推算**（第 4.2 節）。
+15. **拉取之前的推算會上傳較早的 `last_reset_date`**：從快取開機（尤其更新後第一次，快取是舊版自己算的數字），重新讀 central state 就推算、不同就整列上傳 `{current_energy, last_reset_date: 昨天}`，蓋掉另一台今天的重置（BUG-258 那一類的新來源）。**改成只在今天已重置時推算**（第 4.2 節）；新的一天在回答之前照舊顯示快取的數字，與以前相同。
 
 ## 8. 測試計畫（BUG-257C）
 
-- 單元（`tests/unit/energyFromSessions.test.js`）：基準三種與預設；`''` 與不合格日期回傳 `null`；`>=` 的日期過濾；依 `completedAt`、相同時依 `id` 排序（輸入順序不同結果相同）；停在 0 與 100；非有限數字；沒有 session。
+- 單元（`tests/unit/bug257-energy-from-sessions.test.js`）：基準三種與預設；`''` 與不合格日期回傳 `null`；`>=` 的日期過濾；依 `completedAt`、相同時依 `id` 排序（輸入順序不同結果相同）；停在 0 與 100；非有限數字；沒有 session。
 - `sessionFlow`：完成與撤銷用推算；`_energyDeltaApplied` 與刪除紀錄的 `targetEnergyCurrent` 照舊記下；`lastResetDate` 為 `''` 時照舊。
-- `dayCycle`：重置之後的精力包含今天已有的 session。
-- 重新讀 central state（controller）：載入與手動同步之後推算、不同時才存；沒有 user 不推算；訪客、遷移中、帳號載入失敗不寫到別人的快取。
+- `dayCycle`：重置之後的精力包含今天已有的 session；今天已重置之後才回答，仍以回答為基準（#407 review）。
+- 重新讀 central state（controller）：載入與手動同步之後推算、不同時才存；沒有 user 不推算；訪客、遷移中、帳號載入失敗不寫到別人的快取；今天還沒重置時不推算、不上傳（#407 review）。
 - 同一台裝置兩個分頁：另一個分頁完成的 session（只在快取裡）也算到。
 - 兩台裝置的 e2e（`tests/e2e/support/taskDevices.js`）：兩台都完成任務、各自拉取之後，兩台的精力都是基準減兩台的消耗；main 上後拉的那台少了另一台的消耗。
 - 變異測試：拿掉排序、`>=` 改 `===`、拿掉停在 0／100、`null` 時不照舊、載入之後不推算，都要被抓到。

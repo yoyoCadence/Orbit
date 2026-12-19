@@ -21,6 +21,8 @@ const YESTERDAY = '2026-07-16';
 
 const mocks = vi.hoisted(() => ({
   storedUser: null,
+  // BUG-257: the stored list energy is worked out from; this page's here.
+  storedSessions: () => [],
   saveSessions: vi.fn(),
   saveEnergy: vi.fn(),
   saveUser: vi.fn(),
@@ -64,6 +66,7 @@ vi.mock('../../pwa/js/storage.js', () => ({
       return true;
     },
     getUser: () => mocks.storedUser,
+    getSessions: () => mocks.storedSessions(),
   },
   db: { deleteSession: mocks.deleteSession },
 }));
@@ -124,7 +127,11 @@ beforeEach(() => {
   mocks.storedUser = state.user;
   state.tasks = [];
   state.sessions = [];
-  state.energy = { currentEnergy: 50, maxEnergy: 100, lastResetDate: TODAY };
+  // BUG-257: no morning reset yet, so the energy rules here are applied to
+  // the number in memory. After one, energy is worked out from the sessions
+  // (bug257-energy-from-sessions.test.js).
+  state.energy = { currentEnergy: 50, maxEnergy: 100, lastResetDate: '' };
+  mocks.storedSessions = () => state.sessions;
   globalThis.confirm = vi.fn(() => true);
   setBadgeUpdater(() => {});
 });
@@ -547,5 +554,90 @@ describe('deleteSession', () => {
     state.sessions = [saved({ id: 'local' })];
     window.deleteSession('local');
     expect(mocks.proofSessionDeleted).toHaveBeenCalledWith('owner-1', 'local', { signedIn: false });
+  });
+});
+
+// ─── BUG-257: energy from the sessions since the morning reset ──────────────
+
+describe('BUG-257: after a morning reset, energy is worked out from the sessions', () => {
+  const at = hour => `${TODAY}T${String(hour).padStart(2, '0')}:00:00.000Z`;
+
+  beforeEach(() => {
+    state.user.morningState = 'normal';                      // base 90
+    state.energy = { currentEnergy: 90, maxEnergy: 100, lastResetDate: TODAY };
+  });
+
+  it('a commit counts another tab\'s and device\'s sessions in storage, not only this page\'s', () => {
+    // Only in storage: another tab's (BUG-210) or one pulled from another device.
+    const elsewhere = saved({ id: 'elsewhere', taskId: 'other', completedAt: at(8), energyCost: 20 });
+    mocks.storedSessions = () => [elsewhere, ...state.sessions];
+    state.energy.currentEnergy = 90;                         // this page has not seen it
+    const s = saved({ id: 'mine', completedAt: at(9), energyCost: 10 });
+    expect(commitSession(s)).toBe(true);
+    expect(state.energy.currentEnergy).toBe(60);
+    expect(mocks.saveEnergy).toHaveBeenLastCalledWith(
+      { currentEnergy: 60, maxEnergy: 100, lastResetDate: TODAY }, 'owner-1');
+    // Its own effect, for an undo by a version before BUG-257.
+    expect(s._energyDeltaApplied).toBe(-10);
+  });
+
+  it('counts the session committed when storage could not keep it (storage full)', () => {
+    const before = saved({ id: 'before', completedAt: at(8), energyCost: 20 });
+    state.sessions = [before];
+    mocks.storedSessions = () => [before];                   // the new one never stored
+    const s = saved({ id: 'mine', completedAt: at(9), energyCost: 10 });
+    commitSession(s);
+    expect(state.energy.currentEnergy).toBe(60);
+    expect(s._energyDeltaApplied).toBe(-10);
+  });
+
+  it('a gain held at the maximum records what it changed', () => {
+    const rest = saved({ id: 'rest', completedAt: at(9), impactType: 'recovery', energyGain: 14 });
+    commitSession(rest);
+    expect(state.energy.currentEnergy).toBe(100);
+    expect(rest._energyDeltaApplied).toBe(10);
+  });
+
+  it('undo works it out as if the session had never been done (not the delta held at 0 then)', () => {
+    const a = saved({ id: 'a', finalXP: 0, completedAt: at(8), energyCost: 50 });
+    const b = saved({ id: 'b', finalXP: 0, completedAt: at(9), energyCost: 60 });
+    state.sessions = [a, b];
+    state.energy.currentEnergy = 0;                          // 90 − 50 → 40, − 60 → 0
+    a._energyDeltaApplied = -50;
+    window.deleteSession('a');
+    // Before: 0 + 50 = 50. B's whole cost now counts: 90 − 60.
+    expect(state.energy.currentEnergy).toBe(30);
+    expect(mocks.log.recordSessionDeletion).toHaveBeenCalledWith('owner-1', 'a', '2026-07-17T10:00:00.000Z', {
+      targetTotalXP: 0, targetEnergyCurrent: 30, xpDelta: -0,
+    });
+    expect(mocks.saveEnergy).toHaveBeenLastCalledWith(
+      { currentEnergy: 30, maxEnergy: 100, lastResetDate: TODAY }, 'owner-1');
+  });
+
+  it('undo counts what storage holds too, and leaves out the one undone even while storage still has it', () => {
+    const elsewhere = saved({ id: 'elsewhere', taskId: 'other', completedAt: at(7), energyCost: 20 });
+    const mine = saved({ id: 'mine', completedAt: at(8), energyCost: 10 });
+    state.sessions = [mine];
+    // The list stored before this undo: the session is still in it.
+    mocks.storedSessions = () => [elsewhere, mine];
+    window.deleteSession('mine');
+    expect(state.energy.currentEnergy).toBe(70);
+  });
+
+  it('undoing yesterday\'s session leaves today\'s energy as it is', () => {
+    const old = saved({ id: 'old', date: YESTERDAY, completedAt: `${YESTERDAY}T09:00:00.000Z`, energyCost: 40 });
+    const today = saved({ id: 'today', completedAt: at(8), energyCost: 10 });
+    state.sessions = [old, today];
+    state.energy.currentEnergy = 80;
+    old._energyDeltaApplied = -40;                           // before: 80 + 40 = 100
+    window.deleteSession('old');
+    expect(state.energy.currentEnergy).toBe(80);
+  });
+
+  it('before any morning reset: the number in memory, as before', () => {
+    state.energy = { currentEnergy: 50, maxEnergy: 100, lastResetDate: '' };
+    mocks.storedSessions = () => [saved({ id: 'elsewhere', energyCost: 20 }), ...state.sessions];
+    commitSession(saved({ id: 'mine', completedAt: at(9), energyCost: 10 }));
+    expect(state.energy.currentEnergy).toBe(40);
   });
 });

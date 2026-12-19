@@ -14,6 +14,13 @@
 
 ## Backlog
 
+- [ ] **BUG-258** `energy.last_reset_date` 仍以整列上傳，較舊的裝置會把它寫回昨天（BUG-257 提案第 6 節；P3，另案評估、不排入）
+  - 結果：那台（或拉到它的）再問一次早晨視窗，與 BUG-257 之前相同；精力本身由 session 推算，不受影響。
+  - 可能的做法：上傳改成條件更新（`update … where last_reset_date is null or last_reset_date <= 這台的`），不改 schema；舊版 client 仍會寫回。
+- [ ] **BUG-259** 個人資料整列上傳會把較早一天的 `morning_state` 寫回，BUG-257 之後它是每台推算精力的基準（#407 獨立 review P2-1 的剩餘部分；P3，另案評估、不排入）
+  - 情境：手機 07:00 回答疲憊（75），完成耗 15 的任務（60）。電腦每天第一次從快取開機時 `processYesterdayStreak` 存 user，把昨天的「充沛」整列寫回 server。電腦這邊早晨視窗同時出現，回答之後以回答為準並上傳（#407 已修）；但在電腦回答之前拉取的手機會顯示 85，手機若在下一次拉取之前存了個人資料（完成任務），會把「充沛」推回去、蓋掉電腦的回答，之後兩台都以 100 為基準到隔天。
+  - 只影響顯示，不遺失資料。可能的做法：個人資料的上傳只在這台改過 `morning_state` 時才帶它（像 BUG-207C 對 `total_xp` 的標記），或這台今天還沒重置時（`lastResetDate` 不是今天）不帶 `morning_state`。
+
 - [ ] **BUG-256** #404（BUG-255）獨立 review 的 P3，依停止規則記下、不另開 PR（2026-12-19；P3）
   - P3-1：重複刪除的時間窗變長。拉取不再等刪除（BUG-255），所以設定頁的手動同步（它不等 `backfilled`），或拉取失敗後的下一次同步，可能在前一次的刪除還在等鎖時再送一次。無害：session id 是 UUID 不會重用，第二個刪除刪到 0 列照樣確認（review 的 probe：送出順序 `insert s1`、`delete s1`、`delete s1`，那一列不在，同步結果 0）。要收掉的話，拉取也併入這個頁面在路上的刪除（`sessionDeletesOf()`，目前只在這個頁面也在上傳那一筆時才用）。
   - P3-2（測試）：`bug211-pull-races` 的 `holdDelete` 已沒有測試使用（死碼）。「已確認的刪除，拉取不再送」沒有測試：拿掉 `remoteConfirmedAt` 的過濾，全部 184 個檔、3749 個測試仍通過（2026-12-19 確認；main 上原本就沒有）。功能上只是多送請求。
@@ -26,7 +33,7 @@
     - BUG-207S（server：`xp_events` 帳本與 `apply_xp_events()`，migration 021）：完成，見 Done。
     - BUG-207C（client 改送事件，RPC 不存在時退回整列寫入；兩台裝置的 e2e）：完成，見 Done。
     - BUG-207A（擁有者）：在 production 套用 021。
-    - `energy` 也是整列，不在這一輪：BUG-257 改由 session 推算（不改 schema），見 Done 的 BUG-257 與 Next 的 BUG-257C。
+    - `energy` 也是整列，不在這一輪：BUG-257 改由 session 推算（不改 schema），見 Done 的 BUG-257 與 BUG-257C。
 
 - [ ] **PRO-014HB** 移除 PRO-014H 保留的 legacy 相容層
   - 時機：PRO-014HA 通過、`server` 穩定一段時間（例如兩週沒有回退）之後。
@@ -165,10 +172,6 @@
 > 2026-11-26 擁有者：「好啊 繼續做」「不用停 能做就一直做吧」→ 先做 PS-260F（#275 留下的兩個 P3，#276），之後 Next 只剩需要擁有者的項目，agent 依 2026-11-18 的做法列出新的完善項目：TEST-004～TEST-012（補單元測試，完成，見 Done）；BUG-121～127（review 找到的問題，完成）；BUG-129～132（#287 review 找到的設定頁問題，完成）；BUG-133（同時跑兩次同步，完成）；BUG-134（首頁重畫時累積監聽，完成）；BUG-135（拖曳後吃掉下一次點擊，完成）；BUG-136～137（拖曳的邊界情況，完成）；BUG-138～139（個人頁，完成）；TEST-013＋BUG-140（`app.js`；登出時收起同步橫幅，完成）；BUG-142～143（#296 記下的兩個同步狀態問題，完成）；TEST-014＋BUG-144～145（導覽、DOM 動作、auth 包裝與 utils 的測試；導覽跳過、完成紀錄的有效日，完成）；BUG-146（週回顧、個人頁與首頁的日期改用有效日，完成）；TEST-015（到期就會失敗的測試，完成）；TEST-016（依執行順序才會通過的測試，完成）；TEST-017（#301 的後續，完成）；TEST-020＋BUG-153（專注計時的桌面模式：測試與 4 個修正，完成）；TEST-021（#304 的後續測試，完成）；TEST-022（佐證照片雲端同步的出錯路徑，完成）；TEST-023（#306 的測試整理，完成）；TEST-024（#307 的兩個 P3，完成）；TEST-025（雲端佐證照片的快取打不開時，完成）；BUG-154（快取打不開一次後，登出沒有刪掉雲端照片，完成）；TEST-026（#310 留下的連線競態測試，完成）；TEST-018＋BUG-150～152（導覽在手機上看不到目標、教學任務的紀錄上傳不了、刪掉的任務的紀錄，完成）；TEST-019（e2e 的時序競速，完成）；TEST-027（#312 的 CI：測試留下的計時器在檔案結束後才觸發，完成）；TEST-028（其餘留下的計時器，完成）；TEST-029（打亂順序時才留下的兩個計時器，完成）；TEST-030（完成任務的規則：每天 3 次、B 級上限、能量、時間倍率、撤銷，完成）；TEST-031（#322 review 的 P3：連續天數加成、完整的紀錄欄位，完成）；TEST-032（頁首的動態呼吸稱號與能量條、V2 獎勵帳本的邊界，完成）；TEST-033（匯出 CSV 與成長報告的內容，完成）；TEST-034（#325 review 的 P3：報告明細表的跳脫等，完成）；BUG-120（註冊後自動登入失敗時沒有說明，2026-12-03 核准，完成）；BUG-141（帳號載入失敗後改用訪客，仍以帳號同步，2026-11-28 核准，完成）；BUG-200（快取開機時 token 更新，帳號的同步狀態出現在訪客畫面，2026-12-03 核准，完成）；BUG-201～202（#313 review 的 P3：失敗時收起的日報、被打斷的登入表單，完成）；BUG-203（換日計時器把日報掛在登入畫面上，完成）；BUG-204（#316 re-review 的 P3：前一天留下的晨間視窗被收起時記錯日期，完成）；TEST-200＋BUG-205（新手導覽的 e2e；它找到的佐證視窗擋住導覽、跳過後留下的卡片、計畫留著練習任務、同一天重新開始時自己跳過，完成）；TEST-201（帳號離線再連線的同步 e2e，完成）；TEST-035（個人空間 V2 頁、首頁的 Orbit Window 與週圖長條高度，完成）；TEST-036（V2 獎勵的 session 轉換與對帳，完成）；TEST-037（V2 的畫面快照，完成）；BUG-155（#328 review 的 P3：存著的帳號 session 落在訪客資料上，結果依 token 新舊不同，2026-12-04 核准，`gallant-wozniak` 完成）；TEST-039＋BUG-156（雲端佐證照片其餘的路徑；登出前的成就照片下載拿走下一頁的通知，完成）；TEST-040（個人空間 V2 controller 其餘的路徑，完成）；TEST-041（Session 刪除紀錄與 V2 專案進度其餘的路徑，完成）；TEST-042（Orbit Window 其餘的路徑，完成）；TEST-043（V2 Pixi 場景其餘的路徑，完成）；BUG-157＋TEST-044（載入期間失去繪圖環境時互動場景一直空白；#346 review 的 P3，完成）；BUG-158～159＋TEST-045（載入期間繪圖環境遺失又恢復、載入失敗後恢復；Pro 換日與個人空間存檔其餘的路徑，完成）；BUG-160～161＋TEST-046（倒數在確認視窗開著時結束會記錄兩次；恢復重畫期間掛載失敗；專注計時其餘的路徑；#357 review 的 P3，完成）；BUG-162＋TEST-047（用鍵盤開出第二個確認視窗；首頁卡片的內容與任務細節；#358 review 的 P3，完成）；BUG-163＋TEST-048（上一段專注留下的確認視窗；回顧頁與個人空間 V2 頁其餘的路徑；#359 review 的 P3，完成）；BUG-164（暫停中結束的專注，讓下一段的暫停反過來、多開計時器；#364 review 的 P3，完成）；BUG-165（留著的 Pro 時長選擇重新開始正在進行的專注，完成）；BUG-166～167＋TEST-049（頁面載入失敗後按鈕沒有反應；清理程式切換頁面時兩頁都畫；頁面切換其餘的路徑，完成）；#367 review 的 P3＋TEST-050（載入失敗的同時按的另一頁被蓋掉；本機佐證照片其餘的路徑，完成）；TEST-051＋#368 review 的 P3（資料儲存與同步其餘的路徑，完成）；TEST-052＋#375 review 的 P3（個人頁其餘的路徑、同步測試補強，完成）；TEST-053＋#376 review 的 P3（佐證照片本機管理與雲端清理其餘的路徑，完成）。
 
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
-
-- [ ] **BUG-257C** 精力由當天的 session 推算（BUG-257 的實作，[`docs/bug-257-energy-from-sessions.md`](docs/bug-257-energy-from-sessions.md) 第 4、8 節）
-  - 新模組 `pwa/js/energyFromSessions.js`；完成、撤銷、早晨重置與重新讀 central state 之後推算；`storage.js` 不改；上傳照舊整列（給舊版 client）。
-  - 不改 schema，沒有擁有者的 production 步驟。
 
 - [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
   - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
@@ -322,6 +325,21 @@
 ---
 
 ## Done
+
+- [x] **BUG-257C** 精力由當天的 session 推算（BUG-257 的實作，[`docs/bug-257-energy-from-sessions.md`](docs/bug-257-energy-from-sessions.md)；2026-12-19；v1.42.92）
+  - 新模組 `pwa/js/energyFromSessions.js`：`deriveCurrentEnergy(energy, sessions, morningState)`。基準是早晨視窗的 100／90／75（表從 `dayCycle` 搬來共用；沒有是 normal、不認得的是 90，與以前相同，`constructor` 之類的 key 不再讀到原型），加上 `date >= lastResetDate` 的 session，依完成的時間點（`Date.parse`，server 回的是 `+00:00`）、相同時依 id，先扣後加、每步停在 0 與 `maxEnergy` 之間。`lastResetDate` 不是日期時回傳 `null`，呼叫端照舊。
+  - 用在：完成（`commitSession`，`_energyDeltaApplied` 照舊記這筆自己的影響）、撤銷（`targetEnergyCurrent` 照舊記進刪除紀錄）、早晨重置、重新讀 central state 之後（`refreshCanonicalStateAndReconcilePersonalSpaceV2`：開 app、每次同步、設定頁的手動同步；和快取的不同時才存、才上傳）。推算用 storage 的 session 清單（另一個分頁的只在快取裡，BUG-210），完成時補上這筆、撤銷時拿掉這筆。`storage.js` 不改。
+  - 測試：`tests/unit/bug257-energy-from-sessions.test.js`（21 個：基準、`null`、日期過濾、順序與停住、時間的寫法、id 決勝、上限、settle 與 controller）；`sessionFlowRules` 加 7 個（另一個分頁與裝置的、快取存不下的、停在 100 的、撤銷當作沒做過、撤銷時快取還有它、撤銷昨天的、沒有重置日期照舊）；`dayCycle` 加 1 個（重置算進今天已有的）；e2e `tests/e2e/bug257-energy-from-sessions.test.js`（兩台裝置，main 上失敗：`expected 82, received 86`）。
+  - 既有測試的調整：`sessionFlowRules` 的精力規則測試改成沒有重置日期（照舊的算法，推算另外測）；`settings`、`personalSpaceV2Controller` 的測試資料改成 session 解釋得了精力（原本今天已重置、沒有消耗卻是 64、70）；四個檔的 storage mock 加 `getSessions`。
+  - 變異測試 17 種都抓到（不排序、`>=` 改 `===`、不停在 0、不停在上限、沒有 `null`、controller 不推算、完成用頁面的清單、撤銷留著那筆、存不下時不補、重置不推算、沒有 id 決勝、時間以字串比、相同仍存、差值用記憶體的、基準以原型讀、撤銷不推算、沒有 user 也推算）。
+  - 驗證：vitest 185 個檔、3778 個測試；lint；相關 e2e 19 個檔、95 個測試；PS-243 延後載入預算 +44 B（剩 567 B，新模組不在 `js/personalSpace/` 下不計）。
+  - #407 獨立 review（P1 0、P2 1、P3 3）之後的修正（提案第 7.2 節）：
+    - P2-1：早晨視窗在拉取帶來另一台今天的重置之後才回答，`resetEnergyIfNewDay` 不做，精力停在別的基準。改成回答之後一定以回答的狀態推算、不同時才存（`dayCycle.js` 的 `rebaseEnergyOnMorningAnswer`）。
+    - P3-1：重新讀 central state 在拉取之前就推算，從快取開機（新的一天）會上傳 `{current_energy, last_reset_date: 昨天}`，蓋掉另一台今天的重置。改成只在 `lastResetDate` 是今天（使用者的 `newDayHour`）時推算；`settleEnergyFromSessions` 可傳 `{ today }`。
+    - P3-2：提案第 4.2、6、7.1、8 節與程式對齊。
+    - P3-3：補測試：`dayCycle` 2 個（今天已重置之後才回答、回答不改變時不存）；`bug257-energy-from-sessions` 3 個（不是今天的不推算、預設的今天依 `newDayHour`、controller 從快取開機不上傳），controller 的測試固定時間。拿掉各個修正時新測試都會失敗。
+    - P2-1 的剩餘部分（另一台在這台回答之前拉到舊的 `morning_state`，又整列推回去）記為 BUG-259（Backlog）。
+  - 留下的（提案第 6 節）：基準依賴整列同步的 `morning_state`（BUG-259，Backlog）；`last_reset_date` 仍可能被較舊的裝置寫回（BUG-258，Backlog）；空間不足時這個頁面更早存不進快取的 session 不算；舊版 client 過渡期照舊整列覆寫。
 
 - [x] **BUG-257** 精力（energy）在兩台裝置之間以整列覆寫：提案（2026-12-19，使用者：「寫 energy 提案」「提案後 自我檢視 然後開始實作」）
   - 提案：[`docs/bug-257-energy-from-sessions.md`](docs/bug-257-energy-from-sessions.md)。精力是可以從已同步資料算出的衍生值：那天早上的基準（`morning_state`）加上 `date >= lastResetDate` 的 session，依完成時間逐筆扣加、停在 0 與 100。兩台裝置拉到同樣的 session 就算出同樣的數字；`energy` 那一列只留給舊版 client。

@@ -5,6 +5,7 @@
 import { state }   from './state.js';
 import { storage, db } from './storage.js';
 import { calcDailyStats, processStreakForDate } from './engine.js';
+import { deriveCurrentEnergy, morningBaseEnergy } from './energyFromSessions.js';
 import { effectiveToday, escHtml } from './utils.js';
 import { renderPage, currentHash } from './router.js';
 import { showToast, showXPFloat } from './ui/feedback.js';
@@ -62,11 +63,26 @@ export function resetEnergyIfNewDay(morningState) {
   const todayStr = eToday();
   if (state.energy.lastResetDate === todayStr) return;
 
-  const energyMap = { good: 100, normal: 90, tired: 75 };
   const ms = morningState || state.user?.morningState || 'normal';
-  state.energy.currentEnergy = energyMap[ms] ?? 90;
+  state.energy.currentEnergy = morningBaseEnergy(ms);
   state.energy.maxEnergy = 100;
   state.energy.lastResetDate = todayStr;
+  // BUG-257: today's sessions so far count too (another device may have
+  // done some before this one is asked).
+  state.energy.currentEnergy = deriveCurrentEnergy(state.energy, storage.getSessions(), ms);
+  storage.saveEnergy(state.energy, state.user?.id ?? null);
+}
+
+/**
+ * BUG-257 (#407 review): the morning answer is today's base even when the
+ * reset above did nothing, because a pull brought another device's reset for
+ * today while the modal was open. Without this the energy stayed on the base
+ * the other device's (or an older) `morning_state` gave until the next session.
+ */
+function rebaseEnergyOnMorningAnswer(morningState) {
+  const derived = deriveCurrentEnergy(state.energy, storage.getSessions(), morningState);
+  if (derived === null || derived === state.energy.currentEnergy) return;
+  state.energy.currentEnergy = derived;
   storage.saveEnergy(state.energy, state.user?.id ?? null);
 }
 
@@ -400,6 +416,7 @@ export function showMorningModal() {
         state.user.morningState = ms;
         const savedUser = storage.saveUser(state.user, state.user?.id ?? null);
         resetEnergyIfNewDay(ms);
+        rebaseEnergyOnMorningAnswer(ms);
         // BUG-225: refused (another tab switched the stored account) is said
         // by the page's own toast, not as storage full.
         if (savedUser === false && (storage.getUser()?.id ?? null) === (state.user?.id ?? null)) {

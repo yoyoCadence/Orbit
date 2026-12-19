@@ -696,6 +696,7 @@ describe('renderSettings: manual cloud sync', () => {
         resistance: 1.2,
         finalXP: 50,
         isProductiveXP: true,
+        energyCost: 26,   // BUG-257: 90 less 26, the energy below
       }],
       energy: { currentEnergy: 64, maxEnergy: 100, lastResetDate: '2026-07-17' },
       dailyPlan: ['synced-task'],
