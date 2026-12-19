@@ -307,6 +307,8 @@
 
 ## In Progress
 
+- [ ] **BUG-255** #387 獨立 review 的 P3：拉取送出的刪除等另一個分頁的上傳時，整個拉取最多卡 10 秒；刪除在鎖裡才檢查帳號、上傳同步要鎖，兩件事沒有測試；BUG-253 Done 的「留下的」第二點描述的情況不存在（2026-12-19）
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
