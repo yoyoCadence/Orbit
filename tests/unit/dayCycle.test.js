@@ -22,6 +22,8 @@ const storageMock = vi.hoisted(() => ({
   saveUser:   vi.fn(() => true),
   saveEnergy: vi.fn(() => true),
   isProUser:  vi.fn(() => false),
+  // BUG-257: the stored sessions the morning reset counts (none here).
+  getSessions: vi.fn(() => []),
 }));
 const toastMock = vi.hoisted(() => vi.fn());
 const renderPageMock = vi.hoisted(() => vi.fn());
@@ -63,6 +65,8 @@ const YESTERDAY = (() => {
   d.setDate(d.getDate() - 1);
   return d.toLocaleDateString('sv');
 })();
+// newDayHour 0 (seedSignedInUser): the effective day is the calendar day.
+const TODAY = new Date().toLocaleDateString('sv');
 
 function seedSignedInUser() {
   state.user = {
@@ -103,6 +107,18 @@ describe('showMorningModal', () => {
     expect(toastMock).not.toHaveBeenCalled();
     // The header renders energy; without this refresh it kept the old value.
     expect(updateHeaderMock).toHaveBeenCalled();
+  });
+
+  it('BUG-257: counts today\'s sessions already done (another device\'s, before this one was asked)', () => {
+    storageMock.getSessions.mockReturnValue([
+      { id: 'other-device', date: TODAY, completedAt: `${TODAY}T01:00:00.000Z`, energyCost: 15 },
+      { id: 'yesterday', date: YESTERDAY, completedAt: `${YESTERDAY}T09:00:00.000Z`, energyCost: 40 },
+    ]);
+    showMorningModal();
+    clickState('tired');
+
+    expect(state.energy).toEqual({ currentEnergy: 60, maxEnergy: 100, lastResetDate: TODAY });
+    expect(storageMock.saveEnergy).toHaveBeenCalledWith(state.energy, 'u1');
   });
 
   it('closes and warns instead of freezing when localStorage is full', () => {

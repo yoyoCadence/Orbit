@@ -5,6 +5,7 @@
 import { state }   from './state.js';
 import { storage, db } from './storage.js';
 import { calcDailyStats, processStreakForDate } from './engine.js';
+import { deriveCurrentEnergy, morningBaseEnergy } from './energyFromSessions.js';
 import { effectiveToday, escHtml } from './utils.js';
 import { renderPage, currentHash } from './router.js';
 import { showToast, showXPFloat } from './ui/feedback.js';
@@ -62,11 +63,13 @@ export function resetEnergyIfNewDay(morningState) {
   const todayStr = eToday();
   if (state.energy.lastResetDate === todayStr) return;
 
-  const energyMap = { good: 100, normal: 90, tired: 75 };
   const ms = morningState || state.user?.morningState || 'normal';
-  state.energy.currentEnergy = energyMap[ms] ?? 90;
+  state.energy.currentEnergy = morningBaseEnergy(ms);
   state.energy.maxEnergy = 100;
   state.energy.lastResetDate = todayStr;
+  // BUG-257: today's sessions so far count too (another device may have
+  // done some before this one is asked).
+  state.energy.currentEnergy = deriveCurrentEnergy(state.energy, storage.getSessions(), ms);
   storage.saveEnergy(state.energy, state.user?.id ?? null);
 }
 

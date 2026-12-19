@@ -14,6 +14,10 @@
 
 ## Backlog
 
+- [ ] **BUG-258** `energy.last_reset_date` 仍以整列上傳，較舊的裝置會把它寫回昨天（BUG-257 提案第 6 節；P3，另案評估、不排入）
+  - 結果：那台（或拉到它的）再問一次早晨視窗，與 BUG-257 之前相同；精力本身由 session 推算，不受影響。
+  - 可能的做法：上傳改成條件更新（`update … where last_reset_date is null or last_reset_date <= 這台的`），不改 schema；舊版 client 仍會寫回。
+
 - [ ] **BUG-256** #404（BUG-255）獨立 review 的 P3，依停止規則記下、不另開 PR（2026-12-19；P3）
   - P3-1：重複刪除的時間窗變長。拉取不再等刪除（BUG-255），所以設定頁的手動同步（它不等 `backfilled`），或拉取失敗後的下一次同步，可能在前一次的刪除還在等鎖時再送一次。無害：session id 是 UUID 不會重用，第二個刪除刪到 0 列照樣確認（review 的 probe：送出順序 `insert s1`、`delete s1`、`delete s1`，那一列不在，同步結果 0）。要收掉的話，拉取也併入這個頁面在路上的刪除（`sessionDeletesOf()`，目前只在這個頁面也在上傳那一筆時才用）。
   - P3-2（測試）：`bug211-pull-races` 的 `holdDelete` 已沒有測試使用（死碼）。「已確認的刪除，拉取不再送」沒有測試：拿掉 `remoteConfirmedAt` 的過濾，全部 184 個檔、3749 個測試仍通過（2026-12-19 確認；main 上原本就沒有）。功能上只是多送請求。
@@ -312,17 +316,21 @@
 
 ## In Progress
 
-- [ ] **BUG-257C** 精力由當天的 session 推算（BUG-257 的實作，[`docs/bug-257-energy-from-sessions.md`](docs/bug-257-energy-from-sessions.md) 第 4、8 節）
-  - 新模組 `pwa/js/energyFromSessions.js`；完成、撤銷、早晨重置與重新讀 central state 之後推算；`storage.js` 不改；上傳照舊整列（給舊版 client）。
-  - 不改 schema，沒有擁有者的 production 步驟。
-  - In progress（2026-12-19）：#406（提案）之後開始。
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
 ---
 
 ## Done
+
+- [x] **BUG-257C** 精力由當天的 session 推算（BUG-257 的實作，[`docs/bug-257-energy-from-sessions.md`](docs/bug-257-energy-from-sessions.md)；2026-12-19；v1.42.92）
+  - 新模組 `pwa/js/energyFromSessions.js`：`deriveCurrentEnergy(energy, sessions, morningState)`。基準是早晨視窗的 100／90／75（表從 `dayCycle` 搬來共用；沒有是 normal、不認得的是 90，與以前相同，`constructor` 之類的 key 不再讀到原型），加上 `date >= lastResetDate` 的 session，依完成的時間點（`Date.parse`，server 回的是 `+00:00`）、相同時依 id，先扣後加、每步停在 0 與 `maxEnergy` 之間。`lastResetDate` 不是日期時回傳 `null`，呼叫端照舊。
+  - 用在：完成（`commitSession`，`_energyDeltaApplied` 照舊記這筆自己的影響）、撤銷（`targetEnergyCurrent` 照舊記進刪除紀錄）、早晨重置、重新讀 central state 之後（`refreshCanonicalStateAndReconcilePersonalSpaceV2`：開 app、每次同步、設定頁的手動同步；和快取的不同時才存、才上傳）。推算用 storage 的 session 清單（另一個分頁的只在快取裡，BUG-210），完成時補上這筆、撤銷時拿掉這筆。`storage.js` 不改。
+  - 測試：`tests/unit/bug257-energy-from-sessions.test.js`（21 個：基準、`null`、日期過濾、順序與停住、時間的寫法、id 決勝、上限、settle 與 controller）；`sessionFlowRules` 加 7 個（另一個分頁與裝置的、快取存不下的、停在 100 的、撤銷當作沒做過、撤銷時快取還有它、撤銷昨天的、沒有重置日期照舊）；`dayCycle` 加 1 個（重置算進今天已有的）；e2e `tests/e2e/bug257-energy-from-sessions.test.js`（兩台裝置，main 上失敗：`expected 82, received 86`）。
+  - 既有測試的調整：`sessionFlowRules` 的精力規則測試改成沒有重置日期（照舊的算法，推算另外測）；`settings`、`personalSpaceV2Controller` 的測試資料改成 session 解釋得了精力（原本今天已重置、沒有消耗卻是 64、70）；四個檔的 storage mock 加 `getSessions`。
+  - 變異測試 17 種都抓到（不排序、`>=` 改 `===`、不停在 0、不停在上限、沒有 `null`、controller 不推算、完成用頁面的清單、撤銷留著那筆、存不下時不補、重置不推算、沒有 id 決勝、時間以字串比、相同仍存、差值用記憶體的、基準以原型讀、撤銷不推算、沒有 user 也推算）。
+  - 驗證：vitest 185 個檔、3778 個測試；lint；相關 e2e 19 個檔、95 個測試；PS-243 延後載入預算 +44 B（剩 567 B，新模組不在 `js/personalSpace/` 下不計）。
+  - 留下的（提案第 6 節）：基準依賴整列同步的 `morning_state`；`last_reset_date` 仍可能被較舊的裝置寫回（BUG-258，Backlog）；空間不足時這個頁面更早存不進快取的 session 不算；舊版 client 過渡期照舊整列覆寫。
 
 - [x] **BUG-257** 精力（energy）在兩台裝置之間以整列覆寫：提案（2026-12-19，使用者：「寫 energy 提案」「提案後 自我檢視 然後開始實作」）
   - 提案：[`docs/bug-257-energy-from-sessions.md`](docs/bug-257-energy-from-sessions.md)。精力是可以從已同步資料算出的衍生值：那天早上的基準（`morning_state`）加上 `date >= lastResetDate` 的 session，依完成時間逐筆扣加、停在 0 與 100。兩台裝置拉到同樣的 session 就算出同樣的數字；`energy` 那一列只留給舊版 client。

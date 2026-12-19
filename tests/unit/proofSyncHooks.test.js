@@ -9,7 +9,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sync = vi.hoisted(() => ({ proofSaved: vi.fn(), proofSessionDeleted: vi.fn() }));
-const presence = vi.hoisted(() => ({ signedIn: true, storedUser: null }));
+const presence = vi.hoisted(() => ({ signedIn: true, storedUser: null, storedSessions: () => [] }));
 
 vi.mock('../../pwa/js/platform/proofSync.js', () => sync);
 vi.mock('../../pwa/js/sessionPresence.js', () => ({ hasStoredSession: () => presence.signedIn }));
@@ -20,6 +20,7 @@ vi.mock('../../pwa/js/storage.js', async () => {
       saveSessions: vi.fn(), saveEnergy: vi.fn(), saveUser: vi.fn(), recordXpEvent: vi.fn(),
       settleSessionDeletion: (...args) => Boolean(log.recordSessionDeletionLocalSettled(...args)),
       getUser: () => presence.storedUser,
+      getSessions: () => presence.storedSessions(),   // BUG-257
     },
     db: { deleteSession: vi.fn(() => Promise.resolve(false)) },
   };
@@ -47,6 +48,7 @@ beforeEach(() => {
   state.user = { id: 'owner-1', totalXP: 10 };
   presence.storedUser = state.user;
   state.energy = { currentEnergy: 50, maxEnergy: 100, lastResetDate: '' };
+  presence.storedSessions = () => state.sessions;
   state.sessions = [{
     id: SESSION, taskName: 'Deep work', finalXP: 10, energyCost: 0, energyGain: 0,
   }];

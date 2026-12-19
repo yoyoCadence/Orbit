@@ -183,7 +183,8 @@ describe('Personal Space V2 integration controller', () => {
     const snapshots = {
       user: { id: 'synced-owner', totalXP: 300 },
       tasks: [{ id: 'synced-task' }],
-      sessions: [mainQuestSession('synced-session')],
+      // BUG-257: energy as its sessions work it out (90, less 20), so read as stored.
+      sessions: [{ ...mainQuestSession('synced-session'), energyCost: 20 }],
       energy: { currentEnergy: 70, maxEnergy: 100, lastResetDate: EPOCH_DATE },
       dailyPlan: ['synced-task'],
     };

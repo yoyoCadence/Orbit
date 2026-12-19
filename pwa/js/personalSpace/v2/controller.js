@@ -1,4 +1,5 @@
 import { getLevelInfo } from '../../leveling.js';
+import { settleEnergyFromSessions } from '../../energyFromSessions.js';
 import {
   clearConfirmedSessionDeletions,
   loadSessionDeletionLog,
@@ -1089,6 +1090,7 @@ export function refreshCanonicalStateAndReconcilePersonalSpaceV2({
   // BUG-210: the list a later save compares with (storage.js).
   centralState.sessions = storageApi.getSessions({ forPage: true });
   centralState.energy = storageApi.getEnergy();
+  settleEnergyFromSessions(centralState, storageApi);   // BUG-257
   centralState.dailyPlan = storageApi.getDailyPlan();
 
   const ownerId = centralState.user?.id ?? centralState.user?.userId ?? centralState.user?.user_id;

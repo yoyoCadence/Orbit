@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   showToast: vi.fn(),
   showProofSheet: vi.fn(),
   storedUser: null,
+  // BUG-257: the stored list energy is worked out from; this page's here.
+  storedSessions: () => [],
 }));
 
 vi.mock('../../pwa/js/storage.js', () => ({
@@ -23,6 +25,7 @@ vi.mock('../../pwa/js/storage.js', () => ({
     recordXpEvent: mocks.recordXpEvent,
     settleSessionDeletion: mocks.settleSessionDeletion,
     getUser: () => mocks.storedUser,
+    getSessions: () => mocks.storedSessions(),
   },
   db: { deleteSession: mocks.deleteSession },
 }));
@@ -79,6 +82,7 @@ describe('session settlement safety', () => {
     mocks.storedUser = state.user;
     state.sessions = [];
     state.energy = { currentEnergy: 100, maxEnergy: 100, lastResetDate: '' };
+    mocks.storedSessions = () => state.sessions;
     globalThis.confirm = vi.fn(() => true);
   });
 
