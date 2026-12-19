@@ -381,4 +381,34 @@ describe('BUG-261 (#409 review): what counts as an answer, and an older reset pu
     expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
     expect(server.profile.morning_state).toBe('normal');
   });
+
+  it('a pull whose writes all fail (storage full) leaves yesterday\'s cached state out (#410 review)', async () => {
+    // This page saved today's reset with storage full (only in memory); the
+    // cache still holds yesterday's user and energy. Another device's answer
+    // and reset are on the server.
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(YESTERDAY));
+    server.profile.morning_state = 'tired';
+    server.energy = { ...server.energy, last_reset_date: TODAY, current_energy: 75 };
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}user` || key === `${PREFIX}energy`) {
+        const err = new Error('quota'); err.name = 'QuotaExceededError'; throw err;
+      }
+      return setItem.call(this, key, value);
+    });
+    expect(storage.saveEnergy(energy(TODAY, 75), OWNER)).toBe(false);
+    await settle();
+
+    await db.loadFromRemote(OWNER);
+    expect(lsGet('energy').lastResetDate).toBe(YESTERDAY);
+    expect(lsGet('user').morningState).toBe('good');
+    // The next profile save sends the cached (yesterday's) user.
+    storage.saveUser({ ...storage.getUser(), totalXP: 110 }, OWNER);
+    await settle();
+    full.mockRestore();
+
+    expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
+    expect(server.profile.morning_state).toBe('tired');
+  });
 });

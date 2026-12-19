@@ -111,9 +111,11 @@ function holdsTodaysMorningState(ownerId, user) {
 
 /**
  * BUG-260: ownerId -> the `lastResetDate` of the energy this page last saved
- * for them; BUG-261 (#409 review): or wrote from a pull. An older reset a pull
- * brought (an older client wrote yesterday's row back) replaces today's, as in
- * the cache: the answer saved with today's no longer goes up as today's.
+ * for them. BUG-261 (#409 review): forgotten when a pull writes the energy;
+ * from then the stored energy says which reset this page holds. Kept, an older
+ * reset the pull brought (an older client wrote yesterday's row back) still
+ * passed as today's. Set to the pulled date instead, a pull whose writes all
+ * failed (storage full) passed with yesterday's user still cached (#410 review).
  */
 const _resetDateSavedHere = new Map();
 
@@ -2743,8 +2745,8 @@ export const db = {
     saveOwnerPendingSessions(userId, [...sessionsToBackfill, ...changed.addedPending]);
     if (!keepsCachedEnergy && canonicalEnergy) {
       stored.push(set('energy', canonicalEnergy));
-      // BUG-261 (#409 review): the reset this page now holds is the pulled one.
-      _resetDateSavedHere.set(userId, canonicalEnergy.lastResetDate ?? '');
+      // BUG-261 (#409, #410 review): the stored energy says it from here.
+      _resetDateSavedHere.delete(userId);
     }
     const notStored = replacing && stored.includes(false);
     if (notStored) {
