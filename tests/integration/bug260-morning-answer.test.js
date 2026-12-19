@@ -31,6 +31,8 @@ const lsSet = (key, val) => localStorage.setItem(PREFIX + key, JSON.stringify(va
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 const energy = (lastResetDate, currentEnergy = 60) => ({ currentEnergy, maxEnergy: 100, lastResetDate });
 const user = (extra = {}) => ({ id: OWNER, name: 'Alice', totalXP: 100, newDayHour: 0, ...extra });
+// BUG-261: the morning modal's save says it is the answer.
+const ANSWER = { morningAnswer: true };
 
 function deferred() {
   let resolve;
@@ -117,7 +119,7 @@ describe('BUG-260: storage full when the morning is answered', () => {
     });
 
     // As showMorningModal: the user, then the reset, before the upload builds its row.
-    storage.saveUser({ ...storage.getUser(), morningState: 'normal' });
+    storage.saveUser({ ...storage.getUser(), morningState: 'normal' }, OWNER, ANSWER);
     expect(storage.saveEnergy(energy(TODAY, 90), OWNER)).toBe(false);
     await flush();
     await flush();
@@ -161,7 +163,7 @@ describe('BUG-260: the morning answered while this device\'s pull runs', () => {
     server.profile.morning_state = 'good';
     const done = await pullAnswerHeld();
 
-    storage.saveUser({ ...storage.getUser(), morningState: 'tired' });
+    storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
     storage.saveEnergy(energy(TODAY, 75), OWNER);
     await flush();
     await flush();
@@ -186,7 +188,7 @@ describe('BUG-260: the morning answered while this device\'s pull runs', () => {
     // Another tab of this device: its own copy of storage.js, the same storage.
     vi.resetModules();
     const { storage: otherTab } = await import('../../pwa/js/storage.js');
-    otherTab.saveUser({ ...otherTab.getUser(), morningState: 'tired' });
+    otherTab.saveUser({ ...otherTab.getUser(), morningState: 'tired' }, OWNER, ANSWER);
     otherTab.saveEnergy(energy(TODAY, 75), OWNER);
     await done();
 
@@ -210,7 +212,10 @@ describe('BUG-260: the morning answered while this device\'s pull runs', () => {
   it('an answer the cache could not store: the pull keeps the answer, not the cached user\'s older state (#409 review)', async () => {
     lsSet('user', user({ morningState: 'good' }));
     lsSet('energy', energy(YESTERDAY));
-    // The pull reads tired (as answered here a moment ago, or by another device).
+    // The pull reads normal (another device's earlier answer). BUG-261 (#409
+    // review): not tired, the answer; read as tired, the test passed with no
+    // answer kept at all.
+    server.profile.morning_state = 'normal';
     const done = await pullAnswerHeld();
 
     const setItem = Storage.prototype.setItem;
@@ -220,7 +225,7 @@ describe('BUG-260: the morning answered while this device\'s pull runs', () => {
       }
       return setItem.call(this, key, value);
     });
-    expect(storage.saveUser({ ...storage.getUser(), morningState: 'tired' })).toBe(false);
+    expect(storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER)).toBe(false);
     expect(lsGet('user').morningState).toBe('good');
     full.mockRestore();   // space freed before the pull writes
     await done();
@@ -231,18 +236,19 @@ describe('BUG-260: the morning answered while this device\'s pull runs', () => {
   it('with nothing storable, the later of another tab\'s answer and this page\'s is kept', async () => {
     lsSet('user', user({ morningState: 'good' }));
     lsSet('energy', energy(YESTERDAY));
+    server.profile.morning_state = 'good';   // BUG-261: not the answer expected
     const done = await pullAnswerHeld();
 
     vi.resetModules();
     const { storage: otherTab } = await import('../../pwa/js/storage.js');
-    otherTab.saveUser({ ...otherTab.getUser(), morningState: 'normal' });
+    otherTab.saveUser({ ...otherTab.getUser(), morningState: 'normal' }, OWNER, ANSWER);
     // A moment later, this page answers again with storage full: neither the
     // user nor its record is stored; this page holds the record in memory.
     vi.setSystemTime(new Date(2026, 6, 17, 12, 0, 5));
     const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       const err = new Error('quota'); err.name = 'QuotaExceededError'; throw err;
     });
-    expect(storage.saveUser({ ...storage.getUser(), morningState: 'tired' })).toBe(false);
+    expect(storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER)).toBe(false);
     full.mockRestore();
     await done();
 
@@ -261,5 +267,148 @@ describe('BUG-260: the morning answered while this device\'s pull runs', () => {
 
     expect(lsGet('energy')).toMatchObject({ lastResetDate: TODAY, currentEnergy: 70 });
     expect(storage.getUser().morningState).toBe('tired');
+  });
+});
+
+describe('BUG-261 (#409 review): what counts as an answer, and an older reset pulled', () => {
+  async function pullAnswerHeld() {
+    server.holdEnergyAnswer = deferred();
+    const pull = db.loadFromRemote(OWNER);
+    await vi.waitFor(() => expect(server.energyQueried).toBe(true));
+    return async () => {
+      server.holdEnergyAnswer.resolve();
+      await pull;
+    };
+  }
+  const settle = async () => { for (let i = 0; i < 6; i += 1) await flush(); };
+
+  it('an answer the same as the state this cache held from yesterday is still an answer', async () => {
+    // Yesterday this device answered tired; another device ended the day on good.
+    lsSet('user', user({ morningState: 'tired' }));
+    lsSet('energy', energy(YESTERDAY));
+    server.profile.morning_state = 'good';
+    const done = await pullAnswerHeld();
+
+    storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
+    storage.saveEnergy(energy(TODAY, 75), OWNER);
+    await settle();
+    await done();
+
+    expect(storage.getUser().morningState).toBe('tired');
+    storage.saveUser({ ...storage.getUser(), name: 'Alice B' }, OWNER);
+    await settle();
+    expect(profileRows().at(-1)).toMatchObject({ name: 'Alice B', morning_state: 'tired' });
+    expect(server.profile.morning_state).toBe('tired');
+  });
+
+  it('a save that changes the state but is not an answer (a tab holding yesterday\'s user) is not kept', async () => {
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(YESTERDAY));
+    server.profile.morning_state = 'good';
+    storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
+    storage.saveEnergy(energy(TODAY, 75), OWNER);
+    await settle();
+    expect(server.profile.morning_state).toBe('tired');
+    const yesterdaysUser = { ...storage.getUser(), morningState: 'good' };
+    const done = await pullAnswerHeld();
+
+    // The other tab, its memory from yesterday, completes a task: energy, then user.
+    vi.resetModules();
+    const { storage: staleTab } = await import('../../pwa/js/storage.js');
+    staleTab.saveEnergy(energy(YESTERDAY, 50), OWNER);
+    staleTab.saveUser({ ...yesterdaysUser, totalXP: 105 }, OWNER);
+    await settle();
+    expect(server.profile.morning_state).toBe('tired');
+    await done();
+
+    expect(storage.getUser().morningState).toBe('tired');
+    storage.saveUser({ ...storage.getUser(), name: 'Alice B' }, OWNER);
+    await settle();
+    expect(server.profile.morning_state).toBe('tired');
+  });
+
+  it('a save during the pull that leaves the state as it is takes the state pulled', async () => {
+    // Another device's answer (tired) is the later one; this device completes a task.
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(TODAY, 80));
+    const done = await pullAnswerHeld();
+
+    storage.saveUser({ ...storage.getUser(), totalXP: 110 }, OWNER);
+    await settle();
+    await done();
+
+    expect(storage.getUser().morningState).toBe('tired');
+  });
+
+  it('an answer from before the pull began does not count: the next pull takes another device\'s later answer', async () => {
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(YESTERDAY));
+    storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
+    storage.saveEnergy(energy(TODAY, 75), OWNER);
+    await settle();
+    await db.loadFromRemote(OWNER);
+    expect(storage.getUser().morningState).toBe('tired');
+
+    // Another device answers normal, later.
+    server.profile.morning_state = 'normal';
+    server.energy = { ...server.energy, last_reset_date: TODAY, current_energy: 90 };
+    await db.loadFromRemote(OWNER);
+
+    expect(storage.getUser().morningState).toBe('normal');
+  });
+
+  it('a pull that brings an older reset (an older client wrote yesterday\'s rows back) leaves the state out again', async () => {
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(YESTERDAY));
+    storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
+    storage.saveEnergy(energy(TODAY, 75), OWNER);
+    await settle();
+    expect(server.profile.morning_state).toBe('tired');
+
+    // An older client (before 1.42.93) writes yesterday's whole rows back (BUG-258).
+    server.profile = { ...server.profile, morning_state: 'good' };
+    server.energy = { ...server.energy, last_reset_date: YESTERDAY, current_energy: 50 };
+    await db.loadFromRemote(OWNER);
+    expect(lsGet('energy').lastResetDate).toBe(YESTERDAY);
+    expect(storage.getUser().morningState).toBe('good');
+
+    // Another device answers normal; this page saves its profile before its next pull.
+    server.profile = { ...server.profile, morning_state: 'normal' };
+    server.energy = { ...server.energy, last_reset_date: TODAY, current_energy: 90 };
+    storage.saveUser({ ...storage.getUser(), totalXP: 110 }, OWNER);
+    await settle();
+
+    expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
+    expect(server.profile.morning_state).toBe('normal');
+  });
+
+  it('a pull whose writes all fail (storage full) leaves yesterday\'s cached state out (#410 review)', async () => {
+    // This page saved today's reset with storage full (only in memory); the
+    // cache still holds yesterday's user and energy. Another device's answer
+    // and reset are on the server.
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(YESTERDAY));
+    server.profile.morning_state = 'tired';
+    server.energy = { ...server.energy, last_reset_date: TODAY, current_energy: 75 };
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}user` || key === `${PREFIX}energy`) {
+        const err = new Error('quota'); err.name = 'QuotaExceededError'; throw err;
+      }
+      return setItem.call(this, key, value);
+    });
+    expect(storage.saveEnergy(energy(TODAY, 75), OWNER)).toBe(false);
+    await settle();
+
+    await db.loadFromRemote(OWNER);
+    expect(lsGet('energy').lastResetDate).toBe(YESTERDAY);
+    expect(lsGet('user').morningState).toBe('good');
+    // The next profile save sends the cached (yesterday's) user.
+    storage.saveUser({ ...storage.getUser(), totalXP: 110 }, OWNER);
+    await settle();
+    full.mockRestore();
+
+    expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
+    expect(server.profile.morning_state).toBe('tired');
   });
 });
