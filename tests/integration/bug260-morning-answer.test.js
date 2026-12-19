@@ -81,6 +81,7 @@ function makeServer() {
 
 let storage;
 let db;
+let recordXpEvent;
 let server;
 
 beforeEach(async () => {
@@ -89,7 +90,7 @@ beforeEach(async () => {
   localStorage.clear();
   vi.clearAllMocks();
   vi.resetModules();
-  ({ storage, db } = await import('../../pwa/js/storage.js'));
+  ({ storage, db, recordXpEvent } = await import('../../pwa/js/storage.js'));
   mockGetSession.mockResolvedValue({ data: { session: { user: { id: OWNER } } } });
   mockRpc.mockResolvedValue({ data: [{ total_xp: 100, applied: 0, duplicates: 0, rejected: 0 }], error: null });
   lsSet(`sessionSyncCutover:v1.21:${OWNER}`, { ownerId: OWNER, completed: true });
@@ -409,6 +410,45 @@ describe('BUG-261 (#409 review): what counts as an answer, and an older reset pu
     full.mockRestore();
 
     expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
+    expect(server.profile.morning_state).toBe('tired');
+  });
+
+  it('a pull that keeps the energy saved while it ran keeps this page\'s reset date too (#410 review)', async () => {
+    // The user and the energy cannot be stored (the tokens can): today's reset
+    // is this page's only, and BUG-218 keeps the cached energy (yesterday's)
+    // because it was saved while the pull ran. Forgetting the date there too
+    // left the answer's profile row, built after the pull wrote, without it.
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(YESTERDAY));
+    server.profile.morning_state = 'good';
+    const done = await pullAnswerHeld();
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}user` || key === `${PREFIX}energy`) {
+        const err = new Error('quota'); err.name = 'QuotaExceededError'; throw err;
+      }
+      return setItem.call(this, key, value);
+    });
+    // An XP event waits when the morning is answered: the answer's profile
+    // upload sends it first and builds its row once apply_xp_events answers.
+    recordXpEvent(OWNER, 'task:bug262', 5);
+    const xpAnswered = deferred();
+    mockRpc.mockImplementation((name, args) => (name === 'apply_xp_events'
+      ? xpAnswered.promise.then(() => ({ data: [{ total_xp: 105, applied: args?.events?.length ?? 0, duplicates: 0, rejected: 0 }], error: null }))
+      : Promise.resolve({ data: null, error: null })));
+    storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
+    storage.saveEnergy(energy(TODAY, 75), OWNER);
+    await settle();
+    expect(energyRows().at(-1)).toMatchObject({ last_reset_date: TODAY });
+    expect(profileRows()).toHaveLength(0);   // waiting on the XP call
+
+    await done();
+    expect(lsGet('energy').lastResetDate).toBe(YESTERDAY);
+    xpAnswered.resolve();
+    await settle();
+    full.mockRestore();
+
+    expect(profileRows().at(-1)).toMatchObject({ morning_state: 'tired' });
     expect(server.profile.morning_state).toBe('tired');
   });
 });
