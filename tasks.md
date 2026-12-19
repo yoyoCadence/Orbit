@@ -312,6 +312,9 @@
 
 ## In Progress
 
+- [ ] **BUG-257** 精力（energy）在兩台裝置之間以整列覆寫：寫提案（2026-12-19，使用者：「寫 energy 提案」「提案後 自我檢視 然後開始實作」）
+  - In progress：`energy` 整列 upsert，兩台裝置各自從自己記憶中的精力扣除，後送的蓋掉先送的（BUG-207 留下的「`energy` 也是整列，不在這一輪」）。提案寫在 `docs/bug-257-energy-from-sessions.md`。
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
