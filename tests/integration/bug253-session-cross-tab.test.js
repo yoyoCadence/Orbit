@@ -50,10 +50,10 @@ function deferred() {
  * The sessions table (and empty answers for a pull's other queries).
  * `sent`: its writes in the order they were sent; `holdInserts`: each insert
  * waits, its `land(error)` in `held`, in order (an error: refused, nothing
- * written).
+ * written); `refuseDeletes`: each delete is refused, nothing deleted.
  */
 function makeServer() {
-  const server = { rows: new Set(), sent: [], held: [], holdInserts: false };
+  const server = { rows: new Set(), sent: [], held: [], holdInserts: false, refuseDeletes: false };
   const sessions = () => {
     let op = 'select';
     const filters = {};
@@ -76,6 +76,10 @@ function makeServer() {
       then: (resolve, reject) => {
         if (op !== 'delete') return Promise.resolve({ data: null, error: null }).then(resolve, reject);
         server.sent.push(`delete ${filters.id}`);
+        if (server.refuseDeletes) {
+          return Promise.resolve({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })
+            .then(resolve, reject);
+        }
         server.rows.delete(filters.id);
         return Promise.resolve({ data: null, error: null }).then(resolve, reject);
       },
@@ -231,5 +235,80 @@ describe('BUG-253: a session another page is uploading, undone here', () => {
     server.held[0]();
     await flush();
     expect(server.rows.has('s1')).toBe(true);               // BUG-253 as it was
+  });
+});
+
+// BUG-255 (#387 review P3-1): what the turns rest on, which no test above
+// held: an upload asks for the lock before anything is awaited (asked later,
+// an undo in between went first), and a delete checks the account once it
+// holds the lock (checked before the wait, one sent after a sign-out or an
+// account switch deleted nothing and was taken as confirmed: the log entry
+// cleared, the session came back to the account it was undone in).
+describe('BUG-255: what the turns rest on', () => {
+  it('an upload asks for the lock as saveSessions runs, before anything is awaited', () => {
+    server.holdInserts = true;
+    tabA.storage.saveSessions([makeSession()], OWNER);
+    expect(locks.held(LOCK('s1'))).toEqual(['exclusive']);
+  });
+
+  it.each([
+    ['signed out', { data: { session: null } }],
+    ['another account signed in', { data: { session: { user: { id: 'user-other' } } } }],
+  ])('%s while a delete waits for another page\'s upload: the account is checked once it holds the lock, nothing sent', async (_, now) => {
+    await completedInTabA();
+    const deleting = tabB.db.deleteSession('s1', OWNER);
+    await flush();
+    await flush();
+    mockGetSession.mockResolvedValue(now);
+    server.held[0]();
+    expect(await deleting).toBe(false);
+    expect(server.sent).toEqual(['insert s1']);
+  });
+});
+
+// BUG-255 (#387 review P3-3): the pull sent the deletes of sessions this page
+// is not uploading before it wrote anything; one another page's upload held
+// waited for the lock, up to 10 s, and the pull with it. None waited for now.
+describe('BUG-255: a pull whose delete waits for another page\'s upload', () => {
+  it('writes at once; the delete goes once that upload answers, and the sync result is read after it', async () => {
+    await completedInTabA();
+    recordSessionDeletion(OWNER, 's1', '2026-12-10T01:00:00.000Z', { targetTotalXP: 80, targetEnergyCurrent: 95 });
+    lsSet('user', { id: OWNER, name: 'Alice', totalXP: 50 });
+    let pulled = false;
+    const pull = tabB.db.loadFromRemote(OWNER).then(result => { pulled = true; return result; });
+    await vi.waitFor(() => expect(pulled).toBe(true));      // not after the 10 s wait
+    const { backfilled } = await pull;
+    let readable = false;
+    backfilled.then(() => { readable = true; });
+    await flush();
+    const whileItUploads = {
+      total: tabB.storage.getUser().totalXP,
+      sent: [...server.sent],
+      deletions: tabB.storage.getPendingSyncSummary(OWNER).deletions,
+      readable,
+    };
+    server.held[0]();
+    await backfilled;
+    expect(server.rows.has('s1')).toBe(false);
+    expect(server.sent).toEqual(['insert s1', 'delete s1']);
+    expect(tabB.storage.getPendingSyncSummary(OWNER).deletions).toBe(0);
+    // The server's total written; the delete still waiting for the upload,
+    // the sync result not read before it answers.
+    expect(whileItUploads).toEqual({ total: 100, sent: ['insert s1'], deletions: 1, readable: false });
+  });
+
+  it('a delete the server refuses: the pull ends all the same, its sync result counts it, the next pull sends it again', async () => {
+    server.rows.add('s1');
+    recordSessionDeletion(OWNER, 's1', '2026-12-10T01:00:00.000Z', { targetTotalXP: 80, targetEnergyCurrent: 95 });
+    server.refuseDeletes = true;
+    const first = await tabB.db.loadFromRemote(OWNER);
+    await first.backfilled;                                  // does not reject
+    expect(server.sent).toEqual(['delete s1']);
+    expect(tabB.storage.getPendingSyncSummary(OWNER).deletions).toBe(1);
+    server.refuseDeletes = false;
+    await (await tabB.db.loadFromRemote(OWNER)).backfilled;
+    expect(server.sent).toEqual(['delete s1', 'delete s1']);
+    expect(server.rows.has('s1')).toBe(false);
+    expect(tabB.storage.getPendingSyncSummary(OWNER).deletions).toBe(0);
   });
 });

@@ -2517,25 +2517,25 @@ export const db = {
         recordSessionDeletionRemoteConfirmed(userId, sessionId, new Date().toISOString());
       }
     };
-    // #383 review: not one this page is still uploading: waited for here, the
-    // pull wrote nothing until that upload answers (no fetch has a timeout).
-    // BUG-252 (#384 review): the sync result is read after it (`backfilled`),
-    // or it counted as not sent. It goes once that upload answers
+    // Not waited for here: nothing the pull writes depends on them (the undone
+    // sessions are left out by the log read above, and BUG-211 reads it again
+    // before the backfill). A delete waits for the session's upload, this
+    // page's (#383 review: the pull wrote nothing until it answered; no fetch
+    // has a timeout) or another page's (BUG-253's lock, up to 10 s: #387
+    // review). BUG-252 (#384 review): the sync result is read after them
+    // (`backfilled`), or one counted as not sent.
+    // One this page is uploading goes once that upload answers
     // (deleteSession): the undo's delete if this page sends one (undone here,
     // it is sent at once; its outcome stands, the next pull sends it again if
     // it failed), or this one (undone in another page: even confirmed or
     // cleared there since, it may have gone before this upload landed).
-    const deletionsAfterUploads = [];
-    await Promise.allSettled(Object.entries(sessionDeletionLog).map(async ([sessionId, entry]) => {
-      if (entry.remoteConfirmedAt) return;
-      if (!_sessionInserts.has(sessionId)) {
-        await sendDeletion(sessionId);
-        return;
-      }
-      const deleting = sessionDeletesOf(sessionId);
-      deletionsAfterUploads.push((deleting.length ? Promise.allSettled(deleting) : sendDeletion(sessionId))
-        .catch(error => console.warn('Could not delete an undone session after its upload:', error)));
-    }));
+    const deletions = Object.entries(sessionDeletionLog)
+      .filter(([, entry]) => !entry.remoteConfirmedAt)
+      .map(([sessionId]) => {
+        const deleting = _sessionInserts.has(sessionId) ? sessionDeletesOf(sessionId) : [];
+        return (deleting.length ? Promise.allSettled(deleting) : sendDeletion(sessionId))
+          .catch(error => console.warn('Could not delete an undone session:', error));
+      });
 
     const canonicalEnergy = energyRes.data
       ? fromRow(ENERGY_FIELDS, energyRes.data)
@@ -2694,7 +2694,7 @@ export const db = {
     // it until its upload answers (BUG-221), so the caller reading it when this
     // settles would report one sent a moment later as failed (#361 review).
     const uploading = changed.added.flatMap(s => sessionInsertsOf(s.id));
-    return { backfilled: Promise.all([...backfills, ...uploading, ...deletionsAfterUploads]) };
+    return { backfilled: Promise.all([...backfills, ...uploading, ...deletions]) };
   },
 
   /**
