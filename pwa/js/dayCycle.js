@@ -429,7 +429,9 @@ export function showMorningModal() {
         renderPage(currentHash());
       } catch (err) {
         console.error('Morning state could not be applied:', err);
-        showToast('今日狀態儲存失敗，可稍後在設定中調整');
+        // BUG-259 (#407 review): no setting changes it; asked again on the next
+        // launch while today's reset is not stored (energy.lastResetDate).
+        showToast('今日狀態儲存失敗；重新開啟 app 時若再詢問，請再選一次');
       }
     });
   });
