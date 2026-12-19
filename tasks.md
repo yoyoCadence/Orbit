@@ -316,6 +316,9 @@
 
 ## In Progress
 
+- [ ] **BUG-260** #408 獨立 review 的 P3：空間不足時早晨的回答沒有上傳、拉取期間回答被拉到的舊狀態蓋掉、只有畫面出錯也說儲存失敗
+  - In progress.
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
