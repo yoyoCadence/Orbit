@@ -106,7 +106,22 @@ function dailyPlanDate() {
 function holdsTodaysMorningState(ownerId, user) {
   if (!ownerId || (get('user')?.id ?? null) !== ownerId) return false;
   const today = effectiveToday(user?.newDayHour ?? 5);
-  return get('energy')?.lastResetDate === today || _resetDateSavedHere.get(ownerId) === today;
+  return get('energy')?.lastResetDate === today || _resetDateSavedHere.get(ownerId) === today
+    || answeredHereToday(ownerId, user, today);
+}
+
+/**
+ * BUG-263 (#410 review P3-1): this page answered the morning modal today, and
+ * the row carries that answer. With nothing storable a pull running at the
+ * answer saw no energy saved (BUG-218's token is stored too), wrote the
+ * energy (not stored) and forgot this page's reset date (BUG-261); a profile
+ * row built after that (an XP event sent first) then left the answer out.
+ * Only this page's own answer, of today, unchanged: not a state it pulled.
+ */
+function answeredHereToday(ownerId, user, today) {
+  const record = _morningAnswersSavedHere.get(ownerId);
+  return record?.day === today && typeof user?.morningState === 'string'
+    && record.morningState === user.morningState;
 }
 
 /**
@@ -922,7 +937,8 @@ const _morningAnswersSavedHere = new Map();
 
 /**
  * BUG-260 (#409 review): records that this device (any tab) saved a morning
- * answer for the owner, and the answer: `{ token, morningState, at }`.
+ * answer for the owner, and the answer: `{ token, morningState, at, day }`
+ * (`day`: the effective day it was given on, BUG-263).
  * A pull's own write of the user leaves it, so a pull tells an answer given
  * here from another tab's pull writing the answer it read, older or newer
  * than its own. The answer is kept with it, not read back from the cached
@@ -932,8 +948,8 @@ const _morningAnswersSavedHere = new Map();
  * stored state, an answer the same as yesterday's was not recorded, and a
  * tab still holding yesterday's user recorded its old state as an answer.
  */
-function markMorningAnswerSavedHere(ownerId, morningState) {
-  const record = { token: uid(), morningState, at: Date.now() };
+function markMorningAnswerSavedHere(ownerId, morningState, day) {
+  const record = { token: uid(), morningState, at: Date.now(), day };
   _morningAnswersSavedHere.set(ownerId, record);
   const key = ownerSyncPendingKey(MORNING_ANSWER_SAVED_HERE_KEY, ownerId);
   if (key) set(key, record);
@@ -3229,7 +3245,7 @@ export const storage = {
     if (!ownerId) return saved;
     // BUG-260 (#409 review): a pull running now keeps this answer.
     if (morningAnswer && storedUser?.id === ownerId && typeof u.morningState === 'string') {
-      markMorningAnswerSavedHere(ownerId, u.morningState);
+      markMorningAnswerSavedHere(ownerId, u.morningState, effectiveToday(u.newDayHour ?? 5));
     }
     const { key: pendingKey, pending } = writeProfileSnapshot(ownerId, u);
     recordSave(PROFILE_SYNC_PENDING_KEY, ownerId, mark,

@@ -18,8 +18,9 @@
 --   權限是整張表的，新欄位不需要另外 GRANT。
 --
 -- 刻意不做：
---   - trigger 擋住較舊的 last_reset_date（BUG-258）：client 判斷新的一天用 `!==`，時區不同或
---     改了換日時間的裝置算出的今天比存著的早，會每次拉取後都再問一次早晨視窗（提案第 6 節）。
+--   - trigger 擋住較舊的 last_reset_date（BUG-258）：「日期只能往前」會把錯的未來日期（時鐘快、
+--     往西旅行的裝置寫的）固定住到那一天過去；這段期間 client 判斷新的一天用 `!==`，所有裝置
+--     每次開啟都再問一次早晨視窗（提案第 6 節）。
 --   - morning_state_on 的範圍限制：寫未來的日期只影響自己那一列。
 --   - morning_state 與 morning_state_on 要同時有值的 CHECK：client 一律兩欄一起送或都不送；
 --     不一致的列由 client 讀取時忽略（日期不等於 last_reset_date 就退回）。

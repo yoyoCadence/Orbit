@@ -1,6 +1,9 @@
 # BUG-262：早晨的回答和當天的重置寫在同一列
 
-狀態：提案（2026-12-19，#411）；BUG-262S 完成（migration 023，待擁有者套用：BUG-262A）。依使用者「提案後 自我檢視 然後開始實作」與「核准項目先做建議的做法、在 PR 說明風險、production 由擁有者執行」，建議第 3 節的方案 D。**要改 schema（`energy` 加兩個可為 NULL 的欄位），production 由擁有者套用（BUG-262A）。**
+狀態：提案（2026-12-19，#411）；BUG-262S 完成（migration 023，待擁有者套用：BUG-262A）。設計上建議第 3 節的方案 D，**時機上現在採方案 E**（#411 獨立 review，BUG-263）：第 7 節第 11 點的停止條件（擁有者待套用的 020～022 都還沒套用）現在就成立。
+- 現在：停止為這一類補推斷，只修 BUG-261 造成的退步（BUG-263）。
+- D 的順序改成 S → A → C：server 部分（BUG-262S，migration 023）先準備好，讓擁有者可以和 020～022 一起套用（BUG-262A）；套用之後才做 client（BUG-262C）。C 不在 A 之前上線：那只會讓每次開啟多一次 PGRST204 的退路，沒有收益。
+- D 要改 schema（`energy` 加兩個可為 NULL 的欄位），production 由擁有者套用。
 
 ## 1. 問題
 
@@ -37,11 +40,11 @@ client 只能推斷「這台手上的 `morning_state` 是不是今天的」，BU
 |---|------|------|------|
 | A | RPC `answer_morning(state, day)` 在一個交易裡寫兩列 | 回答那一刻兩列一致 | 之後兩列仍各自整列上傳（精力每完成一次任務就上傳），沒拉取的裝置照樣把它們拆開；要 `SECURITY DEFINER` 函式與擁有者套用；client 要另一條離線與空間不足的待送路徑 |
 | B | 繼續補 client 的推斷（review 的建議：這個頁面自己的回答紀錄是今天、且與要上傳的狀態相同時也放行） | 不改 schema | 修 1，但仍是推斷。前三輪每一輪都找到新的洞，沒有理由認為這是最後一輪；2～4 不變 |
-| C | `profiles` 加 `morning_state_on`、`morning_answered_at`，trigger 只接受較新的回答 | 回答自帶日期與順序，舊的寫不回去 | 仍是兩列，3、4 照舊；舊版 client 的回答在過渡期完全存不上去；順序依裝置時鐘 |
+| C | `profiles` 加 `morning_state_on`、`morning_answered_at`，trigger 只接受較新的回答 | 回答自帶日期與順序，舊的寫不回去 | 仍是兩列：讀取端能分辨回答不是今天的，不會再把舊的狀態當作今天的，但個人資料送到之前拿不到今天的回答（3、4 從「錯的」變成「沒有」）；舊版 client 的回答在過渡期完全存不上去；順序依裝置時鐘 |
 | **D** | **`energy` 加 `morning_state`、`morning_state_on`：回答和重置日期在同一列、同一次 upsert** | 一致由寫入本身保證，不靠推斷；拉取進行中的回答由 BUG-218 既有的精力保護涵蓋；不需要 trigger 或 RPC；所有 client 都更新之後，可以刪掉 BUG-259～261 的閘門、頁面日期與回答紀錄 | 要 migration（擁有者套用）；過渡期兩個來源並存（第 5 節）；BUG-258 不變 |
 | E | 停止，接受 1～4 | 沒有成本 | 洞留著；BUG-259～261 的推斷程式留著，之後改到同步都要再顧到它 |
 
-**建議 D。** 理由：
+**設計上建議 D**（時機見開頭的狀態與第 7 節第 11 點：現在選 E）。理由：
 
 - 1～4 的根源是一件事拆在兩次寫入。D 讓它變成一次寫入；A、B、C 都還在兩次寫入之間協調。
 - 精力那一列本來就是回答時一定會寫的那一列（今天的重置），也是 BUG-218 在拉取時已經保護的那一列（這台在拉取期間存的會留下）。回答搬進來，就沿用這兩個既有的保證。
@@ -59,7 +62,7 @@ ALTER TABLE energy ADD COLUMN IF NOT EXISTS morning_state text
 ALTER TABLE energy ADD COLUMN IF NOT EXISTS morning_state_on date;
 ```
 
-- 兩欄都可為 NULL、沒有預設值。現有的列是 NULL，只改 catalog，不重寫表。
+- 兩欄都可為 NULL、沒有預設值。現有的列是 NULL，不重寫表（帶 CHECK 的欄位會掃描整張表驗證一次；每個帳號一列，很小）。
 - `morning_state_on` 記錄這個回答是哪一個有效日的。只有和同一列的 `last_reset_date` 相同時，`morning_state` 才算這次重置的回答（4.3）。
   - 需要它的原因：舊版 client 整列上傳精力時不送這兩欄（PostgREST 只更新 payload 裡的欄位），會把 `last_reset_date` 改成今天，留下昨天的 `morning_state`。
 - RLS 不變，沿用 002 的四個 owner-only policy。權限是整張表的，新欄位不需要另外 GRANT（與 020 相同）。
@@ -101,6 +104,8 @@ morningStateOf(energy, user) →
 
 ### 4.5 第 2 節的 1～4
 
+以下在 023 已套用、**且今天的重置是 BUG-262C 之後的 client 寫的**時成立（#411 review）。舊版 client 做的重置、舊版 client 本身、更新前已存的精力，4.3 都退回個人資料，1～4 照舊，直到 BUG-262R。
+
 1. 回答隨精力那一列上去，不經過個人資料，也不經過閘門。
 2. 同上：回答在精力那一列上傳時就到了 server。那一列也沒送到時，server 是昨天的重置配昨天的回答（一致），重新開啟時再問一次。
 3. 和 4. 只有一列。
@@ -124,14 +129,14 @@ morningStateOf(energy, user) →
 
 ## 6. 風險
 
-- **Migration**：可為 NULL、沒有預設值的 `ADD COLUMN` 只改 catalog，但仍要 ACCESS EXCLUSIVE 鎖，會等排在前面的查詢，等待期間擋住精力的讀寫。套用時先 `set lock_timeout = '5s'`（與 020 相同），逾時就失敗、稍後再試。
+- **Migration**：可為 NULL、沒有預設值的 `ADD COLUMN` 不重寫表（`morning_state` 的 CHECK 會掃描整張表驗證一次，每個帳號一列，很小），但仍要 ACCESS EXCLUSIVE 鎖，會等排在前面的查詢，等待期間擋住精力的讀寫。套用時先 `set lock_timeout = '5s'`（與 020 相同），逾時就失敗、稍後再試。
   - 可重複執行（`IF NOT EXISTS`）。
   - 回復：`ALTER TABLE energy DROP COLUMN IF EXISTS morning_state, DROP COLUMN IF EXISTS morning_state_on;`。client 會走 PGRST204 的退路。
 - **PostgREST 的 schema cache**：套用之後要等 PostgREST 重新讀 schema（Supabase 通常在 DDL 之後自動重讀）。在那之前 client 走 PGRST204 的退路，那次開啟不送，下次開啟才送。
 - **過渡期多出來的程式**：BUG-262R 之前，程式比現在多（4.3 的判斷、4.2 的退路），不是少。023 一直沒套用的話，這就是純成本。
 - **一列裡的最後寫入者贏**：見 4.5。
 - **裝置時鐘與有效日**：`morning_state_on` 與 `last_reset_date` 是同一台在同一次寫入的兩個值，4.3 只比對同一列裡的這兩個值，不跨裝置比較，不受時區或換日時間影響。
-- **BUG-258 不在這次處理**：在 023 加「較舊的 `last_reset_date` 不覆蓋較新的」trigger 看似順手，但 client 判斷新的一天用 `!==`（`app.js`、`dayCycle.js`）。時區不同或改了換日時間的裝置，算出的今天比 server 的早，會一直以為是新的一天，每次拉取後都再問一次。要先改 client 的判斷，另案處理。
+- **BUG-258 不在這次處理**：在 023 加「較舊的 `last_reset_date` 不覆蓋較新的」trigger 看似順手，但它會把錯的未來日期固定住（時鐘快的裝置、往西旅行的裝置寫的），直到那一天過去為止；這段期間，client 判斷新的一天用 `!==`（`app.js` 開啟時、`dayCycle.js` 換日時），所有裝置每次開啟都會再問一次早晨視窗。沒有 trigger 時，時區不同的兩台已經會互相觸發（A 回答後 B 下次開啟再問，B 回答後換 A），trigger 只是把它固定在時間落後的那台。要先改 client 的判斷（存著的日期不早於今天就算已重置），另案處理（#411 review 更正：原本寫「每次拉取後都再問」不對，早晨視窗只在開啟與換日時出現）。
 - **安全**：沒有新函式，沒有 `SECURITY DEFINER`；RLS 與權限不變；client 只用 anon key。
 
 ## 7. 自我檢視
@@ -153,10 +158,10 @@ morningStateOf(energy, user) →
 10. **「BUG-262R 能不能更早」**：不行。舊版 client（1.42.92～1.42.95）以個人資料為基準，新版不再寫它的話，舊版的基準就停在最後一次。單一使用者、PWA 會自動更新，實際上幾天內就會成立；條件寫成由擁有者確認。
 11. **成本與收益**：這是第四個為一個只用於顯示的數字開的 PR（BUG-259～262）。
     - D 的實作（S＋C）規模大約與 BUG-260 相同。
-    - 收益主要不是修 1～4（都很窄），而是 BUG-262R 之後刪掉 BUG-259～261 的推斷，之後改同步時不必再顧到它。
-    - 這個收益要等擁有者套用 023。若擁有者近期不會套用 migration（020～022 都還沒套用），收益不會實現，應改選 E：把 1～4 記入 Backlog，停止處理這一類。
-    - 依使用者「提案後 自我檢視 然後開始實作」與 BUG-207S／C 的先例（021 同樣等擁有者套用），照 D 實作。擁有者不打算套用時，BUG-262C 可以留著（不生效、無害）或回退，BUG-262R 不做。
-12. **#410 review P3-1 不另外修**：照方案 B 再補一次推斷，違反本提案的結論；它在 D 套用之後就不存在。在 023 套用之前，它留在 main（窄：快取完全寫不進去、拉取進行中回答、又有 XP 事件在等）。
+    - 收益主要不是修 1～4（都很窄），而是 BUG-262R 之後刪掉 BUG-259～261 的推斷，之後改同步時不必再顧到它。收益要等三件事：023 套用、所有裝置更新、BUG-262R。在那之前程式只增不減，而且過渡期有兩個來源，正是這三輪 review 一直找到洞的那種結構。
+    - 若擁有者近期不會套用 migration，收益不會實現，應改選 E：把 1～4 記入 Backlog，停止處理這一類。
+    - **結論（#411 review 更正）**：初稿寫了這個停止條件，卻又引 BUG-207S／C 的先例照 D 實作；而 020～022 都還沒套用，條件現在就成立，BUG-207C 本身就是「client 已上線、等 migration、不生效」的例子。所以現在選 E；S 已經寫好、成本低，先合併讓擁有者可以一起套用；C 等 A。
+12. **#410 review P3-1**：初稿說「不另外修，由 D 取代」，等於為了不再補推斷，把已知的退步留在 main，直到一個還沒排定的 migration 套用之後。改成修掉（BUG-263）：閘門也接受這個頁面今天自己的回答（回答紀錄記下有效日，狀態與要上傳的相同），回到 BUG-261 之前在這個情況的行為。拉到的狀態、昨天的回答都不算。
 
 ## 8. 測試計畫
 
@@ -180,8 +185,10 @@ morningStateOf(energy, user) →
 
 ## 9. 實作拆分
 
-- **本 PR**：本文件，以及 #410 review P3-2 的測試（拉取留下精力時，也留下頁面的重置日期；抓到變異 M5）。
+- **#411**：本文件，以及 #410 review P3-2 的測試（拉取留下精力時，也留下頁面的重置日期；抓到變異 M5）。
+- **BUG-263**（#411 review）：現在選 E；修 #410 review P3-1 的退步；本文件幾處更正。
 - **BUG-262S**：`pwa/db/023_energy_morning_state.sql` 與 `tests/database/bug262.test.sql`。migration 屬高風險變更，PR 說明風險，production 由擁有者套用。不升版（沒有 app 改變）。
-- **BUG-262C**：第 4.2～4.4 節與第 8 節的 client 測試；升版、CHANGELOG。
+- **BUG-262C**：BUG-262A 之後才做。第 4.2～4.4 節與第 8 節的 client 測試；升版、CHANGELOG。
+  - 實作時要確認（#411 review）：精力的 upsert 維持單一物件（supabase-js 只對陣列加 `columns=`，「不送」要靠欄位真的不在 payload 裡）；單一物件帶不存在的欄位時 PostgREST 回的錯誤碼與訊息，BUG-128 驗證的是 `columns=` 的路徑，要另外確認，否則 023 套用前的精力上傳可能一直失敗；上傳條件檢查 `morningStateOn` 是合法日期，不只是有沒有值。
 - **BUG-262A**（擁有者）：在 production 套用 023，乾跑步驟照 BUG-128A。
 - **BUG-262R**：第 5 節的條件成立之後，移除 BUG-259～261 的推斷與個人資料 `morning_state` 的上傳。
