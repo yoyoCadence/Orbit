@@ -207,6 +207,48 @@ describe('BUG-260: the morning answered while this device\'s pull runs', () => {
     expect(storage.getUser().morningState).toBe('tired');
   });
 
+  it('an answer the cache could not store: the pull keeps the answer, not the cached user\'s older state (#409 review)', async () => {
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(YESTERDAY));
+    // The pull reads tired (as answered here a moment ago, or by another device).
+    const done = await pullAnswerHeld();
+
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === `${PREFIX}user`) {
+        const err = new Error('quota'); err.name = 'QuotaExceededError'; throw err;
+      }
+      return setItem.call(this, key, value);
+    });
+    expect(storage.saveUser({ ...storage.getUser(), morningState: 'tired' })).toBe(false);
+    expect(lsGet('user').morningState).toBe('good');
+    full.mockRestore();   // space freed before the pull writes
+    await done();
+
+    expect(storage.getUser().morningState).toBe('tired');
+  });
+
+  it('with nothing storable, the later of another tab\'s answer and this page\'s is kept', async () => {
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(YESTERDAY));
+    const done = await pullAnswerHeld();
+
+    vi.resetModules();
+    const { storage: otherTab } = await import('../../pwa/js/storage.js');
+    otherTab.saveUser({ ...otherTab.getUser(), morningState: 'normal' });
+    // A moment later, this page answers again with storage full: neither the
+    // user nor its record is stored; this page holds the record in memory.
+    vi.setSystemTime(new Date(2026, 6, 17, 12, 0, 5));
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      const err = new Error('quota'); err.name = 'QuotaExceededError'; throw err;
+    });
+    expect(storage.saveUser({ ...storage.getUser(), morningState: 'tired' })).toBe(false);
+    full.mockRestore();
+    await done();
+
+    expect(storage.getUser().morningState).toBe('tired');
+  });
+
   it('energy used while the pull runs, with no answer, still takes the state pulled', async () => {
     // Another device's answer (tired) is the later one; this device spent
     // energy during the pull (BUG-218 keeps it) but answered nothing.
