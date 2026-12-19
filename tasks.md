@@ -14,9 +14,14 @@
 
 ## Backlog
 
+- [ ] **BUG-262R** 移除 BUG-259～261 對早晨回答的推斷（[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 5 節）
+  - 條件：023 已在 production 套用（BUG-262A），且擁有者確認所有裝置都已更新到 BUG-262C 之後的版本。之前不能做：1.42.92～1.42.95 以個人資料的 `morning_state` 為基準。
+  - 範圍：不再讀、也不再上傳個人資料的 `morning_state`；刪掉 `holdsTodaysMorningState`、`_resetDateSavedHere`、回答紀錄（`markMorningAnswerSavedHere`、`morningAnswerSince`）、`saveUser` 的 `morningAnswer` 選項與只測它們的測試。
+
 - [ ] **BUG-258** `energy.last_reset_date` 仍以整列上傳，較舊的裝置會把它寫回昨天（BUG-257 提案第 6 節；P3，另案評估、不排入）
   - 結果：那台（或拉到它的）再問一次早晨視窗，與 BUG-257 之前相同；精力本身由 session 推算，不受影響。
   - 可能的做法：上傳改成條件更新（`update … where last_reset_date is null or last_reset_date <= 這台的`），不改 schema；舊版 client 仍會寫回。
+  - 不論在 client 或 server 擋（BUG-262 提案第 6 節）：client 判斷新的一天用 `!==`（`app.js`、`dayCycle.js`），時區不同或改了換日時間的裝置算出的今天比存著的早，會一直當作新的一天、每次拉取後再問一次。要先改成「存著的日期不早於今天就算已重置」。
 
 - [ ] **BUG-256** #404（BUG-255）獨立 review 的 P3，依停止規則記下、不另開 PR（2026-12-19；P3）
   - P3-1：重複刪除的時間窗變長。拉取不再等刪除（BUG-255），所以設定頁的手動同步（它不等 `backfilled`），或拉取失敗後的下一次同步，可能在前一次的刪除還在等鎖時再送一次。無害：session id 是 UUID 不會重用，第二個刪除刪到 0 列照樣確認（review 的 probe：送出順序 `insert s1`、`delete s1`、`delete s1`，那一列不在，同步結果 0）。要收掉的話，拉取也併入這個頁面在路上的刪除（`sessionDeletesOf()`，目前只在這個頁面也在上傳那一筆時才用）。
@@ -170,6 +175,13 @@
 
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
+- [ ] **BUG-262S** `energy` 加 `morning_state`、`morning_state_on`（migration 023 與 `tests/database/bug262.test.sql`；[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.1、8 節）
+  - 兩欄可為 NULL、沒有預設值；`morning_state` 只能是 good／normal／tired；不加 trigger；RLS 與權限沿用 002。高風險變更：PR 說明風險，production 由擁有者套用（BUG-262A）。不升版。
+
+- [ ] **BUG-262C** 早晨的回答隨精力那一列上傳，基準從精力那一列讀（同上第 4.2～4.4、8 節）
+  - 回答時精力帶回答與今天的日期、一定存；上傳時沒有日期就兩欄都不送（不送 NULL）；023 還沒套用時（PGRST204）不帶它們重送一次、該次開啟不再送；`morningStateOf()` 在日期等於 `last_reset_date` 時取精力的，否則退回個人資料（現在的行為）。個人資料照舊上傳 `morning_state`、閘門照舊（過渡期）。
+  - 升版、CHANGELOG；兩台裝置的 e2e。
+
 - [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
   - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
   - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
@@ -182,6 +194,10 @@
   - 只移除 `leaderboard_view`（`DROP VIEW IF EXISTS`，不加 CASCADE），可重複執行；與 020、021 沒有依賴，誰先套都可以。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 022 的內容 ＋ `tests/database/pro014e3.test.sql` 從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set local lock_timeout = '5s'`（DROP VIEW 只鎖 view 本身，本機看過不鎖 profiles 與 sessions）。
   - 套用後檢查：`select to_regclass('public.leaderboard_view');` 是 NULL；用 app 打開排行榜照常顯示。v1.41.18 之前的舊版 app 在更新前會顯示「無法載入排行榜」。
   - 套用後不要再執行 005、010、015、018（會重建 view，並拿到 anon 也能讀的預設權限）；真的執行了，再套一次 022。回滾：`tests/database/pro014e3.rollback.sql`（重建 018 的 view 與 015 的權限，需另行核准）。
+
+- [ ] **BUG-262A**（擁有者）在 production 套用 `pwa/db/023_energy_morning_state.sql`（BUG-262S 合併之後）
+  - 步驟與乾跑照 BUG-128A（`lock_timeout`），測試檔是 `tests/database/bug262.test.sql`；BUG-262S 的 PR 會寫出完整步驟。
+  - 不套用的話：BUG-262C 不生效（退回現在的行為），BUG-262R 不能做。若不打算套用，告訴 agent，改為停止處理這一類（提案第 7 節第 11 點）。
 
 - [ ] **HW-112D** 佐證照片：擁有者驗收與後續評估（HW-112C1／C2a／C2b 已完成，見 Done）
   - 留下的 P3（#257 審查，不急）：(1) ~~永遠上傳不了的照片會讓「檢查同步」一直說還有照片沒上傳~~ 已於 #261 完成（v1.41.26，擁有者 2026-11-19 同意，見 Done 的 HW-112D (a)）；(2) ~~`storage.saveSessions()` 不檢查擁有者~~ 已於 #262 完成（v1.41.27，見 Done 的 HW-112D (b)）。
@@ -322,6 +338,13 @@
 ---
 
 ## Done
+
+- [x] **BUG-262** 早晨的回答與當天的重置分在兩列：提案與 #410 獨立 review 的測試缺口（2026-12-19）
+  - 提案：[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md)。BUG-259～261 三個 PR 都在推斷「這台的 `morning_state` 是不是今天的」，每一輪 review 都在新的邊界找到同一類的洞，根源是回答（個人資料那一列）和重置日期（精力那一列）不在同一次寫入。建議方案 D：`energy` 加 `morning_state`、`morning_state_on`，回答隨重置的那一列一起上傳；拉取進行中的回答由 BUG-218 既有的精力保護涵蓋；所有 client 更新後刪掉 BUG-259～261 的推斷（BUG-262R）。不選 RPC（之後的整列上傳仍會拆開兩列）、繼續補推斷（第四輪）、profile 加 trigger（仍是兩列，且過渡期舊版的回答存不上去）。
+  - 自我檢視的結論寫明弱點：023 套用之前 D 不生效，擁有者待套用的已有 020～022；不打算套用時應改為停止處理這一類（第 7 節第 11 點）。BUG-258 不放進 023：client 判斷新的一天用 `!==`，擋住較舊的日期會讓時區不同的裝置每次拉取都再問。
+  - #410 review P3-1（快取完全寫不進去、拉取進行中回答、回答的個人資料那一列在拉取寫入之後才組時，`morning_state` 不見了；BUG-261 造成的窄退步）：不再補推斷，由 D 取代；023 套用之前留在 main。
+  - #410 review P3-2（測試缺口）：`tests/integration/bug260-morning-answer.test.js` 加 1 個：user 與精力寫不進去（token 可以）、拉取進行中回答、回答的個人資料那一列等 XP 事件，BUG-218 留下精力時也留下頁面的重置日期，`morning_state` 照樣上傳。main 上通過；變異 M5（BUG-218 留下精力時也忘掉日期）下失敗。M18（拉取沒有拿到精力那一列時也忘掉）仍存活：只在 server 沒有精力那一列時不同，回答本身就會建立那一列，不另寫測試。
+  - 不升版（文件與測試）。
 
 - [x] **BUG-261** #409 獨立 review 的 P3：早晨的回答改由早晨視窗明確記錄、拉取帶來較舊的重置時不再放行、補測試缺口（2026-12-19；v1.42.95）
   - P3-2：BUG-260 從「`saveUser` 改變了存著的早晨狀態」推斷這是回答，記下紀錄讓進行中的拉取留著它。推斷有兩種錯：
