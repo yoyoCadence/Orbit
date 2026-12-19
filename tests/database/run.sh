@@ -82,12 +82,25 @@ for test in "${tests[@]}"; do
   # A test of a database object that a later migration removes says so in a line of its
   # own, `-- run.sh: migrations before NNN`: only the migrations numbered below NNN apply.
   before=$(sed -nE 's/^-- run\.sh: migrations before ([0-9]{3})$/\1/p' "$test" | head -n 1)
+  # A test that a migration can run again says so in a line of its own,
+  # `-- run.sh: apply NNN twice`: that migration runs a second time right after the first.
+  twice=$(sed -nE 's/^-- run\.sh: apply ([0-9]{3}) twice$/\1/p' "$test" | head -n 1)
+  applied_twice=""
   if [ "$ok" = 1 ]; then
     for migration in pwa/db/0*.sql; do
       step=$(basename "$migration")
       if [ -n "$before" ] && [ "$((10#${step:0:3}))" -ge "$((10#$before))" ]; then break; fi
       psql_q -d "$db" -f "$migration" >"$log" 2>&1 || { ok=0; break; }
+      if [ -n "$twice" ] && [ "$((10#${step:0:3}))" -eq "$((10#$twice))" ]; then
+        step="$step (second run)"
+        psql_q -d "$db" -f "$migration" >"$log" 2>&1 || { ok=0; break; }
+        applied_twice=1
+      fi
     done
+  fi
+  if [ "$ok" = 1 ] && [ -n "$twice" ] && [ -z "$applied_twice" ]; then
+    ok=0; step="apply $twice twice"
+    echo "no migration $twice was applied (none numbered $twice, or a 'migrations before' line cuts it off)" >"$log"
   fi
   if [ "$ok" = 1 ]; then
     step="test"

@@ -3,9 +3,11 @@
 -- 前置：已套用 001～023（本機 run.sh：support/supabase-standin.sql → pwa/db/0*.sql）。
 -- 執行：tests/database/run.sh tests/database/bug262.test.sql
 -- production 乾跑（需擁有者核准）：begin; set local lock_timeout = '5s'; ＋ 023 的內容 ＋
---   本檔從第一個 do $$ 到最後的 rollback; 之前 ＋ rollback;
+--   本檔從第 0 節的 do $$ 到最後一行 rollback; 之前 ＋ rollback;
 -- 全部在單一 transaction 內，結尾 rollback，不留下任何資料。**一定要保留開頭的 begin;**。
 -- 任一 ASSERT 失敗即中止。兩個合成帳號（example.invalid）：A 與 B。
+-- 本機 run.sh 套用 023 兩次（下一行），第 7 節確認第二次沒有多一個 CHECK。
+-- run.sh: apply 023 twice
 
 begin;
 
@@ -193,12 +195,9 @@ begin
     'anon changed B''s morning answer';
 end $$;
 
--- 7. 023 可以重複執行：再跑一次 023 的兩行（與 023 相同）。欄位已存在時 PostgreSQL 略過整個
---    ADD COLUMN（連同它的 CHECK），不會多一個 CHECK；改了 023 這兩行時，這裡要一起改。
-ALTER TABLE energy ADD COLUMN IF NOT EXISTS morning_state text
-  CONSTRAINT energy_morning_state_check CHECK (morning_state IN ('good', 'normal', 'tired'));
-ALTER TABLE energy ADD COLUMN IF NOT EXISTS morning_state_on date;
-
+-- 7. 023 可以重複執行：run.sh 套用了 023 兩次（開頭的標記；不能重複執行時第二次就失敗）。
+--    欄位已存在時 PostgreSQL 略過整個 ADD COLUMN（連同它的 CHECK），不會多一個 CHECK。
+--    production 乾跑時 023 只跑一次，這裡只確認只有一個 CHECK。
 do $$
 begin
   assert (select count(*) from pg_constraint

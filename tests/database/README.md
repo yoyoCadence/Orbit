@@ -15,6 +15,8 @@ tests/database/run.sh tests/database/pro017.test.sql   # 指定幾份
 
 測的是之後被 migration 移除的物件時（例如 022 移除了 `leaderboard_view`，`infra110` 與 `pro014e` 測的是移除之前），測試檔裡單獨一行寫 `-- run.sh: migrations before 022`：只套用編號小於 022 的 migration。
 
+測 migration 可以重複執行時（例如 023），測試檔裡單獨一行寫 `-- run.sh: apply 023 twice`：那個 migration 套用後立刻再套用一次，第二次失敗時這份測試失敗（`FAIL bug262 (023_energy_morning_state.sql (second run))`）；沒有那個編號的 migration（或被 `migrations before` 擋掉）時也失敗。
+
 只能對本機、可以丟棄的叢集執行，**不要指向 Supabase**：`PGHOST` 不是本機時直接拒絕（`ORBIT_DB_TEST_ALLOW_REMOTE=1` 才放行）。
 
 ### Claude Code 的雲端容器
