@@ -316,6 +316,9 @@
 
 ## In Progress
 
+- [ ] **BUG-261** #409 獨立 review 的 P3：早晨的回答改由早晨視窗明確記錄、拉取帶來較舊的重置時不再放行、補測試缺口
+  - In progress.
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
