@@ -504,22 +504,38 @@ describe('BUG-261 (#409 review): what counts as an answer, and an older reset pu
       await settle();
       expect(server.profile.morning_state).toBe('tired');
 
-      // Today: another device answered normal; this page, not asked yet and
-      // with its user and energy unstorable, saves its profile.
+      // Today: another device answered normal; this page, not asked yet, saves its profile.
       vi.setSystemTime(new Date(2026, 6, 17, 12, 0, 0));
       server.profile = { ...server.profile, morning_state: 'normal' };
-      const full = unstorable(key => key === `${PREFIX}user` || key === `${PREFIX}energy`);
       storage.saveUser({ ...storage.getUser(), totalXP: 110 }, OWNER);
       await settle();
-      full.mockRestore();
 
       expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
       expect(server.profile.morning_state).toBe('normal');
     });
 
-    it('a state this page pulled, not its answer, does not pass with storage full', async () => {
+    it('the answer\'s day is the effective day: one given before newDayHour does not pass later that calendar day (#412 review)', async () => {
+      vi.setSystemTime(new Date(2026, 6, 17, 6, 0, 0));   // effective 2026-07-16 with newDayHour 8
+      lsSet('user', user({ morningState: 'good', newDayHour: 8 }));
+      lsSet('energy', energy('2026-07-15'));
+      storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
+      storage.saveEnergy(energy(YESTERDAY, 75), OWNER);
+      await settle();
+      expect(server.profile.morning_state).toBe('tired');
+
+      vi.setSystemTime(new Date(2026, 6, 17, 9, 0, 0));   // effective 2026-07-17: not asked yet
+      server.profile = { ...server.profile, morning_state: 'normal' };   // another device's answer today
+      storage.saveUser({ ...storage.getUser(), totalXP: 110 }, OWNER);
+      await settle();
+
+      expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
+      expect(server.profile.morning_state).toBe('normal');
+    });
+
+    it('a state this page pulled after its answer, not the answer, does not pass once the pull forgot the reset date', async () => {
       // This page answered tired today; its own pull then brought another
-      // device's later answer (normal) and an older reset, none of it stored.
+      // device's later answer (normal) with an older reset (stored), and
+      // forgot this page's reset date (BUG-261).
       lsSet('user', user({ morningState: 'good' }));
       lsSet('energy', energy(YESTERDAY));
       storage.saveUser({ ...storage.getUser(), morningState: 'tired' }, OWNER, ANSWER);
@@ -530,12 +546,10 @@ describe('BUG-261 (#409 review): what counts as an answer, and an older reset pu
       await db.loadFromRemote(OWNER);
       expect(storage.getUser().morningState).toBe('normal');
 
-      // Its profile goes up again with the pulled state, the reset date forgotten.
-      const full = unstorable(key => key === `${PREFIX}user` || key === `${PREFIX}energy`);
+      // Its profile goes up again with the pulled state.
       server.profile = { ...server.profile, morning_state: 'good' };
       storage.saveUser({ ...storage.getUser(), totalXP: 110 }, OWNER);
       await settle();
-      full.mockRestore();
 
       expect(profileRows().at(-1)).not.toHaveProperty('morning_state');
       expect(server.profile.morning_state).toBe('good');
