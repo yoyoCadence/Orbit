@@ -177,6 +177,36 @@ describe('BUG-260: the morning answered while this device\'s pull runs', () => {
     expect(server.profile.morning_state).toBe('tired');
   });
 
+  it('an answer given in another tab while the pull runs stays too', async () => {
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(YESTERDAY));
+    server.profile.morning_state = 'good';
+    const done = await pullAnswerHeld();
+
+    // Another tab of this device: its own copy of storage.js, the same storage.
+    vi.resetModules();
+    const { storage: otherTab } = await import('../../pwa/js/storage.js');
+    otherTab.saveUser({ ...otherTab.getUser(), morningState: 'tired' });
+    otherTab.saveEnergy(energy(TODAY, 75), OWNER);
+    await done();
+
+    expect(storage.getUser().morningState).toBe('tired');
+  });
+
+  it('another tab\'s pull writing the state it read is no answer: this pull writes its own (#409 review)', async () => {
+    // The server holds another device's later answer (tired); another tab of
+    // this device pulled before it and writes the older one it read (normal)
+    // while this pull runs. A cache that changed is not an answer given here.
+    lsSet('user', user({ morningState: 'good' }));
+    lsSet('energy', energy(TODAY, 80));
+    const done = await pullAnswerHeld();
+
+    lsSet('user', { ...lsGet('user'), morningState: 'normal' });
+    await done();
+
+    expect(storage.getUser().morningState).toBe('tired');
+  });
+
   it('energy used while the pull runs, with no answer, still takes the state pulled', async () => {
     // Another device's answer (tired) is the later one; this device spent
     // energy during the pull (BUG-218 keeps it) but answered nothing.
