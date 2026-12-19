@@ -166,10 +166,6 @@
 
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
-- [ ] **BUG-257C** 精力由當天的 session 推算（BUG-257 的實作，[`docs/bug-257-energy-from-sessions.md`](docs/bug-257-energy-from-sessions.md) 第 4、8 節）
-  - 新模組 `pwa/js/energyFromSessions.js`；完成、撤銷、早晨重置與重新讀 central state 之後推算；`storage.js` 不改；上傳照舊整列（給舊版 client）。
-  - 不改 schema，沒有擁有者的 production 步驟。
-
 - [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
   - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
   - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
@@ -315,6 +311,11 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-257C** 精力由當天的 session 推算（BUG-257 的實作，[`docs/bug-257-energy-from-sessions.md`](docs/bug-257-energy-from-sessions.md) 第 4、8 節）
+  - 新模組 `pwa/js/energyFromSessions.js`；完成、撤銷、早晨重置與重新讀 central state 之後推算；`storage.js` 不改；上傳照舊整列（給舊版 client）。
+  - 不改 schema，沒有擁有者的 production 步驟。
+  - In progress（2026-12-19）：#406（提案）之後開始。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
