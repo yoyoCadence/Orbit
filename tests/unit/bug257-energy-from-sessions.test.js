@@ -8,7 +8,7 @@
  * in dayCycle.test.js, two devices in tests/e2e/bug257-energy-from-sessions.test.js.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   ENERGY_BY_MORNING_STATE,
   deriveCurrentEnergy,
@@ -170,7 +170,7 @@ describe('settleEnergyFromSessions', () => {
     const energy = reset();
     const central = { user: { id: 'owner-1', morningState: 'tired' }, sessions: [session({ energyCost: 5 })], energy };
     const api = storageApi();
-    expect(settleEnergyFromSessions(central, api)).toBe(true);
+    expect(settleEnergyFromSessions(central, api, { today: TODAY })).toBe(true);
     expect(central.energy).toEqual({ ...energy, currentEnergy: 70 });
     expect(central.energy).not.toBe(energy);   // not the object read from storage
     expect(energy.currentEnergy).toBe(12);
@@ -180,31 +180,70 @@ describe('settleEnergyFromSessions', () => {
   it('stores nothing when it already matches', () => {
     const central = { user: { id: 'owner-1' }, sessions: [session({ energyCost: 5 })], energy: reset(TODAY, { currentEnergy: 85 }) };
     const api = storageApi();
-    expect(settleEnergyFromSessions(central, api)).toBe(false);
+    expect(settleEnergyFromSessions(central, api, { today: TODAY })).toBe(false);
     expect(api.saveEnergy).not.toHaveBeenCalled();
   });
 
   it('leaves it before any morning reset, without a user, or without energy', () => {
     const api = storageApi();
     const noReset = { user: { id: 'owner-1' }, sessions: [], energy: reset('', { currentEnergy: 33 }) };
-    expect(settleEnergyFromSessions(noReset, api)).toBe(false);
+    expect(settleEnergyFromSessions(noReset, api, { today: TODAY })).toBe(false);
     expect(noReset.energy.currentEnergy).toBe(33);
     const signedOut = { user: null, sessions: [], energy: reset() };
-    expect(settleEnergyFromSessions(signedOut, api)).toBe(false);
+    expect(settleEnergyFromSessions(signedOut, api, { today: TODAY })).toBe(false);
     expect(signedOut.energy.currentEnergy).toBe(12);
-    expect(settleEnergyFromSessions({ user: { id: 'owner-1' }, sessions: [], energy: null }, api)).toBe(false);
-    expect(settleEnergyFromSessions(null, api)).toBe(false);
+    expect(settleEnergyFromSessions({ user: { id: 'owner-1' }, sessions: [], energy: null }, api, { today: TODAY })).toBe(false);
+    expect(settleEnergyFromSessions(null, api, { today: TODAY })).toBe(false);
     expect(api.saveEnergy).not.toHaveBeenCalled();
   });
 
   it('a guest (an id of this device) is settled the same way; a storage with no save only in memory', () => {
     const guest = { user: { id: 'local-guest' }, sessions: [], energy: reset() };
-    expect(settleEnergyFromSessions(guest, {})).toBe(true);
+    expect(settleEnergyFromSessions(guest, {}, { today: TODAY })).toBe(true);
     expect(guest.energy.currentEnergy).toBe(90);
+  });
+
+  it('#407 review: not before today\'s reset, so an earlier day\'s last_reset_date is not uploaded over today\'s', () => {
+    // A cached boot on a new day, the morning modal not answered yet: the
+    // number shown stays as stored (as before), and nothing is saved, which
+    // would upload {last_reset_date: yesterday} over the row another device
+    // already reset today, and ask it again.
+    const energy = reset(YESTERDAY, { currentEnergy: 33 });
+    const central = { user: { id: 'owner-1', morningState: 'good' }, sessions: [session({ date: YESTERDAY, energyCost: 5 })], energy };
+    const api = storageApi();
+    expect(settleEnergyFromSessions(central, api, { today: TODAY })).toBe(false);
+    expect(central.energy).toBe(energy);
+    expect(energy.currentEnergy).toBe(33);
+    expect(api.saveEnergy).not.toHaveBeenCalled();
+  });
+
+  describe('today by default: the user\'s effective today (newDayHour)', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('before newDayHour it is still the previous day', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(2026, 6, 17, 3, 0, 0));   // 03:00 local, 17 July
+      const api = storageApi();
+      const late = { user: { id: 'owner-1', newDayHour: 5 }, sessions: [], energy: reset(YESTERDAY) };
+      expect(settleEnergyFromSessions(late, api)).toBe(true);
+      expect(late.energy.currentEnergy).toBe(90);
+      const early = { user: { id: 'owner-1', newDayHour: 0 }, sessions: [], energy: reset(YESTERDAY) };
+      expect(settleEnergyFromSessions(early, api)).toBe(false);
+      // No newDayHour: 5, as eToday() reads it.
+      const unset = { user: { id: 'owner-1' }, sessions: [], energy: reset(YESTERDAY) };
+      expect(settleEnergyFromSessions(unset, api)).toBe(true);
+    });
   });
 });
 
 describe('reading the central state again (loading, every sync, the settings sync)', () => {
+  // The controller settles against the real today: noon local, 17 July.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 6, 17, 12, 0, 0));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
   function storageWith({ user, sessions, energy }) {
     return {
       getUser: vi.fn(() => user),
@@ -234,6 +273,17 @@ describe('reading the central state again (loading, every sync, the settings syn
     const user = { id: 'owner-1', morningState: 'good' };
     const energy = { currentEnergy: 96, maxEnergy: 100, lastResetDate: TODAY };
     const api = storageWith({ user, sessions: [session({ energyCost: 4 })], energy });
+    const central = {};
+    refreshCanonicalStateAndReconcilePersonalSpaceV2({ centralState: central, storageApi: api, v2Enabled: false });
+    expect(central.energy).toBe(energy);
+    expect(api.saveEnergy).not.toHaveBeenCalled();
+  });
+
+  it('#407 review: a cached boot on a new day, before the morning answer, uploads nothing', () => {
+    const user = { id: 'owner-1', morningState: 'normal' };
+    // Yesterday's number, as an older version of the app stored it.
+    const energy = { currentEnergy: 41, maxEnergy: 100, lastResetDate: YESTERDAY };
+    const api = storageWith({ user, sessions: [session({ date: YESTERDAY, energyCost: 4 })], energy });
     const central = {};
     refreshCanonicalStateAndReconcilePersonalSpaceV2({ centralState: central, storageApi: api, v2Enabled: false });
     expect(central.energy).toBe(energy);

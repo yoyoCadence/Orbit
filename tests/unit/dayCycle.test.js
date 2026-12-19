@@ -87,6 +87,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   storageMock.saveUser.mockReturnValue(true);
   storageMock.saveEnergy.mockReturnValue(true);
+  // clearAllMocks keeps a mockReturnValue: one test's sessions must not leak.
+  storageMock.getSessions.mockReturnValue([]);
   seedSignedInUser();
 });
 
@@ -119,6 +121,45 @@ describe('showMorningModal', () => {
 
     expect(state.energy).toEqual({ currentEnergy: 60, maxEnergy: 100, lastResetDate: TODAY });
     expect(storageMock.saveEnergy).toHaveBeenCalledWith(state.energy, 'u1');
+  });
+
+  it('BUG-257 (#407 review): answered after a pull already brought another device\'s reset for today, the answer is still the base', () => {
+    // The modal opened on a cached boot (yesterday's reset here). Meanwhile the
+    // pull brought the row another device reset today, with an older
+    // morning_state (good): 100 − 15 = 85 was shown. The reset is not due any
+    // more, yet this answer, tired, is today's base: 75 − 15 = 60.
+    state.user.morningState = 'good';
+    state.energy = { currentEnergy: 85, maxEnergy: 100, lastResetDate: TODAY };
+    storageMock.getSessions.mockReturnValue([
+      { id: 'other-device', date: TODAY, completedAt: `${TODAY}T01:00:00.000Z`, energyCost: 15 },
+    ]);
+    showMorningModal();
+    clickState('tired');
+
+    expect(state.user.morningState).toBe('tired');
+    expect(state.energy).toEqual({ currentEnergy: 60, maxEnergy: 100, lastResetDate: TODAY });
+    expect(storageMock.saveEnergy).toHaveBeenCalledTimes(1);
+    expect(storageMock.saveEnergy).toHaveBeenCalledWith(state.energy, 'u1');
+    expect(updateHeaderMock).toHaveBeenCalled();
+  });
+
+  it('BUG-257: an answer that leaves today\'s energy as it is stores nothing more', () => {
+    state.user.morningState = 'good';
+    state.energy = { currentEnergy: 85, maxEnergy: 100, lastResetDate: TODAY };
+    storageMock.getSessions.mockReturnValue([
+      { id: 'other-device', date: TODAY, completedAt: `${TODAY}T01:00:00.000Z`, energyCost: 15 },
+    ]);
+    showMorningModal();
+    clickState('good');
+
+    expect(state.energy.currentEnergy).toBe(85);
+    expect(storageMock.saveEnergy).not.toHaveBeenCalled();
+    // A new day here: the reset stores it once, the rebase finds nothing to change.
+    state.energy = { currentEnergy: 40, maxEnergy: 100, lastResetDate: YESTERDAY };
+    showMorningModal();
+    clickState('good');
+    expect(state.energy).toEqual({ currentEnergy: 85, maxEnergy: 100, lastResetDate: TODAY });
+    expect(storageMock.saveEnergy).toHaveBeenCalledTimes(1);
   });
 
   it('closes and warns instead of freezing when localStorage is full', () => {

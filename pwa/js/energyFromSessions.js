@@ -4,6 +4,8 @@
 // other device's costs and gains. Devices holding the same sessions show the
 // same energy, whoever uploaded last. See docs/bug-257-energy-from-sessions.md.
 
+import { effectiveToday } from './utils.js';
+
 /** The morning reset's energy for the state chosen in the morning modal. */
 export const ENERGY_BY_MORNING_STATE = Object.freeze({ good: 100, normal: 90, tired: 75 });
 
@@ -68,11 +70,19 @@ export function deriveCurrentEnergy(energy, sessions, morningState) {
  * its energy as worked out from its sessions. Stored (and so uploaded, for the
  * clients that still read the row) only when it differs.
  *
+ * Only once the energy holds today's reset (#407 review): a device not asked
+ * today yet keeps the number it shows, as before, until the morning modal is
+ * answered. Settling it would upload an earlier day's `last_reset_date` over
+ * the row another device already reset today, which then asks again.
+ *
+ * @param {{ today?: string }} [options] today's date (YYYY-MM-DD); by default
+ *   the user's effective today (`newDayHour`)
  * @returns {boolean} whether the energy changed
  */
-export function settleEnergyFromSessions(centralState, storageApi) {
+export function settleEnergyFromSessions(centralState, storageApi, { today } = {}) {
   const user = centralState?.user;
   if (!user || !centralState.energy) return false;
+  if (centralState.energy.lastResetDate !== (today ?? effectiveToday(user.newDayHour ?? 5))) return false;
   const derived = deriveCurrentEnergy(centralState.energy, centralState.sessions, user.morningState);
   if (derived === null || derived === centralState.energy.currentEnergy) return false;
   centralState.energy = { ...centralState.energy, currentEnergy: derived };

@@ -73,6 +73,19 @@ export function resetEnergyIfNewDay(morningState) {
   storage.saveEnergy(state.energy, state.user?.id ?? null);
 }
 
+/**
+ * BUG-257 (#407 review): the morning answer is today's base even when the
+ * reset above did nothing, because a pull brought another device's reset for
+ * today while the modal was open. Without this the energy stayed on the base
+ * the other device's (or an older) `morning_state` gave until the next session.
+ */
+function rebaseEnergyOnMorningAnswer(morningState) {
+  const derived = deriveCurrentEnergy(state.energy, storage.getSessions(), morningState);
+  if (derived === null || derived === state.energy.currentEnergy) return;
+  state.energy.currentEnergy = derived;
+  storage.saveEnergy(state.energy, state.user?.id ?? null);
+}
+
 // ─── Streak end-of-day processing ────────────────────────────────────────────
 
 /**
@@ -403,6 +416,7 @@ export function showMorningModal() {
         state.user.morningState = ms;
         const savedUser = storage.saveUser(state.user, state.user?.id ?? null);
         resetEnergyIfNewDay(ms);
+        rebaseEnergyOnMorningAnswer(ms);
         // BUG-225: refused (another tab switched the stored account) is said
         // by the page's own toast, not as storage full.
         if (savedUser === false && (storage.getUser()?.id ?? null) === (state.user?.id ?? null)) {

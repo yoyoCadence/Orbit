@@ -17,6 +17,9 @@
 - [ ] **BUG-258** `energy.last_reset_date` 仍以整列上傳，較舊的裝置會把它寫回昨天（BUG-257 提案第 6 節；P3，另案評估、不排入）
   - 結果：那台（或拉到它的）再問一次早晨視窗，與 BUG-257 之前相同；精力本身由 session 推算，不受影響。
   - 可能的做法：上傳改成條件更新（`update … where last_reset_date is null or last_reset_date <= 這台的`），不改 schema；舊版 client 仍會寫回。
+- [ ] **BUG-259** 個人資料整列上傳會把較早一天的 `morning_state` 寫回，BUG-257 之後它是每台推算精力的基準（#407 獨立 review P2-1 的剩餘部分；P3，另案評估、不排入）
+  - 情境：手機 07:00 回答疲憊（75），完成耗 15 的任務（60）。電腦每天第一次從快取開機時 `processYesterdayStreak` 存 user，把昨天的「充沛」整列寫回 server。電腦這邊早晨視窗同時出現，回答之後以回答為準並上傳（#407 已修）；但在電腦回答之前拉取的手機會顯示 85，手機若在下一次拉取之前存了個人資料（完成任務），會把「充沛」推回去、蓋掉電腦的回答，之後兩台都以 100 為基準到隔天。
+  - 只影響顯示，不遺失資料。可能的做法：個人資料的上傳只在這台改過 `morning_state` 時才帶它（像 BUG-207C 對 `total_xp` 的標記），或這台今天還沒重置時（`lastResetDate` 不是今天）不帶 `morning_state`。
 
 - [ ] **BUG-256** #404（BUG-255）獨立 review 的 P3，依停止規則記下、不另開 PR（2026-12-19；P3）
   - P3-1：重複刪除的時間窗變長。拉取不再等刪除（BUG-255），所以設定頁的手動同步（它不等 `backfilled`），或拉取失敗後的下一次同步，可能在前一次的刪除還在等鎖時再送一次。無害：session id 是 UUID 不會重用，第二個刪除刪到 0 列照樣確認（review 的 probe：送出順序 `insert s1`、`delete s1`、`delete s1`，那一列不在，同步結果 0）。要收掉的話，拉取也併入這個頁面在路上的刪除（`sessionDeletesOf()`，目前只在這個頁面也在上傳那一筆時才用）。
@@ -30,7 +33,7 @@
     - BUG-207S（server：`xp_events` 帳本與 `apply_xp_events()`，migration 021）：完成，見 Done。
     - BUG-207C（client 改送事件，RPC 不存在時退回整列寫入；兩台裝置的 e2e）：完成，見 Done。
     - BUG-207A（擁有者）：在 production 套用 021。
-    - `energy` 也是整列，不在這一輪：BUG-257 改由 session 推算（不改 schema），見 Done 的 BUG-257 與 Next 的 BUG-257C。
+    - `energy` 也是整列，不在這一輪：BUG-257 改由 session 推算（不改 schema），見 Done 的 BUG-257 與 BUG-257C。
 
 - [ ] **PRO-014HB** 移除 PRO-014H 保留的 legacy 相容層
   - 時機：PRO-014HA 通過、`server` 穩定一段時間（例如兩週沒有回退）之後。
@@ -330,7 +333,13 @@
   - 既有測試的調整：`sessionFlowRules` 的精力規則測試改成沒有重置日期（照舊的算法，推算另外測）；`settings`、`personalSpaceV2Controller` 的測試資料改成 session 解釋得了精力（原本今天已重置、沒有消耗卻是 64、70）；四個檔的 storage mock 加 `getSessions`。
   - 變異測試 17 種都抓到（不排序、`>=` 改 `===`、不停在 0、不停在上限、沒有 `null`、controller 不推算、完成用頁面的清單、撤銷留著那筆、存不下時不補、重置不推算、沒有 id 決勝、時間以字串比、相同仍存、差值用記憶體的、基準以原型讀、撤銷不推算、沒有 user 也推算）。
   - 驗證：vitest 185 個檔、3778 個測試；lint；相關 e2e 19 個檔、95 個測試；PS-243 延後載入預算 +44 B（剩 567 B，新模組不在 `js/personalSpace/` 下不計）。
-  - 留下的（提案第 6 節）：基準依賴整列同步的 `morning_state`；`last_reset_date` 仍可能被較舊的裝置寫回（BUG-258，Backlog）；空間不足時這個頁面更早存不進快取的 session 不算；舊版 client 過渡期照舊整列覆寫。
+  - #407 獨立 review（P1 0、P2 1、P3 3）之後的修正（提案第 7.2 節）：
+    - P2-1：早晨視窗在拉取帶來另一台今天的重置之後才回答，`resetEnergyIfNewDay` 不做，精力停在別的基準。改成回答之後一定以回答的狀態推算、不同時才存（`dayCycle.js` 的 `rebaseEnergyOnMorningAnswer`）。
+    - P3-1：重新讀 central state 在拉取之前就推算，從快取開機（新的一天）會上傳 `{current_energy, last_reset_date: 昨天}`，蓋掉另一台今天的重置。改成只在 `lastResetDate` 是今天（使用者的 `newDayHour`）時推算；`settleEnergyFromSessions` 可傳 `{ today }`。
+    - P3-2：提案第 4.2、6、7.1、8 節與程式對齊。
+    - P3-3：補測試：`dayCycle` 2 個（今天已重置之後才回答、回答不改變時不存）；`bug257-energy-from-sessions` 3 個（不是今天的不推算、預設的今天依 `newDayHour`、controller 從快取開機不上傳），controller 的測試固定時間。拿掉各個修正時新測試都會失敗。
+    - P2-1 的剩餘部分（另一台在這台回答之前拉到舊的 `morning_state`，又整列推回去）記為 BUG-259（Backlog）。
+  - 留下的（提案第 6 節）：基準依賴整列同步的 `morning_state`（BUG-259，Backlog）；`last_reset_date` 仍可能被較舊的裝置寫回（BUG-258，Backlog）；空間不足時這個頁面更早存不進快取的 session 不算；舊版 client 過渡期照舊整列覆寫。
 
 - [x] **BUG-257** 精力（energy）在兩台裝置之間以整列覆寫：提案（2026-12-19，使用者：「寫 energy 提案」「提案後 自我檢視 然後開始實作」）
   - 提案：[`docs/bug-257-energy-from-sessions.md`](docs/bug-257-energy-from-sessions.md)。精力是可以從已同步資料算出的衍生值：那天早上的基準（`morning_state`）加上 `date >= lastResetDate` 的 session，依完成時間逐筆扣加、停在 0 與 100。兩台裝置拉到同樣的 session 就算出同樣的數字；`energy` 那一列只留給舊版 client。
