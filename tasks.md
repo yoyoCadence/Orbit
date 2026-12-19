@@ -175,9 +175,6 @@
 
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
-- [ ] **BUG-262S** `energy` 加 `morning_state`、`morning_state_on`（migration 023 與 `tests/database/bug262.test.sql`；[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.1、8 節）
-  - 兩欄可為 NULL、沒有預設值；`morning_state` 只能是 good／normal／tired；不加 trigger；RLS 與權限沿用 002。高風險變更：PR 說明風險，production 由擁有者套用（BUG-262A）。不升版。
-
 - [ ] **BUG-262C** 早晨的回答隨精力那一列上傳，基準從精力那一列讀（同上第 4.2～4.4、8 節）
   - 回答時精力帶回答與今天的日期、一定存；上傳時沒有日期就兩欄都不送（不送 NULL）；023 還沒套用時（PGRST204）不帶它們重送一次、該次開啟不再送；`morningStateOf()` 在日期等於 `last_reset_date` 時取精力的，否則退回個人資料（現在的行為）。個人資料照舊上傳 `morning_state`、閘門照舊（過渡期）。
   - 升版、CHANGELOG；兩台裝置的 e2e。
@@ -331,6 +328,9 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-262S** `energy` 加 `morning_state`、`morning_state_on`（migration 023 與 `tests/database/bug262.test.sql`；[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.1、8 節）
+  - 兩欄可為 NULL、沒有預設值；`morning_state` 只能是 good／normal／tired；不加 trigger；RLS 與權限沿用 002。高風險變更：PR 說明風險，production 由擁有者套用（BUG-262A）。不升版。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
