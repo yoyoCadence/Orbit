@@ -3,6 +3,10 @@
 -- 前置：已套用 001、002、004、013 與 021，且存在 auth.users、auth.uid() 與 handle_new_user()
 -- trigger（Supabase 本機、production 皆可）。
 -- 執行：psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/database/bug207.test.sql
+-- production 乾跑（需擁有者核准）：tests/database/dry-run.sh tests/database/bug207.test.sql 印出的
+--   SQL（begin; set local lock_timeout = '5s'; ＋ 021 ＋ 本檔第 0 節到最後一行 rollback; 之前 ＋
+--   rollback;）。run.sh 也在只套用 001～020 的資料庫上跑這段，確認成功且不留下變更。
+-- dry-run: pwa/db/021_xp_events.sql
 -- 全部在單一 transaction 內，結尾 rollback，不留下任何資料。**一定要保留開頭的 begin;**。
 -- 任一 ASSERT 失敗即中止並回報（純 SQL，不依賴 pgTAP）。成功的樣子是沒有錯誤。
 -- 合成帳號用 example.invalid 網域；在 production 執行時一併被 rollback。

@@ -181,20 +181,20 @@
 > 2026-11-18 擁有者要求：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，不必特別詢問（必要時才問）。agent 列出的完善清單如下，依序做；需要核准的另外標明。
 
 - [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
-  - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先依 `tests/database/bug128.test.sql` 開頭寫的乾跑：`begin; set local lock_timeout = '5s';` ＋ 020 的內容 ＋ 該檔從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
+  - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先乾跑：把 `tests/database/dry-run.sh tests/database/bug128.test.sql` 印出的 SQL 整段貼到 SQL Editor 執行（＝`begin; set local lock_timeout = '5s';` ＋ 020 ＋ 該測試第 0 節到最後一行 `rollback;` 之前 ＋ `rollback;`；CI 每次都在只套用 020 之前的 migration 的資料庫上跑這段，確認成功、不留下變更，TEST-205），成功的樣子是沒有錯誤。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
   - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
 
 - [ ] **BUG-207A**（擁有者）在 production 套用 `pwa/db/021_xp_events.sql`（BUG-207S，2026-12-09）
-  - 只新增 `xp_events` 與 `apply_xp_events()`，不改既有欄位與權限，可重複執行。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 021 的內容 ＋ `tests/database/bug207.test.sql` 從第 0 節到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（外鍵建立時短暫鎖住 `profiles` 的寫入；逾時就失敗，稍後再試）。
+  - 只新增 `xp_events` 與 `apply_xp_events()`，不改既有欄位與權限，可重複執行。先乾跑：把 `tests/database/dry-run.sh tests/database/bug207.test.sql` 印出的 SQL 整段貼到 SQL Editor 執行（＝`begin; set local lock_timeout = '5s';` ＋ 021 ＋ 該測試第 0 節到最後一行 `rollback;` 之前 ＋ `rollback;`；CI 每次都在只套用 021 之前的 migration 的資料庫上跑這段，確認成功、不留下變更，TEST-205），成功的樣子是沒有錯誤。通過後正式套用時也先 `set lock_timeout = '5s'`（外鍵建立時短暫鎖住 `profiles` 的寫入；逾時就失敗，稍後再試）。
   - 套用前後 client 都照常同步；BUG-207C 上線且 021 已套用後，兩台裝置各自的 XP 才不再互相覆寫。回滾：`tests/database/bug207.rollback.sql`（需另行核准）。
 
 - [ ] **PRO-014E3A**（擁有者）在 production 套用 `pwa/db/022_drop_leaderboard_view.sql`（PRO-014E3，2026-12-13；另行核准）
-  - 只移除 `leaderboard_view`（`DROP VIEW IF EXISTS`，不加 CASCADE），可重複執行；與 020、021 沒有依賴，誰先套都可以。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 022 的內容 ＋ `tests/database/pro014e3.test.sql` 從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set local lock_timeout = '5s'`（DROP VIEW 只鎖 view 本身，本機看過不鎖 profiles 與 sessions）。
+  - 只移除 `leaderboard_view`（`DROP VIEW IF EXISTS`，不加 CASCADE），可重複執行；與 020、021 沒有依賴，誰先套都可以。先乾跑：把 `tests/database/dry-run.sh tests/database/pro014e3.test.sql` 印出的 SQL 整段貼到 SQL Editor 執行（＝`begin; set local lock_timeout = '5s';` ＋ 022 ＋ 該測試第 0 節到最後一行 `rollback;` 之前 ＋ `rollback;`；CI 每次都在只套用 022 之前的 migration 的資料庫上跑這段，確認成功、不留下變更，TEST-205），成功的樣子是沒有錯誤。通過後正式套用時也先 `set local lock_timeout = '5s'`（DROP VIEW 只鎖 view 本身，本機看過不鎖 profiles 與 sessions）。
   - 套用後檢查：`select to_regclass('public.leaderboard_view');` 是 NULL；用 app 打開排行榜照常顯示。v1.41.18 之前的舊版 app 在更新前會顯示「無法載入排行榜」。
   - 套用後不要再執行 005、010、015、018（會重建 view，並拿到 anon 也能讀的預設權限）；真的執行了，再套一次 022。回滾：`tests/database/pro014e3.rollback.sql`（重建 018 的 view 與 015 的權限，需另行核准）。
 
 - [ ] **BUG-262A**（擁有者）在 production 套用 `pwa/db/023_energy_morning_state.sql`（BUG-262S，2026-12-19）
-  - 只在 `energy` 新增兩個可為 NULL、沒有預設值的欄位（`morning_state` 有 CHECK），不加 trigger、不改 policy 與權限，可重複執行；與 020～022 沒有依賴，誰先套都可以。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 023 的內容 ＋ `tests/database/bug262.test.sql` 從第 0 節的 `do $$` 到最後一行 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的查詢，等待期間擋住精力的讀寫；逾時就失敗，稍後再試）。
+  - 只在 `energy` 新增兩個可為 NULL、沒有預設值的欄位（`morning_state` 有 CHECK），不加 trigger、不改 policy 與權限，可重複執行；與 020～022 沒有依賴，誰先套都可以。先乾跑：把 `tests/database/dry-run.sh tests/database/bug262.test.sql` 印出的 SQL 整段貼到 SQL Editor 執行（＝`begin; set local lock_timeout = '5s';` ＋ 023 ＋ 該測試第 0 節到最後一行 `rollback;` 之前 ＋ `rollback;`；CI 每次都在只套用 023 之前的 migration 的資料庫上跑這段，確認成功、不留下變更，TEST-205），成功的樣子是沒有錯誤。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的查詢，等待期間擋住精力的讀寫；逾時就失敗，稍後再試）。
   - 套用後檢查：`select column_name from information_schema.columns where table_schema = 'public' and table_name = 'energy' and column_name like 'morning_state%';` 有兩列。回滾：`tests/database/bug262.rollback.sql`（需另行核准；client 會回到 PGRST204 的退路）。
   - 不套用的話：BUG-262C 與 BUG-262R 都不做，提案第 2 節的 1～4 留著（窄、只影響顯示）。現在已停止為這一類補推斷（BUG-263，提案第 7 節第 11 點）。
 
@@ -331,8 +331,6 @@
 
 ## In Progress
 
-- [ ] **TEST-205** 擁有者的 production 乾跑改由 `tests/database/dry-run.sh` 印出，`run.sh` 在套用之前的資料庫上實際跑過並確認不留下變更
-
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
@@ -340,6 +338,13 @@
 
 ## Done
 
+- [x] **TEST-205** 擁有者的 production 乾跑改由 `tests/database/dry-run.sh` 印出，CI 在套用之前的資料庫上實際跑過（2026-12-20；只改測試工具與文件，不升版）
+  - 起因：BUG-265 時發現，乾跑步驟「本檔從第一個 `do $$`」照字面會從檔頭註解開始（註解裡就有這幾個字），在 7 份測試檔與待辦的 BUG-128A、PRO-014E3A 都是這個寫法。更根本的是：擁有者要手動拼四段 SQL，四個待套用的 migration（020～023）各拼一次，拼錯時要到 production 才知道。
+  - `tests/database/dry-run.sh <test.sql>`：測試檔裡單獨一行 `-- dry-run: pwa/db/NNN_name.sql` 指定 migration，印出 `begin; set local lock_timeout = '5s';` ＋ migration ＋ 測試第 0 節（第一行以 `do $$` 開頭的）到最後一行 `rollback;` 之前 ＋ `rollback;`。拒絕（結束碼 2、什麼都不印）：沒有指定、檔案不存在、migration 自己有交易敘述（`begin;`／`commit;` 等，會提早結束乾跑的交易）、第 0 節之前除了 `begin;` 還有別的敘述、最後的 `rollback;` 之後還有東西。
+  - `run.sh`：有 `-- dry-run:` 的測試，在一般的測試之後，另建只套用編號小於 NNN 的 migration 的資料庫（production 套用之前的樣子），執行 `dry-run.sh` 的輸出：要成功、前後 `pg_dump` 相同（過濾 pg_dump 16.10 起每次隨機的 `\restrict` 行）；之後正式套用 NNN，`pg_dump` 要有變化（證明乾跑時 NNN 還不在）。
+  - `bug128`（020）、`bug207`（021）、`pro014e3`（022）、`bug262`（023）加上標記，檔頭改寫成用 `dry-run.sh`；tasks.md 的 BUG-128A、BUG-207A、PRO-014E3A、BUG-262A 改成「把 `dry-run.sh` 印出的 SQL 整段貼到 SQL Editor」。已套用的 migration 的測試不加（沒有待辦的乾跑）。
+  - 變異（本機 PG16，`bug128`）：輸出改成 `commit;` 結尾 → 失敗（留下變更，diff 是 020 的欄位與註解）；輸出漏掉 migration → 失敗；標記指向不存在的檔案 → 失敗；`run.sh` 先套用 NNN 再乾跑 → 失敗（NNN 已經在）；migration 末尾加 `COMMIT;` → 失敗（`dry-run.sh` 拒絕）；第 0 節前多一個敘述、少了 `begin;`、`rollback;` 之後多一個敘述 → `dry-run.sh` 拒絕。拿掉標記時不做這項檢查（照常通過）。
+  - 資料庫測試全部 13 PASS、1 SKIP（pgTAP 沒有安裝）。
 - [x] **BUG-265** #413 review 的 P3（2026-12-19；只改 migration 的寫法、資料庫測試與文件，不升版）
   - P3-1：`bug262` 第 7 節的「可重複執行」測的是測試檔自己複製的兩行，不是 023；拿掉 023 的 `IF NOT EXISTS`、或把 CHECK 改成另一行 `ADD CONSTRAINT`，測試照樣通過（run.sh 只套用 023 一次）。
     - `run.sh` 新增 `-- run.sh: apply NNN twice`：那個 migration 套用後立刻再套用一次，第二次失敗時測試失敗；沒有那個編號（或被 `migrations before` 擋掉）時也失敗。`bug262` 改用它，拿掉複製的兩行。
