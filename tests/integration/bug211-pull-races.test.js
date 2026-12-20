@@ -50,7 +50,7 @@ function deferred() {
 function makeServer() {
   const rows = new Map();
   const server = {
-    rows, holdAnswer: null, holdEnergyPush: null, holdDelete: null, deleting: false, deleteFails: false,
+    rows, holdAnswer: null, holdEnergyPush: null, deleting: false, deleteFails: false,
     insertMode: 'ok', heldInserts: [], inserts: [], deletes: [], queried: false,
   };
   const sessions = () => {
@@ -86,7 +86,7 @@ function makeServer() {
         if (op !== 'delete') return Promise.resolve({ data: null, error: null }).then(resolve, reject);
         server.deleting = true;
         server.deletes.push(filters.id);
-        return (server.holdDelete ? server.holdDelete.promise : Promise.resolve())
+        return Promise.resolve()
           .then(() => {
             if (server.deleteFails) return { data: null, error: new Error('offline') };
             rows.delete(filters.id);
@@ -1012,5 +1012,24 @@ describe('BUG-252 (#384 review): a sync that leaves an undone session\'s delete 
     server.heldInserts.shift()();                          // lands
     expect(await deleting).toEqual({ value: true });
     expect(server.rows.has('s1')).toBe(false);
+  });
+});
+
+describe('BUG-256 (#404 review P3-2): a delete already confirmed', () => {
+  it('still in the log (not settled here yet): the pull sends only the one not confirmed, and writes neither back', async () => {
+    lsSet('sessions', [makeSession({ id: 'kept' })]);
+    server.rows.set('kept', serverRow('kept'));
+    server.rows.set('s2', serverRow('s2'));               // s1's delete landed; s2's has not been sent
+    recordSessionDeletion(OWNER, 's1', '2026-07-17T01:00:00.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    recordSessionDeletionRemoteConfirmed(OWNER, 's1', '2026-07-17T01:00:01.000Z');
+    recordSessionDeletion(OWNER, 's2', '2026-07-17T01:00:02.000Z', { targetTotalXP: 0, targetEnergyCurrent: 100 });
+    expect(storage.getPendingSyncSummary(OWNER).deletions).toBe(1);
+
+    await (await db.loadFromRemote(OWNER)).backfilled;
+
+    expect(server.deletes).toEqual(['s2']);
+    expect(server.rows.has('s2')).toBe(false);
+    expect(ids(lsGet('sessions'))).toEqual(['kept']);
+    expect(storage.getPendingSyncSummary(OWNER).deletions).toBe(0);
   });
 });

@@ -28,9 +28,11 @@
   - 可能的做法：上傳改成條件更新（`update … where last_reset_date is null or last_reset_date <= 這台的`），不改 schema；舊版 client 仍會寫回。
   - 不論在 client 或 server 擋（BUG-262 提案第 6 節，#411 review 更正）：「日期只能往前」會把錯的未來日期（時鐘快、往西旅行的裝置寫的）固定住到那一天過去為止，這段期間 client 判斷新的一天用 `!==`（`app.js` 開啟時、`dayCycle.js` 換日時），所有裝置每次開啟都再問早晨視窗。要先改成「存著的日期不早於今天就算已重置」。
 
+- [ ] **TEST-208** #416（TEST-206）獨立 review 的 P3，依 TEST-206 的停止規則記下、不另開 PR（2026-12-20；P3）
+  - `run.sh` 判斷「像標記的行」的比對式結尾沒有字邊界：開頭是英文的說明註解，例如 `-- run should …`、`-- Run shell-free: …`、`-- dry runs on production …`，會被當成標記而 `FAIL (run.sh marker)`（列出那一行，不會默默通過）。現有測試檔都是中文註解，沒有這種行。要修的話在後面加邊界，例如 `(run[._ ]?sh|dry[- _]?run)([^a-z0-9]|$)`。
 - [ ] **BUG-256** #404（BUG-255）獨立 review 的 P3，依停止規則記下、不另開 PR（2026-12-19；P3）
   - P3-1：重複刪除的時間窗變長。拉取不再等刪除（BUG-255），所以設定頁的手動同步（它不等 `backfilled`），或拉取失敗後的下一次同步，可能在前一次的刪除還在等鎖時再送一次。無害：session id 是 UUID 不會重用，第二個刪除刪到 0 列照樣確認（review 的 probe：送出順序 `insert s1`、`delete s1`、`delete s1`，那一列不在，同步結果 0）。要收掉的話，拉取也併入這個頁面在路上的刪除（`sessionDeletesOf()`，目前只在這個頁面也在上傳那一筆時才用）。
-  - P3-2（測試）：`bug211-pull-races` 的 `holdDelete` 已沒有測試使用（死碼）。「已確認的刪除，拉取不再送」沒有測試：拿掉 `remoteConfirmedAt` 的過濾，全部 184 個檔、3749 個測試仍通過（2026-12-19 確認；main 上原本就沒有）。功能上只是多送請求。
+  - ~~P3-2（測試）：`bug211-pull-races` 的 `holdDelete` 已沒有測試使用（死碼）。「已確認的刪除，拉取不再送」沒有測試~~ 已於 TEST-207 完成（見 Done）。
   - 不用處理的說明：proofSweep 在 `load` 之後就跑、不等 `backfilled`，刪除還在路上時，那張照片這次不算孤兒（保守的方向，下一次 sweep 再算）；`backfilled` 裡有未確認的刪除時，多跑一次 `flushProofSync()`（有重入保護）。
 
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
@@ -338,10 +340,17 @@
 
 ## Done
 
+- [x] **TEST-207** 已確認的刪除，拉取不再送（BUG-256 P3-2，#404 review；2026-12-20；只改測試，不升版）
+  - 拿掉拉取裡 `remoteConfirmedAt` 的過濾（已確認的刪除照樣再送一次），全部 187 個檔、3811 個測試仍通過（2026-12-20 在 main 上確認）。`bug211-pull-races` 加 1 個：刪除紀錄裡 s1 已確認（還沒在這個頁面 settle）、s2 還沒送，拉取只送 s2，兩個都不寫回快取，同步摘要的刪除數從 1 變成 0。拿掉那個過濾時這個測試失敗（送出 s1、s2）。摘要裡的同一個過濾原本就有 4 個測試會失敗。
+  - 拿掉 `bug211-pull-races` 已沒有測試使用的 `holdDelete`（死碼）。
+  - BUG-256 只剩 P3-1（重複刪除的時間窗，無害），照舊留在 Backlog。
+  - 不屬於停止規則的鏈：這是 Next 只剩擁有者項目時，從 Backlog 挑的、agent 能獨立做的測試缺口。
+
 - [x] **TEST-206** #415 review P3：`run.sh` 判斷「像標記的行」漏了 `run sh`、`run_sh`（2026-12-20；只改測試工具，不升版）
   - README 說 `run sh` 這類寫法會失敗，但比對式是 `run\.?sh`，`-- run sh: apply 023 twice` 與 `-- run_sh: …` 照樣通過，023 也沒有套用兩次。改成 `run[._ ]?sh`（與 `dry[- _]?run` 對稱）；`run sh`、`run_sh`、`runsh` 現在都是 `FAIL (run.sh marker)`，現有的 7 行合法標記照常通過。README 列出全部會被當成標記的寫法。
   - **停止規則**（照 BUG-240）：BUG-265 → TEST-205 → TEST-206 是同一組資料庫測試工具連續三個由 review 的 P3 開的 PR。之後這組工具（`run.sh` 的標記、`dry-run.sh`）的 review 再出現的 P3，記進 Backlog，不再立刻開 PR；P1／P2 照常修。
   - #415 review 的其他附註（不計入、不處理）：`dry-run.sh` 自己只擋 migration 行首的交易敘述，`END;`、`COMMIT WORK;`、測試本體裡的 commit 由 `run.sh` 的 dump 比對擋下；CI 以 superuser 跑，production `postgres` 角色的權限差異驗不到（失敗會 rollback，與手工拼接時相同）；`bug119`、`infra110`、`pro014e`、`pro017` 的檔頭仍是「從第一個 do $$」（已套用，沒有待辦的乾跑）。
+
 - [x] **TEST-205** 擁有者的 production 乾跑改由 `tests/database/dry-run.sh` 印出，CI 在套用之前的資料庫上實際跑過（2026-12-20；只改測試工具與文件，不升版）
   - 起因：BUG-265 時發現，乾跑步驟「本檔從第一個 `do $$`」照字面會從檔頭註解開始（註解裡就有這幾個字），在 7 份測試檔與待辦的 BUG-128A、PRO-014E3A 都是這個寫法。更根本的是：擁有者要手動拼四段 SQL，四個待套用的 migration（020～023）各拼一次，拼錯時要到 production 才知道。
   - `tests/database/dry-run.sh <test.sql>`：測試檔裡單獨一行 `-- dry-run: pwa/db/NNN_name.sql` 指定 migration，印出 `begin; set local lock_timeout = '5s';` ＋ migration ＋ 測試第 0 節（第一行以 `do $$` 開頭的）到最後一行 `rollback;` 之前 ＋ `rollback;`。拒絕（結束碼 2、什麼都不印）：沒有指定、檔案不存在、migration 自己有交易敘述（`begin;`／`commit;` 等，會提早結束乾跑的交易）、第 0 節之前除了 `begin;` 還有別的敘述、最後的 `rollback;` 之後還有東西。
