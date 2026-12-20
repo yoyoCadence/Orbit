@@ -150,6 +150,9 @@ vi.mock('../../pwa/js/platform/proofSync.js', () => proofSync);
 // HW-112D (c): then, at most weekly, orphaned cloud photos (proofSweep.js decides).
 const proofSweep = vi.hoisted(() => ({ sweepOrphanCloudProofs: vi.fn(() => Promise.resolve(null)) }));
 vi.mock('../../pwa/js/platform/proofSweep.js', () => proofSweep);
+// HW-112E: before the sweep, photos deleted on another device (proofPrune.js decides).
+const proofPrune = vi.hoisted(() => ({ pruneDeletedCloudProofs: vi.fn(() => Promise.resolve(null)) }));
+vi.mock('../../pwa/js/platform/proofPrune.js', () => proofPrune);
 vi.mock('../../pwa/js/focusTimer.js', () => ({}));
 vi.mock('../../pwa/js/defaultTasks.js', () => ({ createDefaultTasks: () => [] }));
 vi.mock('../../pwa/js/timeBand.js', () => ({ applyTimeBand: vi.fn() }));
@@ -1344,22 +1347,54 @@ describe('HW-112C1：遠端同步之後補傳佐證照片', () => {
     expect(proofSync.flushProofSync).toHaveBeenCalledTimes(1);
   });
 
-  it('HW-112D (c): after the flush, the sweep gets this account\'s stored sessions (or none for another account)', async () => {
+  it('HW-112D (c) / HW-112E: after the flush, the prune and then the sweep get this account\'s stored sessions', async () => {
+    proofPrune.pruneDeletedCloudProofs.mockClear();
     proofSweep.sweepOrphanCloudProofs.mockClear();
     await bootWithPendingSession('owner-a');
     auth.sessionResolve(sessionFor('owner-a'));
     await flush();
+    expect(proofPrune.pruneDeletedCloudProofs).toHaveBeenCalledWith('owner-a', { sessions: [{ id: 'cached-session' }] });
     expect(proofSweep.sweepOrphanCloudProofs).toHaveBeenCalledWith('owner-a', { sessions: [{ id: 'cached-session' }] });
     expect(proofSync.flushProofSync.mock.invocationCallOrder.at(-1))
+      .toBeLessThan(proofPrune.pruneDeletedCloudProofs.mock.invocationCallOrder.at(-1));
+    expect(proofPrune.pruneDeletedCloudProofs.mock.invocationCallOrder.at(-1))
       .toBeLessThan(proofSweep.sweepOrphanCloudProofs.mock.invocationCallOrder.at(-1));
+  });
 
-    // A storage that cannot list sessions never breaks the sync.
-    storage.getSessions.mockImplementationOnce(() => { throw new Error('broken'); });
+  // Its own test: a second boot in one test reuses the imported app.js and
+  // runs nothing, so this part never ran before HW-112E.
+  it('HW-112D (c) / HW-112E: a storage that cannot list sessions never breaks the sync', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    proofSync.flushProofSync.mockClear();
+    proofPrune.pruneDeletedCloudProofs.mockClear();
+    proofSweep.sweepOrphanCloudProofs.mockClear();
+    await bootWithPendingSession('owner-a');
+    storage.getSessions.mockImplementation(() => { throw new Error('broken'); });
+    try {
+      auth.sessionResolve(sessionFor('owner-a'));
+      await flush();
+      expect(proofSync.flushProofSync).toHaveBeenCalledWith('owner-a'); // the sync did run
+      expect(warn).toHaveBeenCalledWith('Proof photo prune skipped:', expect.any(Error));
+      expect(warn).toHaveBeenCalledWith('Proof photo sweep skipped:', expect.any(Error));
+      expect(proofPrune.pruneDeletedCloudProofs).not.toHaveBeenCalled();
+      expect(proofSweep.sweepOrphanCloudProofs).not.toHaveBeenCalled();
+    } finally {
+      storage.getSessions.mockImplementation(() => [{ id: 'cached-session' }]);
+      warn.mockRestore();
+    }
+  });
+
+  it('HW-112E: the sweep waits for the prune', async () => {
+    let finishPrune;
+    proofPrune.pruneDeletedCloudProofs.mockImplementationOnce(() => new Promise(resolve => { finishPrune = resolve; }));
     proofSweep.sweepOrphanCloudProofs.mockClear();
     await bootWithPendingSession('owner-a');
     auth.sessionResolve(sessionFor('owner-a'));
     await flush();
     expect(proofSweep.sweepOrphanCloudProofs).not.toHaveBeenCalled();
+    finishPrune(null);
+    await flush();
+    expect(proofSweep.sweepOrphanCloudProofs).toHaveBeenCalledTimes(1);
   });
 
   it('遠端讀取失敗（離線）時不送，留到下次同步', async () => {

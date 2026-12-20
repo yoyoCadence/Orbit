@@ -150,6 +150,8 @@ const proofSync = vi.hoisted(() => ({ flushProofSync: vi.fn(() => Promise.resolv
 vi.mock('../../pwa/js/platform/proofSync.js', () => proofSync);
 const proofSweep = vi.hoisted(() => ({ sweepOrphanCloudProofs: vi.fn(() => Promise.resolve(null)) }));
 vi.mock('../../pwa/js/platform/proofSweep.js', () => proofSweep);
+const proofPrune = vi.hoisted(() => ({ pruneDeletedCloudProofs: vi.fn(() => Promise.resolve(null)) }));
+vi.mock('../../pwa/js/platform/proofPrune.js', () => proofPrune);
 vi.mock('../../pwa/js/focusTimer.js', () => ({}));
 vi.mock('../../pwa/js/defaultTasks.js', () => ({ createDefaultTasks: () => [] }));
 vi.mock('../../pwa/js/timeBand.js', () => ({ applyTimeBand: vi.fn() }));
@@ -742,9 +744,65 @@ describe('連線恢復同步與換帳號', () => {
     await bootSignedIn('owner-a');
     await flush();
 
+    expect(warn).toHaveBeenCalledWith('Proof photo prune skipped:', expect.any(Error));
     expect(warn).toHaveBeenCalledWith('Proof photo sweep skipped:', expect.any(Error));
+    expect(proofPrune.pruneDeletedCloudProofs).not.toHaveBeenCalled();
     expect(proofSweep.sweepOrphanCloudProofs).not.toHaveBeenCalled();
     expect(syncBanner().textContent).toBe('✓ 已更新');
+  });
+
+  describe('HW-112E：其他裝置刪除所有佐證照片之後', () => {
+    /** Boots signed in with the prune held open; returns how to finish it. */
+    async function bootWithPruneRunning() {
+      let finishPrune = null;
+      proofPrune.pruneDeletedCloudProofs.mockImplementationOnce(() => new Promise(resolve => { finishPrune = resolve; }));
+      await bootSignedIn('owner-a');
+      await flush();
+      expect(proofPrune.pruneDeletedCloudProofs).toHaveBeenCalledWith('owner-a', { sessions: expect.any(Array) });
+      router.renderPage.mockClear();
+      return finishPrune;
+    }
+
+    it('畫面上的照片可能不見了：重畫目前的頁面', async () => {
+      const finishPrune = await bootWithPruneRunning();
+      finishPrune({ repaint: true, dropped: 2 });
+      await flush();
+      expect(router.renderPage).toHaveBeenCalledWith('home');
+    });
+
+    it('沒有要重畫（或沒有執行）：不重畫', async () => {
+      const finishPrune = await bootWithPruneRunning();
+      finishPrune({ repaint: false, dropped: 0 });
+      await flush();
+      expect(router.renderPage).not.toHaveBeenCalled();
+    });
+
+    it('正在輸入時不重畫（輸入框不會被清掉）', async () => {
+      const finishPrune = await bootWithPruneRunning();
+      const input = document.createElement('input');
+      document.getElementById('content').append(input);
+      input.focus();
+      finishPrune({ repaint: true, dropped: 1 });
+      await flush();
+      expect(router.renderPage).not.toHaveBeenCalled();
+    });
+
+    it('執行期間換了帳號：不替另一個帳號重畫', async () => {
+      const finishPrune = await bootWithPruneRunning();
+      storage.getUser.mockReturnValue({ id: 'owner-b' });
+      finishPrune({ repaint: true, dropped: 1 });
+      await flush();
+      expect(router.renderPage).not.toHaveBeenCalled();
+    });
+
+    it('執行失敗：同步照常完成，清理孤兒照片照常進行', async () => {
+      proofPrune.pruneDeletedCloudProofs.mockRejectedValueOnce(new Error('boom'));
+      proofSweep.sweepOrphanCloudProofs.mockClear();
+      await bootSignedIn('owner-a');
+      await flush();
+      expect(proofSweep.sweepOrphanCloudProofs).toHaveBeenCalled();
+      expect(syncBanner().textContent).toBe('✓ 已更新');
+    });
   });
 });
 

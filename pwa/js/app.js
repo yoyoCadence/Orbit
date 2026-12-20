@@ -45,6 +45,7 @@ import { forgetCloudProofMisses, keepCloudProofsOf } from './platform/proofCloud
 import { photosNotSurelyUploaded, signOutProofCleanup } from './platform/proofLocal.js';
 import { unsureProofPhotos } from './platform/proofUnsure.js';
 import { sweepOrphanCloudProofs } from './platform/proofSweep.js';
+import { pruneDeletedCloudProofs } from './platform/proofPrune.js';
 import { closeProofKeepSheet, showProofKeepSheet } from './ui/proofKeepSheet.js';
 import { isOnline, onConnectivityChange } from './platform/network.js';
 import { orbitWindowRuntimeDestroyer } from './personalSpace/v2/runtime/pixiSceneRuntime.js';
@@ -868,11 +869,30 @@ function _loadRemote(ownerId) {
     forgetCloudProofMisses();
     // Downloaded photos of any other account that never signed out here go.
     void keepCloudProofsOf(ownerId);
-    // HW-112D (c): then, at most weekly, photos left behind by deleted sessions
-    // (proofSweep.js). Only with this account's sessions as stored here.
-    return flushProofSync(ownerId).then(() => _sweepOrphanProofs(ownerId));
+    // HW-112E: photos the cloud no longer has ("delete all" on another
+    // device) go here too (proofPrune.js). HW-112D (c): then, at most weekly,
+    // photos left behind by deleted sessions (proofSweep.js). Both only with
+    // this account's sessions as stored here.
+    return flushProofSync(ownerId)
+      .then(() => _pruneDeletedProofs(ownerId))
+      .then(() => _sweepOrphanProofs(ownerId));
   }, () => {});
   return load;
+}
+
+// HW-112E: never throws (it runs in the background of every sync). A photo
+// on screen may be gone: draw the page again, unless the user is typing.
+function _pruneDeletedProofs(ownerId) {
+  try {
+    const sessions = storage.getUser()?.id === ownerId ? storage.getSessions() : null;
+    return pruneDeletedCloudProofs(ownerId, { sessions }).then(result => {
+      if (!result?.repaint || storage.getUser()?.id !== ownerId) return;
+      if (!isTextInputActive()) renderPage(currentHash());
+    }, () => {});
+  } catch (error) {
+    console.warn('Proof photo prune skipped:', error);
+    return null;
+  }
 }
 
 // HW-112D (c): never throws (it runs in the background of every sync).

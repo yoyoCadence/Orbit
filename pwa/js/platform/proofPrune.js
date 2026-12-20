@@ -1,0 +1,180 @@
+// HW-112E: after "delete all proof photos" on another device, this device
+// lets go of the photos the cloud no longer has
+// (docs/hw-112e-delete-all-other-devices.md).
+//
+// After each sync, one small request lists the oldest photo in this account's
+// cloud folder:
+//   - the folder is empty: the downloaded copies go, and so do this device's
+//     photos that are surely uploaded (there is nothing in the cloud). This is
+//     never compared with what was seen last time: this device's own uploads
+//     (sent when a photo is saved, not by a sync) would leave an "empty" record
+//     unchanged across a second "delete all";
+//   - the oldest photo differs from the one seen last time (or nothing was
+//     seen yet): the whole folder is listed; this device's surely uploaded
+//     photos missing from it go, and so do the downloaded copies (they are
+//     downloaded again when shown);
+//   - otherwise nothing happens.
+// "Surely uploaded" is the sign-out test (proofLocal.js uploadedLocalProofIds):
+// a photo never in the cloud is never one of them. Before any of them goes,
+// the account must be shown to read as itself (its own profile row comes
+// back): a token gone anonymous makes a Storage listing come back empty with
+// no error, the same as "everything was deleted". Photos still waiting to be
+// uploaded are not touched: they upload later, as the settings text says.
+//
+// A module of its own (INFRA-105): app.js imports only this new export; this
+// module imports only exports its dependencies already had.
+
+import { supabase } from '../supabase.js';
+import { PROOF_BUCKET } from './proofSync.js';
+import { dropUploadedLocalProofs, uploadedLocalProofIds } from './proofLocal.js';
+import { clearCloudProofs, cloudProofUrl } from './proofCloud.js';
+import {
+  clearAchievementPhotoSelection,
+  getAchievementPhotoSelection,
+  getProof,
+} from './proofStore.js';
+
+const LIST_PAGE = 100;
+const OLDEST_PREFIX = 'orbit_proofprune_oldest:';
+const EMPTY = 'empty';
+const OBJECT_NAME = /^([0-9a-f-]{36})\.jpg$/i;
+
+const running = new Map();
+// Only a record that could not be stored (storage full): it still stops this
+// app run from comparing on every sync.
+const unsaved = new Map();
+
+function oldestKey(ownerId) {
+  return `${OLDEST_PREFIX}${encodeURIComponent(String(ownerId))}`;
+}
+
+function lastSeen(ownerId) {
+  if (unsaved.has(ownerId)) return unsaved.get(ownerId);
+  try {
+    return localStorage.getItem(oldestKey(ownerId));
+  } catch {
+    return null;
+  }
+}
+
+function markSeen(ownerId, marker) {
+  try {
+    localStorage.setItem(oldestKey(ownerId), marker);
+    unsaved.delete(ownerId);
+  } catch {
+    // kept for this app run only: the next launch compares once more, which is harmless
+    unsaved.set(ownerId, marker);
+  }
+}
+
+async function signedInUserId() {
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data?.session?.user?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const sessionIdOf = session => String(session?.id ?? '');
+
+/** The oldest object in the folder (null: empty). Throws on any error. */
+async function oldestCloudProof(ownerId) {
+  const { data, error } = await supabase.storage
+    .from(PROOF_BUCKET)
+    .list(ownerId, { limit: 1, offset: 0, sortBy: { column: 'created_at', order: 'asc' } });
+  if (error || !Array.isArray(data)) throw error || new Error('list failed');
+  return data[0] ?? null;
+}
+
+// A changed name or a changed upload time (the same name sent again) both
+// count as a change.
+const markerOf = object => JSON.stringify([String(object?.name ?? ''), String(object?.created_at ?? '')]);
+
+/** Every session id with a photo in the folder (lower case). Throws on any error. */
+async function cloudProofIds(ownerId) {
+  const ids = new Set();
+  for (let offset = 0; ; offset += LIST_PAGE) {
+    const { data, error } = await supabase.storage
+      .from(PROOF_BUCKET)
+      .list(ownerId, { limit: LIST_PAGE, offset, sortBy: { column: 'name', order: 'asc' } });
+    if (error || !Array.isArray(data)) throw error || new Error('list failed');
+    for (const entry of data) {
+      const match = OBJECT_NAME.exec(entry?.name ?? '');
+      if (match) ids.add(match[1].toLowerCase());
+    }
+    if (data.length < LIST_PAGE) return ids;
+  }
+}
+
+/**
+ * Whether this client reads as `ownerId` now: its own profile row comes back
+ * (profiles' key is user_id; RLS shows a user only their own row), and the
+ * signed-in account is still the same.
+ */
+async function readsAsOwner(ownerId) {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('user_id')
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (error || String(data?.user_id ?? '') !== String(ownerId)) return false;
+  return await signedInUserId() === ownerId;
+}
+
+async function prune(ownerId, sessions) {
+  if (await signedInUserId() !== ownerId) return null;
+
+  // Taken before any request (#421 review): a photo whose upload completes
+  // after the folder was read is not a candidate, so a read without it (the
+  // empty answer included) cannot remove it. Local reads only.
+  const candidates = uploadedLocalProofIds(ownerId, sessions);
+
+  const oldest = await oldestCloudProof(ownerId);
+  const marker = oldest ? markerOf(oldest) : EMPTY;
+  if (oldest && lastSeen(ownerId) === marker) return { repaint: false, dropped: 0 };
+
+  const shown = sessions.some(session => cloudProofUrl(ownerId, sessionIdOf(session)));
+  const inCloud = oldest ? await cloudProofIds(ownerId) : new Set();
+  const gone = new Set(candidates.filter(id => !inCloud.has(id.toLowerCase())));
+
+  const selected = getAchievementPhotoSelection(ownerId);
+  const selectionGone = Boolean(selected)
+    && !getProof(selected)
+    && !inCloud.has(selected.toLowerCase());
+
+  if ((gone.size > 0 || selectionGone) && !await readsAsOwner(ownerId)) return null;
+
+  let dropped = 0;
+  if (gone.size > 0) {
+    // The sign-out function, on just these sessions: it checks each one again
+    // and also lets go of the downloaded copies.
+    dropped = dropUploadedLocalProofs(ownerId, sessions.filter(session => gone.has(sessionIdOf(session))));
+  } else {
+    void clearCloudProofs(ownerId);
+  }
+  if (selectionGone) clearAchievementPhotoSelection(ownerId);
+  markSeen(ownerId, marker);
+  return { repaint: dropped > 0 || shown || selectionGone, dropped };
+}
+
+/**
+ * Let go of this account's photos the cloud no longer has (see above).
+ * `sessions` are this account's sessions on this device as stored (with their
+ * `_syncPending` flags); without them nothing happens. Never throws.
+ * @returns {Promise<{ repaint: boolean, dropped: number } | null>} null:
+ *   skipped or stopped (nothing removed, nothing recorded). `repaint`: a photo
+ *   on screen (or the achievement photo) may be gone.
+ */
+export function pruneDeletedCloudProofs(ownerId, { sessions = null } = {}) {
+  if (!ownerId || !Array.isArray(sessions)) return Promise.resolve(null);
+  if (running.has(ownerId)) return running.get(ownerId);
+  const run = prune(ownerId, sessions)
+    .catch(error => {
+      console.warn('Proof photo prune stopped; nothing removed:', error);
+      return null;
+    })
+    .finally(() => running.delete(ownerId));
+  running.set(ownerId, run);
+  return run;
+}

@@ -1290,7 +1290,7 @@ function _setupListeners(container) {
 
   container.querySelector('#proof-delete-all-btn')?.addEventListener('click', async event => {
     if (!_proofAccountSignedIn()) return;
-    if (!confirm('刪除所有佐證照片？\n這台裝置與雲端的佐證照片都會刪除。其他裝置已下載的副本會留到那台裝置登出或清除，那台裝置上還沒上傳的照片之後仍會上傳。')) return;
+    if (!confirm('刪除所有佐證照片？\n這台裝置與雲端的佐證照片都會刪除。其他裝置更新到新版後，會在下次同步時清掉已同步過的照片；那些裝置上還沒上傳的照片之後仍會上傳。')) return;
     if (!confirm('再確認一次：刪除後無法復原。確定要刪除所有佐證照片？')) return;
     event.currentTarget.disabled = true;
     const result = await deleteAllProofs(state.user?.id, state.sessions);

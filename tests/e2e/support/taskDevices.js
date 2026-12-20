@@ -62,9 +62,12 @@ async function started(page, server) {
 /**
  * A device that has used the account before: its cache, and supabase-js's
  * session. `options`: more for its fake (e.g. missingRpcs); `cache.user` and
- * `cache.energy`: what differs in its cache (BUG-259: last used yesterday).
+ * `cache.energy`: what differs in its cache (BUG-259: last used yesterday);
+ * `beforeStart(page)`: routes and init scripts this device needs before it
+ * opens (HW-112E: a Storage stub; a route added after the fake's takes
+ * precedence over it).
  */
-export async function openDevice(browser, baseURL, shared = null, { cache = {}, ...options } = {}) {
+export async function openDevice(browser, baseURL, shared = null, { cache = {}, beforeStart = null, ...options } = {}) {
   const context = await browser.newContext({ baseURL });
   const page = await context.newPage();
   const server = await fakeSupabase(page, {
@@ -84,6 +87,7 @@ export async function openDevice(browser, baseURL, shared = null, { cache = {}, 
     user: { ...GUEST_USER, id: A.id, name: 'Alice', newDayHour: 0, ...cache.user }, tasks: cachedTasks(),
     energy: { currentEnergy: 90, maxEnergy: 100, lastResetDate: TODAY, ...cache.energy },
   });
+  await beforeStart?.(page);
   await started(page, server);
   return { context, page, server };
 }
