@@ -349,6 +349,7 @@
   - 程式：新模組 `pwa/js/platform/proofPrune.js`（加進 SHELL；只 import 既有的 export，INFRA-105）；`app.js` 的 `_loadRemote()` 改成 flush → prune → 每週清理，要重畫時使用者不在輸入、帳號沒換才重畫；確認文字改成「其他裝置更新到新版後，會在下次同步時清掉已同步過的照片；那些裝置上還沒上傳的照片之後仍會上傳」。
   - storage-api 的 `sortBy: created_at`：已對照原始碼（`listObjects.ts` 的 schema，`sortBy.column` 的 enum 含 `created_at`）。真機上的排序下次真機驗證時順便看一次（擁有者，不擋）。
   - 測試：`tests/unit/proofPrune.test.js`（用真的 `proofSync`／`proofLocal`／`proofStore`）、`appBootSequence`／`appShell` 的順序與重畫、e2e `hw112e-delete-all-other-devices.test.js`（兩台裝置，共用的 Storage 替身；斷言證明查詢的參數是 `user_id`）。改壞確認與結果記在提案第 8 節：拿掉這個模組自己的「確定已上傳」只讓時間差的測試失敗，因為刪除時 `dropUploadedLocalProofs()` 會再檢查一次（第二層）。
+  - #422 Codex P2：同一台裝置的兩個分頁共用記錄，但各自在記憶體裡持有下載的副本。先同步的分頁寫下新記錄之後，另一個分頁看到記錄一樣就結束，繼續顯示已刪除的照片。改成清掉副本的分頁也寫下時間（`orbit_proofprune_cleared:<帳號>`，同一台裝置的時鐘），時間比自己上次清（或開啟）晚的分頁，下次同步時清掉自己的副本並重畫一次（提案 §4.1；單元測試用兩個模組實例，改壞確認記在提案 §8）。
   - 順便修正：HW-112D (c) 原本「讀不到 sessions 時不清理」的測試，在同一個測試裡第二次 import `app.js`，什麼都沒跑，一直是空的通過；改成獨立的測試。
   - e2e 輔助：`support/taskDevices.js` 的 `openDevice()` 多了 `beforeStart(page)`（開啟前掛上 route 或 init script）。
 

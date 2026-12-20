@@ -353,6 +353,94 @@ describe('the downloaded copies and the page', () => {
   });
 });
 
+describe('#422 Codex P2: another tab of this device', () => {
+  // Each tab has its own module instance (its downloaded copies, what it
+  // shows), sharing localStorage. Only Date is faked: when each tab started
+  // and when each let go of the copies.
+  async function anotherTab() {
+    vi.resetModules();
+    return import('../../pwa/js/platform/proofPrune.js');
+  }
+  const at = ms => vi.setSystemTime(new Date(Date.UTC(2026, 11, 20, 0, 0, 0, ms)));
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a tab that let go of copies after a change: the other clears its own and draws again, once', async () => {
+    signIn(sid(1), sid(2));
+    uploadedElsewhere(sid(2)); // shown in both tabs from the cloud
+    await uploaded(sid(1));
+    at(1000);
+    await prune();
+    at(2000);
+    const other = await anotherTab(); // open before the change
+    const pruneOther = () => other.pruneDeletedCloudProofs(OWNER, { sessions: local.sessions });
+    expect(await pruneOther()).toEqual({ repaint: false, dropped: 0 });
+
+    deleteAllElsewhere();
+    uploadedElsewhere(sid(9)); // the folder is not empty again
+    at(3000);
+    expect(await prune()).toEqual({ repaint: true, dropped: 1 });
+
+    at(4000);
+    proofCloud.clearCloudProofs.mockClear();
+    const listed = fullLists().length;
+    // The record already matches: no listing again, but its copies go.
+    expect(await pruneOther()).toEqual({ repaint: true, dropped: 0 });
+    expect(proofCloud.clearCloudProofs).toHaveBeenCalledWith(OWNER);
+    expect(fullLists()).toHaveLength(listed);
+
+    at(5000);
+    proofCloud.clearCloudProofs.mockClear();
+    expect(await pruneOther()).toEqual({ repaint: false, dropped: 0 });
+    expect(proofCloud.clearCloudProofs).not.toHaveBeenCalled();
+    // ...and the first tab is not sent back by the other's catching up.
+    expect(await prune()).toEqual({ repaint: false, dropped: 0 });
+  });
+
+  it('a tab opened after that clear has nothing old to let go of', async () => {
+    signIn(sid(1));
+    await uploaded(sid(1));
+    at(1000);
+    await prune();
+    deleteAllElsewhere();
+    uploadedElsewhere(sid(9));
+    at(2000);
+    await prune(); // drops sid(1), tells the other tabs
+    at(3000);
+    const later = await anotherTab();
+    proofCloud.clearCloudProofs.mockClear();
+    expect(await later.pruneDeletedCloudProofs(OWNER, { sessions: local.sessions })).toEqual({ repaint: false, dropped: 0 });
+    expect(proofCloud.clearCloudProofs).not.toHaveBeenCalled();
+  });
+
+  it('an empty folder: the other tab draws again once after this one dropped its photos, not on every sync', async () => {
+    signIn(sid(1));
+    await uploaded(sid(1));
+    at(1000);
+    await prune();
+    at(2000);
+    const other = await anotherTab();
+    const pruneOther = () => other.pruneDeletedCloudProofs(OWNER, { sessions: local.sessions });
+    await pruneOther();
+
+    deleteAllElsewhere();
+    at(3000);
+    expect(await prune()).toEqual({ repaint: true, dropped: 1 });
+    at(4000);
+    // Nothing of its own to drop or on screen, but its page may still show sid(1).
+    expect(await pruneOther()).toEqual({ repaint: true, dropped: 0 });
+    at(5000);
+    expect(await prune()).toEqual({ repaint: false, dropped: 0 });
+    at(6000);
+    expect(await pruneOther()).toEqual({ repaint: false, dropped: 0 });
+  });
+});
+
 describe('the achievement photo selection', () => {
   it('cleared when its photo is gone (not here, not in the cloud); after the proof', async () => {
     signIn(sid(1));

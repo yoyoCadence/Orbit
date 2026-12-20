@@ -36,6 +36,7 @@ import {
 
 const LIST_PAGE = 100;
 const OLDEST_PREFIX = 'orbit_proofprune_oldest:';
+const CLEARED_PREFIX = 'orbit_proofprune_cleared:';
 const EMPTY = 'empty';
 const OBJECT_NAME = /^([0-9a-f-]{36})\.jpg$/i;
 
@@ -43,6 +44,15 @@ const running = new Map();
 // Only a record that could not be stored (storage full): it still stops this
 // app run from comparing on every sync.
 const unsaved = new Map();
+
+// Tabs of one device share the record and the local photos, not the
+// downloaded copies each one holds in memory (proofCloud.js) or what each one
+// shows (#422 Codex P2). A tab that lets go of the copies after a change also
+// writes when it did (this device's clock, shared by its tabs); another tab
+// whose own last clear is older (or that started before it) clears its own and
+// draws again at its next sync, even when the record already matches.
+const TAB_STARTED = Date.now();
+const clearedHere = new Map(); // ownerId → when this tab last let go of them
 
 function oldestKey(ownerId) {
   return `${OLDEST_PREFIX}${encodeURIComponent(String(ownerId))}`;
@@ -64,6 +74,36 @@ function markSeen(ownerId, marker) {
   } catch {
     // kept for this app run only: the next launch compares once more, which is harmless
     unsaved.set(ownerId, marker);
+  }
+}
+
+function clearedKey(ownerId) {
+  return `${CLEARED_PREFIX}${encodeURIComponent(String(ownerId))}`;
+}
+
+function clearedInThisTab(ownerId) {
+  // A clear in the very millisecond this tab started counts as after it.
+  return clearedHere.get(ownerId) ?? TAB_STARTED - 1;
+}
+
+function clearedInAnotherTab(ownerId) {
+  try {
+    const at = Number(localStorage.getItem(clearedKey(ownerId)));
+    return Number.isFinite(at) && at > clearedInThisTab(ownerId) ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+/** This tab has let go of the account's downloaded copies (and tells the others). */
+function clearedCopies(ownerId, { tellOtherTabs, elsewhere }) {
+  const now = Date.now();
+  clearedHere.set(ownerId, Math.max(now, elsewhere ?? 0));
+  if (!tellOtherTabs) return;
+  try {
+    localStorage.setItem(clearedKey(ownerId), String(now));
+  } catch {
+    // storage full: other tabs of this device catch up at their own next change
   }
 }
 
@@ -132,7 +172,15 @@ async function prune(ownerId, sessions) {
 
   const oldest = await oldestCloudProof(ownerId);
   const marker = oldest ? markerOf(oldest) : EMPTY;
-  if (oldest && lastSeen(ownerId) === marker) return { repaint: false, dropped: 0 };
+  // Another tab of this device let go of photos since this one last did: its
+  // page may still show them.
+  const elsewhere = clearedInAnotherTab(ownerId);
+  if (oldest && lastSeen(ownerId) === marker) {
+    if (elsewhere === null) return { repaint: false, dropped: 0 };
+    void clearCloudProofs(ownerId);
+    clearedCopies(ownerId, { tellOtherTabs: false, elsewhere });
+    return { repaint: true, dropped: 0 };
+  }
 
   const shown = sessions.some(session => cloudProofUrl(ownerId, sessionIdOf(session)));
   const inCloud = oldest ? await cloudProofIds(ownerId) : new Set();
@@ -154,8 +202,11 @@ async function prune(ownerId, sessions) {
     void clearCloudProofs(ownerId);
   }
   if (selectionGone) clearAchievementPhotoSelection(ownerId);
+  // An empty folder clears on every sync in every tab: the others are told
+  // only when this tab let go of something they share.
+  clearedCopies(ownerId, { tellOtherTabs: Boolean(oldest) || dropped > 0 || selectionGone, elsewhere });
   markSeen(ownerId, marker);
-  return { repaint: dropped > 0 || shown || selectionGone, dropped };
+  return { repaint: dropped > 0 || shown || selectionGone || elsewhere !== null, dropped };
 }
 
 /**
