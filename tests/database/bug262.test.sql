@@ -2,8 +2,10 @@
 --
 -- 前置：已套用 001～023（本機 run.sh：support/supabase-standin.sql → pwa/db/0*.sql）。
 -- 執行：tests/database/run.sh tests/database/bug262.test.sql
--- production 乾跑（需擁有者核准）：begin; set local lock_timeout = '5s'; ＋ 023 的內容 ＋
---   本檔從第 0 節的 do $$ 到最後一行 rollback; 之前 ＋ rollback;
+-- production 乾跑（需擁有者核准）：tests/database/dry-run.sh tests/database/bug262.test.sql 印出的
+--   SQL（begin; set local lock_timeout = '5s'; ＋ 023 ＋ 本檔第 0 節到最後一行 rollback; 之前 ＋
+--   rollback;）。run.sh 也在只套用 001～022 的資料庫上跑這段，確認成功且不留下變更。
+-- dry-run: pwa/db/023_energy_morning_state.sql
 -- 全部在單一 transaction 內，結尾 rollback，不留下任何資料。**一定要保留開頭的 begin;**。
 -- 任一 ASSERT 失敗即中止。兩個合成帳號（example.invalid）：A 與 B。
 -- 本機 run.sh 套用 023 兩次（下一行），第 7 節確認第二次沒有多一個 CHECK。

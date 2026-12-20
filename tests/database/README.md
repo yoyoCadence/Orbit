@@ -17,6 +17,8 @@ tests/database/run.sh tests/database/pro017.test.sql   # 指定幾份
 
 測 migration 可以重複執行時（例如 023），測試檔裡單獨一行寫 `-- run.sh: apply 023 twice`：那個 migration 套用後立刻再套用一次，第二次失敗時這份測試失敗（`FAIL bug262 (023_energy_morning_state.sql (second run))`）；沒有那個編號的 migration（或被 `migrations before` 擋掉）時也失敗。
 
+這些標記（以及下面的 `-- dry-run:`）必須一字不差：看起來像標記的行（`--` 之後是 `run.sh`、`run sh`、`dry-run`、`dryrun` 之類，不分大小寫）不完全符合其中一種，或同一種出現兩次以上時，這份測試以 `FAIL <名稱> (run.sh marker)` 失敗，並列出那幾行。否則多一個空白、少一位數字、CRLF 換行或縮排的標記會被默默略過，測試照樣通過（#414 review）。整行刪掉擋不住，只能靠 review。
+
 只能對本機、可以丟棄的叢集執行，**不要指向 Supabase**：`PGHOST` 不是本機時直接拒絕（`ORBIT_DB_TEST_ALLOW_REMOTE=1` 才放行）。
 
 ### Claude Code 的雲端容器
@@ -48,4 +50,18 @@ su postgres -c "$PWD/tests/database/run.sh"
 
 ## production 乾跑
 
-各測試檔開頭寫了 production 乾跑的切法（需擁有者核准、經 Supabase MCP 執行、單一 transaction 結尾 rollback）。送出含反斜線逸出的 SQL 時，工具的輸入會把 `\uXXXX`、`\t`、`\n` 轉成字元本身，做法見 `tasks.md` Done 的「2026-11-13 production 套用」。
+各測試檔開頭寫了 production 乾跑的切法（需擁有者核准、經 SQL Editor 或 Supabase MCP 執行、單一 transaction 結尾 rollback）。送出含反斜線逸出的 SQL 時，工具的輸入會把 `\uXXXX`、`\t`、`\n` 轉成字元本身，做法見 `tasks.md` Done 的「2026-11-13 production 套用」。
+
+### `dry-run.sh`（TEST-205）
+
+測試檔裡單獨一行寫 `-- dry-run: pwa/db/NNN_name.sql` 時，
+
+```bash
+tests/database/dry-run.sh tests/database/bug128.test.sql > dry-run.sql
+```
+
+印出整段乾跑：`begin; set local lock_timeout = '5s';` ＋ 那個 migration ＋ 測試從第一行以 `do $$` 開頭的（第 0 節）到最後一行 `rollback;` 之前 ＋ `rollback;`。整段貼到 SQL Editor 執行，成功的樣子是沒有錯誤，結尾 rollback，不留下任何變更。不必再手動剪貼（以前的寫法「從第一個 `do $$`」照字面會從檔頭註解開始）。
+
+`dry-run.sh` 在這些情況拒絕、什麼都不印（結束碼 2）：測試沒有寫 `-- dry-run:`、檔案不存在、migration 自己有 `begin;`／`commit;` 之類的交易敘述（會提早結束乾跑的交易，之前的變更就留下了）、測試在第 0 節之前除了 `begin;` 還有別的敘述（會被漏掉）、最後的 `rollback;` 之後還有東西。
+
+`run.sh` 對寫了 `-- dry-run:` 的測試，在一般的測試之後再做一次：新的資料庫只套用編號小於 NNN 的 migration（production 套用之前的樣子），執行 `dry-run.sh` 印出的 SQL，要成功、而且前後 `pg_dump` 相同；之後正式套用 NNN 一次，`pg_dump` 要有變化（證明乾跑時 NNN 還不在）。失敗時是 `FAIL <名稱> (dry-run …)`。

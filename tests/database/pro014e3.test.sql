@@ -1,8 +1,10 @@
 -- PRO-014E E3：移除舊的 leaderboard_view（022）之後，排行榜照常由 get_leaderboard()（018）提供。
 --
 -- 前置：已套用 001～022（本機：tests/database/support/supabase-standin.sql → pwa/db 依序套用）。
--- production 乾跑（PRO-014E3A，需擁有者核准）：begin; set local lock_timeout = '5s'; ＋ 022 的內容 ＋
---   本檔從第一個 do $$ 到最後的 rollback; 之前 ＋ rollback;
+-- production 乾跑（PRO-014E3A，需擁有者核准）：tests/database/dry-run.sh tests/database/pro014e3.test.sql
+--   印出的 SQL（begin; set local lock_timeout = '5s'; ＋ 022 ＋ 本檔第 0 節到最後一行 rollback; 之前 ＋
+--   rollback;）。run.sh 也在只套用 001～021 的資料庫上跑這段，確認成功且不留下變更。
+-- dry-run: pwa/db/022_drop_leaderboard_view.sql
 -- 全部在單一 transaction 內，結尾 rollback，不留下任何資料。**一定要保留開頭的 begin;**。
 -- 任一 ASSERT 失敗即中止並回報（純 SQL，不依賴 pgTAP）。成功的樣子是沒有錯誤。
 -- 合成帳號（example.invalid）的公開名稱都以「zz pro014e3」開頭；production 裡真的公開使用者也會

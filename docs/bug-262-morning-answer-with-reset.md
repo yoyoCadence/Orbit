@@ -195,5 +195,5 @@ morningStateOf(energy, user) →
 - **BUG-262S**：`pwa/db/023_energy_morning_state.sql` 與 `tests/database/bug262.test.sql`。migration 屬高風險變更，PR 說明風險，production 由擁有者套用。不升版（沒有 app 改變）。
 - **BUG-262C**：BUG-262A 之後才做。第 4.2～4.4 節與第 8 節的 client 測試；升版、CHANGELOG。
   - 實作時要確認（#411 review）：精力的 upsert 維持單一物件（supabase-js 只對陣列加 `columns=`，「不送」要靠欄位真的不在 payload 裡）；單一物件帶不存在的欄位時 PostgREST 回的錯誤碼與訊息，BUG-128 驗證的是 `columns=` 的路徑，要另外確認，否則 023 套用前的精力上傳可能一直失敗；上傳條件檢查 `morningStateOn` 是合法日期，不只是有沒有值。
-- **BUG-262A**（擁有者）：在 production 套用 023，乾跑步驟照 BUG-128A。
+- **BUG-262A**（擁有者）：在 production 套用 023；乾跑是 `tests/database/dry-run.sh tests/database/bug262.test.sql` 印出的 SQL（TEST-205）。
 - **BUG-262R**：第 5 節的條件成立之後，移除 BUG-259～261 的推斷與個人資料 `morning_state` 的上傳。

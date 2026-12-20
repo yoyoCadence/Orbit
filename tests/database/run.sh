@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run the database tests, each in a fresh local PostgreSQL database:
 #   tests/database/support/supabase-standin.sql → pwa/db/0*.sql in order → the test,
-#   with plpgsql.check_asserts on (an ASSERT that fails stops the test).
+#   with plpgsql.check_asserts on (an ASSERT that fails stops the test). A test that names
+#   a migration in a line `-- dry-run: pwa/db/NNN_name.sql` also has its production
+#   dry-run (tests/database/dry-run.sh) run before NNN; see tests/database/README.md.
 #
 # Usage (from any directory; test paths are relative to where you run it):
 #   tests/database/run.sh                              # every tests/database/*.test.sql
@@ -52,11 +54,15 @@ if [ "${#tests[@]}" -eq 0 ]; then tests=("$PWD"/tests/database/*.test.sql); fi
 psql_q() { psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 has_pgtap=$(psql -X -Atc "select count(*) from pg_available_extensions where name = 'pgtap'" postgres 2>/dev/null || echo 0)
 log=$(mktemp)
+dry_sql=$(mktemp); dump_before=$(mktemp); dump_after=$(mktemp)
 db=""
 cleanup() {
   [ -n "$db" ] && dropdb --if-exists "$db" 2>/dev/null
-  rm -f "$log"
+  rm -f "$log" "$dry_sql" "$dump_before" "$dump_after"
 }
+# The whole database as pg_dump prints it, less what differs from one run to the next
+# (the random key of \restrict and \unrestrict, pg_dump 16.10 and later).
+dump() { (set -o pipefail; pg_dump --no-owner -d "$1" | grep -vE '^\\(un)?restrict '); }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
@@ -72,6 +78,23 @@ for test in "${tests[@]}"; do
       skipped=$((skipped + 1))
     fi
     continue
+  fi
+  # A line that looks like one of the markers below must be one of them exactly, and each
+  # kind may appear once: a marker that is off by a space, a digit or a line ending (CRLF)
+  # would otherwise be skipped without a word, and the test pass without what it asks for
+  # (#414 review).
+  like=$(grep -niE '^[[:space:]]*--[[:space:]]*(run\.?sh|dry[- _]?run)' "$test" || true)
+  bad=$(printf '%s\n' "$like" | grep -vE '^[0-9]+:(-- run\.sh: migrations before [0-9]{3}|-- run\.sh: apply [0-9]{3} twice|-- dry-run: pwa/db/[0-9]{3}_[A-Za-z0-9_]+\.sql)$' | grep -v '^$' || true)
+  for kind in '-- run\.sh: migrations before ' '-- run\.sh: apply ' '-- dry-run: '; do
+    if [ "$(printf '%s\n' "$like" | grep -cE "^[0-9]+:$kind")" -gt 1 ]; then
+      bad="${bad:+$bad$nl}$(printf '%s\n' "$like" | grep -E "^[0-9]+:$kind" | sed 's/$/  (more than one)/')"
+    fi
+  done
+  if [ -n "$bad" ]; then
+    echo "FAIL $name (run.sh marker)"
+    printf '%s\n' "$bad" | sed 's/^/  line /'
+    echo "  a marker is exactly '-- run.sh: migrations before NNN', '-- run.sh: apply NNN twice' or '-- dry-run: pwa/db/NNN_name.sql', each at most once"
+    failed=$((failed + 1)); continue
   fi
   db="orbit_test_$(echo "$name" | tr -c 'a-z0-9\n' '_')_$$"
   if ! createdb "$db" 2>"$log"; then
@@ -114,6 +137,50 @@ for test in "${tests[@]}"; do
   fi
   if ! dropdb "$db" 2>/dev/null; then echo "warning: could not drop $db" >&2; fi
   db=""
+  # A test that is also the production dry-run of a migration names it in a line of its
+  # own, `-- dry-run: pwa/db/NNN_name.sql` (tests/database/dry-run.sh prints that dry-run).
+  # The printed dry-run then also runs on a fresh database with only the migrations before
+  # NNN, as production is before it is applied: it must succeed and leave the database as
+  # it was (pg_dump before and after). Then NNN itself must change it (it was not there yet).
+  dry_file=$(sed -nE 's/^-- dry-run: (pwa\/db\/[0-9]{3}_[A-Za-z0-9_]+\.sql)$/\1/p' "$test" | head -n 1)
+  dry=$(basename "${dry_file:-x}"); dry=${dry:0:3}
+  if [ "$ok" = 1 ] && [ -n "$dry_file" ]; then
+    step="dry-run"
+    db="orbit_test_$(echo "$name" | tr -c 'a-z0-9\n' '_')_dry_$$"
+    if ! createdb "$db" 2>"$log"; then
+      ok=0; step="dry-run (createdb)"; db=""
+    else
+      psql_q -d "$db" -f tests/database/support/supabase-standin.sql >"$log" 2>&1 || ok=0
+      for migration in pwa/db/0*.sql; do
+        [ "$ok" = 1 ] || break
+        number=$(basename "$migration"); number=${number:0:3}
+        if [ "$((10#$number))" -ge "$((10#$dry))" ]; then break; fi
+        psql_q -d "$db" -f "$migration" >"$log" 2>&1 || { ok=0; step="dry-run ($(basename "$migration"))"; }
+      done
+      if [ "$ok" = 1 ]; then
+        if ! tests/database/dry-run.sh "$test" >"$dry_sql" 2>"$log"; then
+          ok=0; step="dry-run (dry-run.sh)"
+        elif ! dump "$db" >"$dump_before" 2>"$log"; then
+          ok=0; step="dry-run (pg_dump)"
+        elif ! psql_q -d "$db" -f "$dry_sql" >"$log" 2>&1; then
+          ok=0
+        elif ! dump "$db" >"$dump_after" 2>"$log"; then
+          ok=0; step="dry-run (pg_dump)"
+        elif ! diff "$dump_before" "$dump_after" >"$log"; then
+          ok=0; step="dry-run (left changes behind)"
+        elif ! psql_q -d "$db" -f "$dry_file" >"$log" 2>&1; then
+          ok=0; step="dry-run ($(basename "$dry_file") after it)"
+        elif ! dump "$db" >"$dump_after" 2>"$log"; then
+          ok=0; step="dry-run (pg_dump)"
+        elif cmp -s "$dump_before" "$dump_after"; then
+          ok=0; step="dry-run (the database already had $(basename "$dry_file"))"
+          echo "applying $dry_file after the dry-run changed nothing: the dry-run did not run before it" >"$log"
+        fi
+      fi
+      if ! dropdb "$db" 2>/dev/null; then echo "warning: could not drop $db" >&2; fi
+      db=""
+    fi
+  fi
   if [ "$ok" = 1 ]; then
     echo "PASS $name"; passed=$((passed + 1))
   else
