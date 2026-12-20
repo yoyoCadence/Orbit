@@ -25,6 +25,7 @@ const cloud = vi.hoisted(() => ({
   afterRead: null,      // runs after a listing read the folder, before it answers
   profileReads: [],
   profileAnswer: null,  // answered as is instead of the own row
+  duringProof: null,    // runs while the proof is read, before it answers
 }));
 const proofCloud = vi.hoisted(() => ({
   clearCloudProofs: vi.fn(async () => {}),
@@ -69,6 +70,9 @@ vi.mock('../../pwa/js/supabase.js', () => ({
         eq: (column, value) => { read.filters[column] = value; return chain; },
         maybeSingle: async () => {
           cloud.profileReads.push(read);
+          const during = cloud.duringProof;
+          cloud.duringProof = null;
+          if (during) await during();
           if (cloud.profileAnswer) return cloud.profileAnswer;
           // RLS: only the signed-in user's own row, found by its key.
           const own = auth.userId && read.filters.user_id === auth.userId;
@@ -97,6 +101,7 @@ const png = 'data:image/png;base64,iVBORw0KGgo=';
 const has = sessionId => getProof(sessionId) !== null;
 const pendingKey = `yoyo_sessionSyncPending:${encodeURIComponent(OWNER)}`;
 const oldestKey = `orbit_proofprune_oldest:${encodeURIComponent(OWNER)}`;
+const clearedKey = `orbit_proofprune_cleared:${encodeURIComponent(OWNER)}`;
 const fullLists = () => cloud.listCalls.filter(call => call.sortBy?.column === 'name');
 const prune = () => pruneDeletedCloudProofs(OWNER, { sessions: local.sessions });
 
@@ -137,6 +142,7 @@ beforeEach(() => {
   cloud.afterRead = null;
   cloud.profileReads = [];
   cloud.profileAnswer = null;
+  cloud.duringProof = null;
   proofCloud.shown = new Set();
 });
 
@@ -361,6 +367,22 @@ describe('the downloaded copies and the page', () => {
     expect(proofCloud.clearCloudProofs).toHaveBeenCalledWith(OWNER);
   });
 
+  it('#422 review P3: a photo that finished loading while the proof was read asks for a repaint too', async () => {
+    signIn(sid(1), sid(2), sid(3));
+    uploadedElsewhere(sid(2));
+    await prune();
+    setAchievementPhotoSelection(OWNER, sid(1)); // its photo is nowhere: the proof is read
+    deleteAllElsewhere();
+    uploadedElsewhere(sid(3)); // the folder changed: compared
+    cloud.duringProof = () => {
+      setAchievementPhotoSelection(OWNER, sid(3)); // chosen meanwhile: kept, so no repaint for it
+      proofCloud.shown.add(`${OWNER}/${sid(3)}`);   // and its copy finished loading
+    };
+    expect(await prune()).toEqual({ repaint: true, dropped: 0 });
+    expect(cloud.profileReads).toHaveLength(1);
+    expect(getAchievementPhotoSelection(OWNER)).toBe(sid(3));
+  });
+
   it('an empty folder with nothing on screen: copies cleared, no repaint', async () => {
     signIn(sid(1));
     expect(await prune()).toEqual({ repaint: false, dropped: 0 });
@@ -433,6 +455,65 @@ describe('#422 Codex P2: another tab of this device', () => {
     expect(proofCloud.clearCloudProofs).not.toHaveBeenCalled();
   });
 
+  it('#422 review P2: two tabs at once (reconnect): the one that ends second draws again too', async () => {
+    signIn(sid(1));
+    await uploaded(sid(1));
+    at(1000);
+    await prune();
+    at(2000);
+    const other = await anotherTab();
+    const pruneOther = () => other.pruneDeletedCloudProofs(OWNER, { sessions: local.sessions });
+    await pruneOther();
+
+    deleteAllElsewhere();
+    at(3000);
+    let first = null;
+    // This tab's whole run ends while the other tab reads its proof.
+    cloud.duringProof = async () => { first = await prune(); };
+    expect(await pruneOther()).toEqual({ repaint: true, dropped: 0 });
+    expect(first).toEqual({ repaint: true, dropped: 1 });
+    expect(has(sid(1))).toBe(false);
+    at(4000);
+    expect(await pruneOther()).toEqual({ repaint: false, dropped: 0 });
+  });
+
+  it('#422 review P2: the other tab\'s clear is read again right before this tab\'s copies go', async () => {
+    signIn(sid(1));
+    await uploaded(sid(1));
+    at(1000);
+    await prune();
+    at(2000);
+    const other = await anotherTab();
+    const pruneOther = () => other.pruneDeletedCloudProofs(OWNER, { sessions: local.sessions });
+    await pruneOther();
+
+    deleteAllElsewhere();
+    uploadedElsewhere(sid(9));
+    at(3000);
+    // The tabs run side by side: this tab's photo went before the other took
+    // its candidates; when it went is written while the other lists the folder.
+    localStorage.removeItem(`orbit_proof_${sid(1)}`);
+    cloud.afterRead = () => {
+      cloud.afterRead = () => localStorage.setItem(clearedKey, String(Date.now()));
+    };
+    expect(await pruneOther()).toEqual({ repaint: true, dropped: 0 });
+  });
+
+  it('#422 review P2: a photo the other tab removed after this one took its candidates still asks for a repaint', async () => {
+    signIn(sid(1));
+    await uploaded(sid(1));
+    at(1000);
+    await prune();
+    deleteAllElsewhere();
+    uploadedElsewhere(sid(9));
+    at(2000);
+    // Removed by a tab running alongside, which has not yet written when.
+    cloud.afterRead = () => {
+      cloud.afterRead = () => localStorage.removeItem(`orbit_proof_${sid(1)}`);
+    };
+    expect(await prune()).toEqual({ repaint: true, dropped: 0 });
+  });
+
   it('an empty folder: the other tab draws again once after this one dropped its photos, not on every sync', async () => {
     signIn(sid(1));
     await uploaded(sid(1));
@@ -484,6 +565,44 @@ describe('the achievement photo selection', () => {
     cloud.profileAnswer = { data: null, error: null };
     expect(await prune()).toBeNull();
     expect(getAchievementPhotoSelection(OWNER)).toBe(sid(1));
+  });
+
+  it('#422 Codex P2: cleared when its photo is one of this device\'s photos that go, and stays cleared', async () => {
+    signIn(sid(1), sid(2));
+    await uploaded(sid(1));
+    setAchievementPhotoSelection(OWNER, sid(1));
+    await prune(); // in the cloud: kept
+    expect(getAchievementPhotoSelection(OWNER)).toBe(sid(1));
+    deleteAllElsewhere();
+    uploadedElsewhere(sid(2)); // not empty: the record is kept and later syncs stop early
+    expect(await prune()).toEqual({ repaint: true, dropped: 1 });
+    expect(has(sid(1))).toBe(false);
+    expect(getAchievementPhotoSelection(OWNER)).toBeNull();
+    expect(await prune()).toEqual({ repaint: false, dropped: 0 });
+    expect(fullLists()).toHaveLength(2);
+  });
+
+  it('kept when its photo was to go but this device keeps it (queued again meanwhile)', async () => {
+    signIn(sid(1));
+    await uploaded(sid(1));
+    setAchievementPhotoSelection(OWNER, sid(1));
+    await prune();
+    deleteAllElsewhere();
+    cloud.afterRead = () => queueProofUpload(OWNER, sid(1)); // after the candidates were taken
+    // It was found gone from the cloud, so one repaint is asked for (harmless).
+    expect(await prune()).toEqual({ repaint: true, dropped: 0 });
+    expect(has(sid(1))).toBe(true);
+    expect(getAchievementPhotoSelection(OWNER)).toBe(sid(1));
+  });
+
+  it('a selection changed while the proof was read is kept', async () => {
+    signIn(sid(1), sid(2));
+    await uploaded(sid(2));
+    setAchievementPhotoSelection(OWNER, sid(1)); // its photo is nowhere
+    cloud.duringProof = () => setAchievementPhotoSelection(OWNER, sid(2));
+    await prune();
+    expect(cloud.profileReads).toHaveLength(1);
+    expect(getAchievementPhotoSelection(OWNER)).toBe(sid(2));
   });
 });
 

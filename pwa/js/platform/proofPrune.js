@@ -162,6 +162,17 @@ async function readsAsOwner(ownerId) {
   return await signedInUserId() === ownerId;
 }
 
+/**
+ * The achievement photo selection is still `selected`, and its photo is
+ * neither on this device nor in the cloud.
+ */
+function selectionMissing(ownerId, selected, inCloud) {
+  return Boolean(selected)
+    && getAchievementPhotoSelection(ownerId) === selected
+    && !getProof(selected)
+    && !inCloud.has(selected.toLowerCase());
+}
+
 async function prune(ownerId, sessions) {
   if (await signedInUserId() !== ownerId) return null;
 
@@ -173,7 +184,8 @@ async function prune(ownerId, sessions) {
   const oldest = await oldestCloudProof(ownerId);
   const marker = oldest ? markerOf(oldest) : EMPTY;
   // Another tab of this device let go of photos since this one last did: its
-  // page may still show them.
+  // page may still show them. Used here, where the record matches and no wait
+  // follows; the comparison reads it again before its copies go.
   const elsewhere = clearedInAnotherTab(ownerId);
   if (oldest && lastSeen(ownerId) === marker) {
     if (elsewhere === null) return { repaint: false, dropped: 0 };
@@ -186,16 +198,18 @@ async function prune(ownerId, sessions) {
   const gone = new Set(candidates.filter(id => !inCloud.has(id.toLowerCase())));
 
   const selected = getAchievementPhotoSelection(ownerId);
-  const selectionGone = Boolean(selected)
-    && !getProof(selected)
-    && !inCloud.has(selected.toLowerCase());
+  const selectionWasGone = selectionMissing(ownerId, selected, inCloud);
 
-  if ((gone.size > 0 || selectionGone) && !await readsAsOwner(ownerId)) return null;
+  if ((gone.size > 0 || selectionWasGone) && !await readsAsOwner(ownerId)) return null;
 
   // Read right before the copies go, with no wait in between (#422 Codex P2):
   // a photo that finished loading while the folder was listed is on the page
   // too, and its copy goes with the others.
   const shown = sessions.some(session => cloudProofUrl(ownerId, sessionIdOf(session)));
+  // Read again here for the same reason (#422 review P2): on reconnect every
+  // tab syncs at once, and another tab whose run ended meanwhile let go of
+  // photos this page may still show.
+  const clearedElsewhere = clearedInAnotherTab(ownerId);
   let dropped = 0;
   if (gone.size > 0) {
     // The sign-out function, on just these sessions: it checks each one again
@@ -204,12 +218,26 @@ async function prune(ownerId, sessions) {
   } else {
     void clearCloudProofs(ownerId);
   }
+  // Asked again once the photos have gone, with no wait in between (#422
+  // Codex P2): a selected photo among them was still on this device above.
+  // One the drop kept keeps its selection, and so does a selection changed
+  // while the proof was read.
+  const selectionGone = (selectionWasGone || gone.size > 0)
+    && selectionMissing(ownerId, selected, inCloud);
   if (selectionGone) clearAchievementPhotoSelection(ownerId);
   // An empty folder clears on every sync in every tab: the others are told
   // only when this tab let go of something they share.
-  clearedCopies(ownerId, { tellOtherTabs: Boolean(oldest) || dropped > 0 || selectionGone, elsewhere });
+  clearedCopies(ownerId, {
+    tellOtherTabs: Boolean(oldest) || dropped > 0 || selectionGone,
+    elsewhere: clearedElsewhere,
+  });
   markSeen(ownerId, marker);
-  return { repaint: dropped > 0 || shown || selectionGone || elsewhere !== null, dropped };
+  // `gone`, not only `dropped`: a photo of this page that another tab removed
+  // first (its run ran alongside this one) is gone from this page too.
+  return {
+    repaint: gone.size > 0 || shown || selectionGone || clearedElsewhere !== null,
+    dropped,
+  };
 }
 
 /**

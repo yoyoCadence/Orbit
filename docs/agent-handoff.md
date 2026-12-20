@@ -44,7 +44,7 @@
 - **停止規則**（BUG-240 起）：同一條路徑由 review 的 P3 接連開 PR、每一輪又找到新的 P3 時（TEST-206 寫的是連續三個），那條路徑再出現的 P3 記進 `tasks.md` 的 Backlog、不再開 PR；P1／P2 照常修。目前生效：BUG-255 的 session 鎖路徑（記在 BUG-256）、TEST-206 的資料庫測試工具（`run.sh` 的標記、`dry-run.sh`，記在 TEST-208）、本交接文件（DOC-202 → DOC-203 之後）。BUG-240 那一條，擁有者 2026-12-13 回覆「1 4 ok」解除過一次（BUG-241、BUG-242）。
 - schema 變更只寫 migration、資料庫測試與回滾檔，合併進 repo。**production 一律由擁有者套用**（§5），agent 不寫 production。client 在 migration 不存在時要退回舊的寫法，套用前後都能同步。
 - 版本：改到 app 的 PR 照 AGENTS.md §14 `npm run bump -- patch`。只改文件、測試、測試工具或 migration 的 PR 不 bump。
-- 編號：開新任務前先 grep `tasks.md` 確認沒被用過。2026-12-20 時 `gallant-wozniak` 下一個可用的是 BUG-266、TEST-209；DOC 是 DOC-205。`zen-edison` 依上面的分工，從它自己用到的號碼往上取（最近是 TEST-053），要先 grep 確認。
+- 編號：開新任務前先 grep `tasks.md` 確認沒被用過。2026-12-20 時 `gallant-wozniak` 下一個可用的是 BUG-267、TEST-209；DOC 是 DOC-205。`zen-edison` 依上面的分工，從它自己用到的號碼往上取（最近是 TEST-053），要先 grep 確認。
 
 ## 3. 進行中的工作（接手從這裡開始）
 
@@ -194,7 +194,7 @@
       - `tests/database/dry-run.sh <test.sql>` 印出擁有者貼到 SQL Editor 的乾跑。CI 在只套用之前 migration 的資料庫上實際跑過這段，確認不留下變更。說明在 `tests/database/README.md`。
     - PRO-014E3：移除 `leaderboard_view`（migration 022，待擁有者套用）。INFRA-119／120：開發用套件的 audit 與更新。
     - TEST-207（#417）：已確認的刪除，拉取不再送的測試。
-    - 2026-12-20 時，Next 只剩擁有者的項目（§5）：HW-112E（HW-112D 留下的「刪除所有佐證照片」後其他裝置的照片，提案 [`hw-112e-delete-all-other-devices.md`](hw-112e-delete-all-other-devices.md)）agent 已照 §2 提案並實作（v1.42.97，見 Done）。Backlog 其餘項目多半在等擁有者的步驟（production 套用、Dashboard 設定、真機、測試帳號、API key），或擁有者已同意暫緩（例如 PS-211D，2026-10-20）；只寫「需核准」或「等擁有者決定」而有建議做法的，照 §2「需要核准的項目」提案、自我檢視後實作。（DOC-204 更正，#420 獨立 review 的 P2：原本寫「agent 能獨立做的，只剩 review 找到的缺口與測試」，與 §2 的做法不一致。#420 第二輪的 P3：HW-112D 在 Next，不在 Backlog，HW-112E 的提案 PR 一併改。）
+    - 2026-12-20 時，Next 只剩擁有者的項目（§5）。原本在 Next 的 HW-112E（HW-112D 留下的「刪除所有佐證照片」後其他裝置的照片，提案 [`hw-112e-delete-all-other-devices.md`](hw-112e-delete-all-other-devices.md)）不是擁有者的項目：agent 已照 §2 提案並實作，移到 Done（v1.42.97）。Backlog 其餘項目多半在等擁有者的步驟（production 套用、Dashboard 設定、真機、測試帳號、API key），或擁有者已同意暫緩（例如 PS-211D，2026-10-20）；只寫「需核准」或「等擁有者決定」而有建議做法的，照 §2「需要核准的項目」提案、自我檢視後實作。（DOC-204 更正，#420 獨立 review 的 P2：原本寫「agent 能獨立做的，只剩 review 找到的缺口與測試」，與 §2 的做法不一致。#420 第二輪的 P3：HW-112D 在 Next，不在 Backlog，HW-112E 的提案 PR 一併改。）
 
 其他：
 
