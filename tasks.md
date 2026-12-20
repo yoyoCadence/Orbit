@@ -331,6 +331,8 @@
 
 ## In Progress
 
+- [ ] **TEST-205** 擁有者的 production 乾跑改由 `tests/database/dry-run.sh` 印出，`run.sh` 在套用之前的資料庫上實際跑過並確認不留下變更
+
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.
 
