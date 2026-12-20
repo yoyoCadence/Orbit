@@ -4,7 +4,9 @@
 
 任務本身的定義與驗收條件以 [`tasks.md`](../tasks.md) 為準；本檔只記錄進行中的狀態、與使用者約定的工作規則，以及接手需要的操作細節。
 
-> 最後更新：2026-11-04（之後的進度見 §3 第 42–46 項與 §4 的 PR 表）。2026-11-02 時：PS-246（#176，v1.30.1）、AI-203B（#177，v1.31.0）、HW-113（#180，v1.31.1）、PRO-014Q S0（#178，v1.31.2，含使用者核准的 A1＋B1）、AI-204 提案（#181）、PS-247（#182，v1.31.3）、INFRA-102（#183，CI 上傳 e2e artifact）、AI-204B（#184，v1.31.4，Companion 共用文案表）已合併。PS-211 提案（#185）已合併並核准（A3 ＋P、PS-211B 含沿用 Pixi app）。INFRA-103（#186）、PS-211B（#187，v1.31.5）、PS-211A（#188，v1.31.6）已合併。INFRA-104（#189）已合併。AI-202 提案與 INFRA-106（#190，v1.31.7）已合併，等待使用者決定 AI-202 §9。PS-248 提案（#191，Blender 主題與素材）已合併，等待使用者決定 §9（Codex 最後一輪的 P1 經查證不成立，使用者決定合併）。BUG-113（#192，v1.31.8）已合併。BUG-114（#193，v1.31.9）已合併。PS-250A（#194，v1.32.0，開發者的全部 3D 資產總覽）已合併。PS-250C（#195，v1.32.1，Q 版角色素材）已合併。PS-250B（#196，v1.33.0，風格與角色選擇）已合併。PS-250D（#197，v1.34.0，全像素）已合併。PS-250E1（#198，v1.35.0，夜晚版本）已合併。PS-250E2（#199，v1.36.0，房間風格＋明亮北歐）已合併。PS-250E3（#200，v1.37.0，其他三套房間風格）已合併。PS-250F1＋F2（#201，v1.38.0，五個房間的 6 件裝飾與 Edit Mode 開關）已合併。PS-250G（#202，v1.38.1，選擇介面的房間縮圖與離線退回）已合併；PS-250 與被它取代的 PS-248 一併結案。PS-249 提案（#203，只寫文件）已合併，使用者 2026-10-23 決定 §6，實作為 PS-249A。PS-251A（#204，v1.38.2，PS-248 §9.8 的順帶整理）已合併。PS-249A（#205，v1.38.3）已合併。使用者 2026-10-23 決定 AI-202 §9（全部採用建議）、PS-251 §9.3（做，先寫提案）、核准 INFRA-105（先寫變更說明，合併前給使用者看）。AI-202B1（#206，v1.39.0，關係階段的推導與顯示）已合併。AI-202B2（#207，v1.40.0，里程碑的 reveal）已合併。PS-251B 實作提案（#208，窗外依時段變化，只寫文件）已合併，使用者決定 §8（S1、W2、T1）並確認預覽的配色。INFRA-105（#209，v1.40.1）使用者看過後合併。PS-251B（#210，v1.41.0，晨間與傍晚的窗外疊層、時段邊界準時重新 render）已合併。INFRA-107（#211，v1.41.1，每次開啟頁面都用快取中同一版的 HTML 與程式）已合併。BUG-109A（2026-10-31，專案擁有者於 production 套用 013，紀錄 #215）已完成。PRO-014Q Q6（#216，v1.41.2，移除開發者面板的模擬，改用 production 的 5 個測試帳號）已完成。PRO-014R＋PRO-014N 合併提案（#217）經使用者核准方案 A，repo 部分由 #218（v1.41.3）實作：migration 014 與測試；014 已於 2026-11-01 由擁有者套用到 production（PRO-014RA，紀錄 #219）。PRO-014P 提案（#220）經使用者核准 §10（全部照建議），PRO-014P＋BUG-115 由 #221（v1.41.5）實作。PRO-014H 的核准名單（擁有者主帳號、終身）已於 2026-11-02 寫入並對帳（紀錄 #222）。PRO-014L 提案（#224，只寫文件）已合併，等待使用者決定 §10。
+> **最後更新：2026-12-20（DOC-202，main 為 v1.42.96）。** 接手先看 §2 最後的「2026-12 起的做法」、§3 第 54 項（2026-12-09～20）、§5「需要使用者決定或執行」的第一項（擁有者待套用的 4 個 migration）。本檔過時的範圍（#418 獨立 review 更正）：§3 停在第 53 項（PS-260，#274，2026-11-26），§4 的 PR 表停在 #267，2026-12-09 只改了 §5 的 migration 那一行。所以 #275～#373 在本檔沒有摘要，要看 `tasks.md` Next 開頭 2026-11-26～12-04 的日期註記與 Done；第 54 項從 #374 起。本檔只補接手需要的狀態與規則。
+
+> 較早的紀錄（2026-11-04 更新；之後的進度見 §3 第 42–46 項與 §4 的 PR 表）。2026-11-02 時：PS-246（#176，v1.30.1）、AI-203B（#177，v1.31.0）、HW-113（#180，v1.31.1）、PRO-014Q S0（#178，v1.31.2，含使用者核准的 A1＋B1）、AI-204 提案（#181）、PS-247（#182，v1.31.3）、INFRA-102（#183，CI 上傳 e2e artifact）、AI-204B（#184，v1.31.4，Companion 共用文案表）已合併。PS-211 提案（#185）已合併並核准（A3 ＋P、PS-211B 含沿用 Pixi app）。INFRA-103（#186）、PS-211B（#187，v1.31.5）、PS-211A（#188，v1.31.6）已合併。INFRA-104（#189）已合併。AI-202 提案與 INFRA-106（#190，v1.31.7）已合併，等待使用者決定 AI-202 §9。PS-248 提案（#191，Blender 主題與素材）已合併，等待使用者決定 §9（Codex 最後一輪的 P1 經查證不成立，使用者決定合併）。BUG-113（#192，v1.31.8）已合併。BUG-114（#193，v1.31.9）已合併。PS-250A（#194，v1.32.0，開發者的全部 3D 資產總覽）已合併。PS-250C（#195，v1.32.1，Q 版角色素材）已合併。PS-250B（#196，v1.33.0，風格與角色選擇）已合併。PS-250D（#197，v1.34.0，全像素）已合併。PS-250E1（#198，v1.35.0，夜晚版本）已合併。PS-250E2（#199，v1.36.0，房間風格＋明亮北歐）已合併。PS-250E3（#200，v1.37.0，其他三套房間風格）已合併。PS-250F1＋F2（#201，v1.38.0，五個房間的 6 件裝飾與 Edit Mode 開關）已合併。PS-250G（#202，v1.38.1，選擇介面的房間縮圖與離線退回）已合併；PS-250 與被它取代的 PS-248 一併結案。PS-249 提案（#203，只寫文件）已合併，使用者 2026-10-23 決定 §6，實作為 PS-249A。PS-251A（#204，v1.38.2，PS-248 §9.8 的順帶整理）已合併。PS-249A（#205，v1.38.3）已合併。使用者 2026-10-23 決定 AI-202 §9（全部採用建議）、PS-251 §9.3（做，先寫提案）、核准 INFRA-105（先寫變更說明，合併前給使用者看）。AI-202B1（#206，v1.39.0，關係階段的推導與顯示）已合併。AI-202B2（#207，v1.40.0，里程碑的 reveal）已合併。PS-251B 實作提案（#208，窗外依時段變化，只寫文件）已合併，使用者決定 §8（S1、W2、T1）並確認預覽的配色。INFRA-105（#209，v1.40.1）使用者看過後合併。PS-251B（#210，v1.41.0，晨間與傍晚的窗外疊層、時段邊界準時重新 render）已合併。INFRA-107（#211，v1.41.1，每次開啟頁面都用快取中同一版的 HTML 與程式）已合併。BUG-109A（2026-10-31，專案擁有者於 production 套用 013，紀錄 #215）已完成。PRO-014Q Q6（#216，v1.41.2，移除開發者面板的模擬，改用 production 的 5 個測試帳號）已完成。PRO-014R＋PRO-014N 合併提案（#217）經使用者核准方案 A，repo 部分由 #218（v1.41.3）實作：migration 014 與測試；014 已於 2026-11-01 由擁有者套用到 production（PRO-014RA，紀錄 #219）。PRO-014P 提案（#220）經使用者核准 §10（全部照建議），PRO-014P＋BUG-115 由 #221（v1.41.5）實作。PRO-014H 的核准名單（擁有者主帳號、終身）已於 2026-11-02 寫入並對帳（紀錄 #222）。PRO-014L 提案（#224，只寫文件）已合併，等待使用者決定 §10。
 
 ## 1. 接手前先讀
 
@@ -19,7 +21,7 @@
 - 工作循環：依 `tasks.md` 完成一個段落 → 開 PR → 合併 → 下一個。每個段落結束時更新本檔。
 - **2026-11-18 使用者**：「列出幾個你覺得需要完善的事 持續完善」，每完成一段就開 PR 並合併，讓任何 agent 都能接手；不必特別詢問，必要時才問。清單在 `tasks.md` 的 Next（2026-11-18 那一段）。
 - **合併條件**（2026-10-18 使用者核准）：
-  - CI 四項（lint、test、e2e、build-check）全綠；
+  - CI 全綠：原本四項（lint、test、e2e、build-check），2026-11-19 起加上 `database`（INFRA-116），共五項；
   - Codex review 已完成（開 PR 約 2–3 分鐘後才出現），且沒有未解決的 finding；
   - 有任何 P1／P2 未解，或 finding 要求使用者核准，**停下來問使用者**，不自行判定。
 - **Codex 額度用完時（2026-10-18 使用者核准）**：改用獨立的 Claude review agent 代替。它只讀不改，對照程式碼逐項回報 P1／P2／P3。P1／P2 全部修完、CI 全綠才合併；需要核准的項目仍要先問使用者。
@@ -28,6 +30,21 @@
 - 純文件、任務定義、CI 或開發工具的 PR 不 bump 版本（本工作階段的作法，#155–#157、#161、#183、#186 皆如此；bump 會改變 `sw.js` 的 `CACHE` 名稱，讓使用者無謂地重新下載 SHELL）；其餘 PR 依 §14 bump。
 - 合併 PR 時使用完整 40 字元 SHA 作為 `expectedHeadSha`。
 - Commit 結尾加 `Co-Authored-By` 與 `Claude-Session` 兩行；PR 描述結尾加 Claude Code 標記；不要寫入 model 名稱。
+
+**2026-12 起的做法**（DOC-202 補記）：
+
+- 使用者 2026-12-04：「請持續完成任務 開PR並merge 持續循環 不用停下來問我」；2026-12-19（BUG-257）：「提案後 自我檢視 然後開始實作 你持續開PR 並merge 持續循環 不用過問」。另一個 agent 也在這個 repo 做事，**開始前先 `git fetch` 最新的 main**，分支從它開；回報用繁體中文。
+- **兩個工作階段的分工**（擁有者 2026-11-28 同意，`tasks.md` Next 的 2026-11-28 註記；12-04 註記「範圍照舊」）：`claude/gallant-wozniak-*` 做同步、導覽與 e2e，`claude/zen-edison-*` 做單元測試覆蓋率。編號是 agent 的安排：`gallant-wozniak` 的新項目從 BUG-200、TEST-200 起往上取，`zen-edison` 照原本的往上取（例如 TEST-039 之後從 TEST-040、BUG-157 起），兩邊不撞號。
+- 這兩條指示之後，§2 前面「P1／P2 未解或 finding 要求核准就停下來問使用者」改成：P1／P2 修完再請兩個 review 複查；需要核准的設計選擇照下一條做；只有 agent 做不到的（production 寫入、真機、測試帳號密碼、Supabase Dashboard 設定）才列給擁有者。
+- 需要核准的設計選擇：使用者的指示是「核准項目先做建議的做法、在 PR 說明風險」（記在 `docs/bug-257-energy-from-sessions.md` 開頭）。提案要先自我檢視，再交給獨立 review。
+- 每個 PR 都同時跑兩個 review，**不再只在 Codex 額度用完時才用獨立 review**：
+  - Codex：開 PR 時自動跑；之後的每個 head 都要留言 `@codex review`。看 `codex-review-state:v1` 那則留言：`commit_sha` 是目前的 head、`status` 是 `completed`、`has_unresolved_findings` 是 `false`。
+  - 獨立 Claude review：只讀。給它 `git archive` 出來的副本（`node_modules` 用 symlink），在副本裡跑 vitest（`--maxWorkers=2`），不跑 git 與 Playwright。它回報 P1／P2／P3。
+- 合併：上面三個條件（CI 五項、Codex 乾淨、獨立 review 沒有 P1／P2）都對**同一個完整 head SHA** 成立才合併；P3 在下一個 PR 處理。
+- **停止規則**（BUG-240 起）：同一條路徑由 review 的 P3 接連開 PR、每一輪又找到新的 P3 時（TEST-206 寫的是連續三個），那條路徑再出現的 P3 記進 `tasks.md` 的 Backlog、不再開 PR；P1／P2 照常修。目前生效：BUG-255 的 session 鎖路徑（記在 BUG-256）、TEST-206 的資料庫測試工具（`run.sh` 的標記、`dry-run.sh`，記在 TEST-208）。BUG-240 那一條，擁有者 2026-12-13 回覆「1 4 ok」解除過一次（BUG-241、BUG-242）。
+- schema 變更只寫 migration、資料庫測試與回滾檔，合併進 repo。**production 一律由擁有者套用**（§5），agent 不寫 production。client 在 migration 不存在時要退回舊的寫法，套用前後都能同步。
+- 版本：改到 app 的 PR 照 AGENTS.md §14 `npm run bump -- patch`。只改文件、測試、測試工具或 migration 的 PR 不 bump。
+- 編號：開新任務前先 grep `tasks.md` 確認沒被用過。2026-12-20 時 `gallant-wozniak` 下一個可用的是 BUG-266、TEST-209；DOC 是 DOC-203。`zen-edison` 依上面的分工，從它自己用到的號碼往上取（最近是 TEST-053），要先 grep 確認。
 
 ## 3. 進行中的工作（接手從這裡開始）
 
@@ -164,6 +181,21 @@
 
 53. **PS-260：完成**（2026-11-25～26，#269–#274 與 PS-260E，v1.41.33–v1.42.0）：使用者要求的 10 套主題角色（男女各 5），每套有自己的主角、房間（含自己的窗外）與 2 件裝飾，Q 版與像素版、白天與夜晚；Edit Mode 的「主題套組」一鍵套用。素材與重現方式：`art-pipeline/ps260-sets/README.md`；分段與決定：`docs/ps-260-character-sets-proposal.md`。PS-243 延後載入 JS 預算經擁有者同意放寬為 308 KB，**只剩 1,446 B**（PS-260F 後）：下一個加大 V2 JS 的任務要先看預算。
 
+54. **#374～#417（v1.42.67～v1.42.96，到 2026-12-20）**：細節在 `tasks.md` 的 Done（依編號搜尋；項目寫的日期是發現的日期，可能早於合併）。#275～#373 沒有在本檔摘要（見開頭）。接手需要知道的：
+    - **XP 以事件累加**（BUG-207S／C）：`xp_events` 帳本加 `apply_xp_events()`（migration 021）。個人資料上傳不再帶 `total_xp`，RPC 不存在時退回整列寫入。BUG-243、252～254 用 Web Locks 讓同一個瀏覽器的分頁輪流送 XP 事件與 session 的上傳／刪除（`storage.js` 的 `withLock()`）；BUG-244～251 是撤銷的 XP 事件、存不下或另一個分頁留下的快照、撤銷與上傳的先後（各項見 Done）。
+    - **儲存空間滿與多分頁的同步邊界**：BUG-225、229～235、237、238、241、242。
+    - **精力由當天的 session 推算**（BUG-257 提案 → BUG-257C，`docs/bug-257-energy-from-sessions.md`）。精力＝當天早晨回答（`morningState`）決定的基準＋當天的 session，不再以整列上傳的精力值為準；整列的數字只留給舊版 client。
+    - **早晨的回答（BUG-259～265）**：
+      - 結構上的解法是方案 D（`docs/bug-262-morning-answer-with-reset.md`）：S（migration 023，已在 repo）→ A（擁有者套用，BUG-262A）→ C（client）→ R（移除推斷）。
+      - **現在採方案 E**（BUG-263）：擁有者還沒套用 020～023，所以停止為這一類問題再補推斷。C 等 023 套用後才做；R 還要擁有者確認所有裝置都已更新到 C 之後的版本（`tasks.md` 的 BUG-262R）。
+      - `energy.last_reset_date` 整列上傳的問題記在 BUG-258（P3，不排入）。
+    - **migration 與 production 乾跑**：
+      - `tests/database/run.sh` 認得幾種標記：`-- run.sh: migrations before NNN`、`-- run.sh: apply NNN twice`（BUG-265）、`-- dry-run: pwa/db/NNN_name.sql`（TEST-205）。看起來像標記、卻不完全符合的行會讓測試失敗（TEST-205／206）。
+      - `tests/database/dry-run.sh <test.sql>` 印出擁有者貼到 SQL Editor 的乾跑。CI 在只套用之前 migration 的資料庫上實際跑過這段，確認不留下變更。說明在 `tests/database/README.md`。
+    - PRO-014E3：移除 `leaderboard_view`（migration 022，待擁有者套用）。INFRA-119／120：開發用套件的 audit 與更新。
+    - TEST-207（#417）：已確認的刪除，拉取不再送的測試。
+    - 2026-12-20 時，Next 只剩擁有者的項目（§5）；Backlog 其餘項目需要擁有者核准或決定（各項目內有寫）。agent 能獨立做的，只剩 review 找到的缺口與測試。
+
 其他：
 
 - **CI e2e 間歇性逾時（2026-10-19）**：`tests/e2e/flows.test.js` 的「Focus 計時流程」提前結束兩個測試（:175、:189）在 CI 上偶發 `Test timeout of 15000ms exceeded`，與 PR 內容無關（只改版本號的 commit 也失敗、重跑通過）；本機（完整 Chromium、headless shell、`CI=1`、2 workers、CPU 滿載）都無法重現。當時 CI 沒有上傳 Playwright artifact，看不到卡在哪一步。INFRA-102（使用者核准）之後 e2e 失敗時會上傳 `playwright-test-results` artifact（`test-results/`，保留 7 天），下次遇到先下載看 error-context。遇到時依規則只重跑一次，第二次失敗要查。
@@ -297,7 +329,13 @@
 
 ### 需要使用者決定或執行
 
-- **待擁有者套用到 production 的 migration**（2026-12-09）：`020_task_s_since.sql`（BUG-128A）、`021_xp_events.sql`（BUG-207A）。兩者的 client（BUG-128、BUG-207C）在 migration 不存在時都退回舊的寫法，套用順序不影響同步；套用後才生效。步驟、驗證與回滾在 `tasks.md` 的 BUG-128A、BUG-207A。
+- **待擁有者套用到 production 的 migration**（2026-12-20 更新，四個，彼此沒有依賴，誰先套都可以）：
+  - `020_task_s_since.sql`（BUG-128A）
+  - `021_xp_events.sql`（BUG-207A）
+  - `022_drop_leaderboard_view.sql`（PRO-014E3A，另行核准）
+  - `023_energy_morning_state.sql`（BUG-262A）
+
+  020、021 的 client（BUG-128、BUG-207C）在 migration 不存在時退回舊的寫法，套用前後都能同步，套用後才生效。022 只移除 v1.41.18 之前的舊版 app 才讀的 view。023 目前沒有 client 使用，BUG-262C 等它套用後才做。每一個的乾跑都是一個指令：`tests/database/dry-run.sh tests/database/<測試檔>.sql` 印出的 SQL 整段貼到 SQL Editor（TEST-205）。步驟、套用後檢查與回滾在 `tasks.md` 的同名項目。這是目前最大的瓶頸：BUG-128、BUG-207、PRO-014E3 與早晨回答的結構解法（BUG-262 的方案 D）都要等這一步才生效。
 - **PRO-014P＋BUG-115：完成**（#221，v1.41.5）。換日的 Pro 效果在狀態不明時記成待補做（`pwa/js/proRollover.js`），refresh 後補做；暫時性失敗不刪 snapshot；保護卡 offer 屬於寫入它的帳號。下一個 PRO-014 項目是 `PRO-014L`。
   - 查證過的事，之後不要再假設：`pwa/vendor/supabase.js` 的 `rpc()` 遇到網路失敗或逾時**不會 throw**，回傳 `{ error, status: 0 }`；cached-user 啟動時換日先於 refresh，漏一天時 snapshot 幾乎一定超過 24 小時。
   - 新的 named export 一律放在新模組（INFRA-105）；`proRollover.js` 已在 SHELL。
@@ -392,7 +430,7 @@ npm run ps243:assets -- --check
 PLAYWRIGHT_CHROMIUM_EXECUTABLE=/opt/pw-browsers/chromium npx playwright test --trace off
 ```
 
-資料庫測試（CI 不跑，改 migration 或 `tests/database` 時在本機跑；細節見 `tests/database/README.md`）：
+資料庫測試（2026-11-19 起 CI 的 `database` job 也會跑，INFRA-116，包含 TEST-205 的乾跑檢查。改 migration 或 `tests/database` 時仍先在本機跑，細節見 `tests/database/README.md`）：
 
 ```bash
 pg_ctlcluster 16 main start            # 容器重新開始後常常沒有啟動
