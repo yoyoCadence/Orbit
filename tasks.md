@@ -350,6 +350,7 @@
   - storage-api 的 `sortBy: created_at`：已對照原始碼（`listObjects.ts` 的 schema，`sortBy.column` 的 enum 含 `created_at`）。真機上的排序下次真機驗證時順便看一次（擁有者，不擋）。
   - 測試：`tests/unit/proofPrune.test.js`（用真的 `proofSync`／`proofLocal`／`proofStore`）、`appBootSequence`／`appShell` 的順序與重畫、e2e `hw112e-delete-all-other-devices.test.js`（兩台裝置，共用的 Storage 替身；斷言證明查詢的參數是 `user_id`）。改壞確認與結果記在提案第 8 節：拿掉這個模組自己的「確定已上傳」只讓時間差的測試失敗，因為刪除時 `dropUploadedLocalProofs()` 會再檢查一次（第二層）。
   - #422 Codex P2：同一台裝置的兩個分頁共用記錄，但各自在記憶體裡持有下載的副本。先同步的分頁寫下新記錄之後，另一個分頁看到記錄一樣就結束，繼續顯示已刪除的照片。改成清掉副本的分頁也寫下時間（`orbit_proofprune_cleared:<帳號>`，同一台裝置的時鐘），時間比自己上次清（或開啟）晚的分頁，下次同步時清掉自己的副本並重畫一次（提案 §4.1；單元測試用兩個模組實例，改壞確認記在提案 §8）。
+  - #422 Codex 第二個 P2：「畫面上有沒有雲端照片」原本在列出整個資料夾之前就看，列出期間才載入完成的照片會被清掉卻不重畫（畫面留著已撤銷的 `blob:` URL 或已刪除的成就照片）。改在清掉副本之前才看，中間沒有等待；有測試。
   - 順便修正：HW-112D (c) 原本「讀不到 sessions 時不清理」的測試，在同一個測試裡第二次 import `app.js`，什麼都沒跑，一直是空的通過；改成獨立的測試。
   - e2e 輔助：`support/taskDevices.js` 的 `openDevice()` 多了 `beforeStart(page)`（開啟前掛上 route 或 init script）。
 

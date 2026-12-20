@@ -346,6 +346,21 @@ describe('the downloaded copies and the page', () => {
     expect(cloud.profileReads).toEqual([]); // nothing local to remove: no proof needed
   });
 
+  it('#422 Codex P2: a photo that finished loading while the folder was listed asks for a repaint too', async () => {
+    signIn(sid(1));
+    uploadedElsewhere(sid(1)); // the first run after the update lists the whole folder
+    let listedWhole = false;
+    cloud.afterRead = () => {
+      cloud.afterRead = () => {
+        listedWhole = true;
+        proofCloud.shown.add(`${OWNER}/${sid(1)}`); // loaded from this device's cache meanwhile
+      };
+    };
+    expect(await prune()).toEqual({ repaint: true, dropped: 0 });
+    expect(listedWhole).toBe(true);
+    expect(proofCloud.clearCloudProofs).toHaveBeenCalledWith(OWNER);
+  });
+
   it('an empty folder with nothing on screen: copies cleared, no repaint', async () => {
     signIn(sid(1));
     expect(await prune()).toEqual({ repaint: false, dropped: 0 });

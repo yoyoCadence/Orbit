@@ -182,7 +182,6 @@ async function prune(ownerId, sessions) {
     return { repaint: true, dropped: 0 };
   }
 
-  const shown = sessions.some(session => cloudProofUrl(ownerId, sessionIdOf(session)));
   const inCloud = oldest ? await cloudProofIds(ownerId) : new Set();
   const gone = new Set(candidates.filter(id => !inCloud.has(id.toLowerCase())));
 
@@ -193,6 +192,10 @@ async function prune(ownerId, sessions) {
 
   if ((gone.size > 0 || selectionGone) && !await readsAsOwner(ownerId)) return null;
 
+  // Read right before the copies go, with no wait in between (#422 Codex P2):
+  // a photo that finished loading while the folder was listed is on the page
+  // too, and its copy goes with the others.
+  const shown = sessions.some(session => cloudProofUrl(ownerId, sessionIdOf(session)));
   let dropped = 0;
   if (gone.size > 0) {
     // The sign-out function, on just these sessions: it checks each one again
