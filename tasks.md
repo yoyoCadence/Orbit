@@ -346,6 +346,10 @@
   - BUG-256 只剩 P3-1（重複刪除的時間窗，無害），照舊留在 Backlog。
   - 不屬於停止規則的鏈：這是 Next 只剩擁有者項目時，從 Backlog 挑的、agent 能獨立做的測試缺口。
 
+- [x] **TEST-206** #415 review P3：`run.sh` 判斷「像標記的行」漏了 `run sh`、`run_sh`（2026-12-20；只改測試工具，不升版）
+  - README 說 `run sh` 這類寫法會失敗，但比對式是 `run\.?sh`，`-- run sh: apply 023 twice` 與 `-- run_sh: …` 照樣通過，023 也沒有套用兩次。改成 `run[._ ]?sh`（與 `dry[- _]?run` 對稱）；`run sh`、`run_sh`、`runsh` 現在都是 `FAIL (run.sh marker)`，現有的 7 行合法標記照常通過。README 列出全部會被當成標記的寫法。
+  - **停止規則**（照 BUG-240）：BUG-265 → TEST-205 → TEST-206 是同一組資料庫測試工具連續三個由 review 的 P3 開的 PR。之後這組工具（`run.sh` 的標記、`dry-run.sh`）的 review 再出現的 P3，記進 Backlog，不再立刻開 PR；P1／P2 照常修。
+  - #415 review 的其他附註（不計入、不處理）：`dry-run.sh` 自己只擋 migration 行首的交易敘述，`END;`、`COMMIT WORK;`、測試本體裡的 commit 由 `run.sh` 的 dump 比對擋下；CI 以 superuser 跑，production `postgres` 角色的權限差異驗不到（失敗會 rollback，與手工拼接時相同）；`bug119`、`infra110`、`pro014e`、`pro017` 的檔頭仍是「從第一個 do $$」（已套用，沒有待辦的乾跑）。
 - [x] **TEST-205** 擁有者的 production 乾跑改由 `tests/database/dry-run.sh` 印出，CI 在套用之前的資料庫上實際跑過（2026-12-20；只改測試工具與文件，不升版）
   - 起因：BUG-265 時發現，乾跑步驟「本檔從第一個 `do $$`」照字面會從檔頭註解開始（註解裡就有這幾個字），在 7 份測試檔與待辦的 BUG-128A、PRO-014E3A 都是這個寫法。更根本的是：擁有者要手動拼四段 SQL，四個待套用的 migration（020～023）各拼一次，拼錯時要到 production 才知道。
   - `tests/database/dry-run.sh <test.sql>`：測試檔裡單獨一行 `-- dry-run: pwa/db/NNN_name.sql` 指定 migration，印出 `begin; set local lock_timeout = '5s';` ＋ migration ＋ 測試第 0 節（第一行以 `do $$` 開頭的）到最後一行 `rollback;` 之前 ＋ `rollback;`。拒絕（結束碼 2、什麼都不印）：沒有指定、檔案不存在、migration 自己有交易敘述（`begin;`／`commit;` 等，會提早結束乾跑的交易）、第 0 節之前除了 `begin;` 還有別的敘述、最後的 `rollback;` 之後還有東西。
