@@ -32,13 +32,16 @@
 -- 鎖：可為 NULL、沒有預設值的 ADD COLUMN 不重寫表（morning_state 的 CHECK 會掃描整張表
 --   驗證一次；每個帳號一列，很小），但仍要 energy 的 ACCESS EXCLUSIVE 鎖，會等排在前面的
 --   查詢、等待期間擋住精力的讀寫。套用時先 `set lock_timeout = '5s'`，逾時就失敗、稍後再試。
--- 可重複執行：ADD COLUMN IF NOT EXISTS（欄位已存在時，連同它的 CHECK 一起略過）。
+--   兩欄在同一個 ALTER TABLE：一次取鎖，一起成功或一起失敗（psql 逐句自動提交時也是）。
+-- 可重複執行：ADD COLUMN IF NOT EXISTS（欄位已存在時，連同它的 CHECK 一起略過）；
+--   tests/database/bug262.test.sql 讓 run.sh 套用本檔兩次（`-- run.sh: apply 023 twice`）。
 -- 回復：tests/database/bug262.rollback.sql（client 會回到 PGRST204 的退路）。
 -- ============================================================
 
-ALTER TABLE energy ADD COLUMN IF NOT EXISTS morning_state text
-  CONSTRAINT energy_morning_state_check CHECK (morning_state IN ('good', 'normal', 'tired'));
-ALTER TABLE energy ADD COLUMN IF NOT EXISTS morning_state_on date;
+ALTER TABLE energy
+  ADD COLUMN IF NOT EXISTS morning_state text
+    CONSTRAINT energy_morning_state_check CHECK (morning_state IN ('good', 'normal', 'tired')),
+  ADD COLUMN IF NOT EXISTS morning_state_on date;
 
 COMMENT ON COLUMN energy.morning_state IS
   'BUG-262: the morning answer that goes with this row''s reset. Clients use it only when morning_state_on = last_reset_date, else profiles.morning_state. An older client''s upload leaves it as it was.';

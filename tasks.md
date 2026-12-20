@@ -194,7 +194,7 @@
   - 套用後不要再執行 005、010、015、018（會重建 view，並拿到 anon 也能讀的預設權限）；真的執行了，再套一次 022。回滾：`tests/database/pro014e3.rollback.sql`（重建 018 的 view 與 015 的權限，需另行核准）。
 
 - [ ] **BUG-262A**（擁有者）在 production 套用 `pwa/db/023_energy_morning_state.sql`（BUG-262S，2026-12-19）
-  - 只在 `energy` 新增兩個可為 NULL、沒有預設值的欄位（`morning_state` 有 CHECK），不加 trigger、不改 policy 與權限，可重複執行；與 020～022 沒有依賴，誰先套都可以。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 023 的內容 ＋ `tests/database/bug262.test.sql` 從第一個 `do $$` 到最後的 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的查詢，等待期間擋住精力的讀寫；逾時就失敗，稍後再試）。
+  - 只在 `energy` 新增兩個可為 NULL、沒有預設值的欄位（`morning_state` 有 CHECK），不加 trigger、不改 policy 與權限，可重複執行；與 020～022 沒有依賴，誰先套都可以。先乾跑：`begin; set local lock_timeout = '5s';` ＋ 023 的內容 ＋ `tests/database/bug262.test.sql` 從第 0 節的 `do $$` 到最後一行 `rollback;` 之前 ＋ `rollback;`。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的查詢，等待期間擋住精力的讀寫；逾時就失敗，稍後再試）。
   - 套用後檢查：`select column_name from information_schema.columns where table_schema = 'public' and table_name = 'energy' and column_name like 'morning_state%';` 有兩列。回滾：`tests/database/bug262.rollback.sql`（需另行核准；client 會回到 PGRST204 的退路）。
   - 不套用的話：BUG-262C 與 BUG-262R 都不做，提案第 2 節的 1～4 留著（窄、只影響顯示）。現在已停止為這一類補推斷（BUG-263，提案第 7 節第 11 點）。
 
@@ -338,6 +338,14 @@
 
 ## Done
 
+- [x] **BUG-265** #413 review 的 P3（2026-12-19；只改 migration 的寫法、資料庫測試與文件，不升版）
+  - P3-1：`bug262` 第 7 節的「可重複執行」測的是測試檔自己複製的兩行，不是 023；拿掉 023 的 `IF NOT EXISTS`、或把 CHECK 改成另一行 `ADD CONSTRAINT`，測試照樣通過（run.sh 只套用 023 一次）。
+    - `run.sh` 新增 `-- run.sh: apply NNN twice`：那個 migration 套用後立刻再套用一次，第二次失敗時測試失敗；沒有那個編號（或被 `migrations before` 擋掉）時也失敗。`bug262` 改用它，拿掉複製的兩行。
+    - 上面兩種改壞的寫法（兩欄各自拿掉 `IF NOT EXISTS`、CHECK 另寫成 `ADD CONSTRAINT`）現在都失敗；標記寫錯編號、被 `migrations before` 擋掉時也失敗。
+  - 023 的兩個 `ADD COLUMN` 合成一個 `ALTER TABLE`（review 的建議）：一次取鎖，一起成功或一起失敗，psql 逐句自動提交時也是。還沒在任何地方套用，改寫法不影響已套用的資料庫。本機演練：套用兩次、回滾兩次、回滾後再套用都成功，CHECK 只有一個；BUG-262A 的乾跑步驟照文字組出來在只套用 001～022 的資料庫上通過，之後兩欄不在。
+  - 乾跑步驟的「從第一個 `do $$`」改成「從第 0 節的 `do $$`」：測試檔開頭的註解裡就有 `do $$` 這幾個字，照字面切會從註解中間開始而失敗。
+  - P3-2：提案第 7 節第 12 點「與 7c43bef（BUG-260 之前）相同」標錯，7c43bef 是 BUG-260（#409）的 head，改成「BUG-261 之前（BUG-260，7c43bef）」。
+  - 資料庫測試全部 13 PASS、1 SKIP（pgTAP 沒有安裝）。
 - [x] **BUG-262S** `energy` 加 `morning_state`、`morning_state_on`（migration 023；[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.1 節；2026-12-19；不升版）
   - 023：`morning_state text`（CHECK 只能是 good／normal／tired，NULL 可以）、`morning_state_on date`，都可為 NULL、沒有預設值，現有的列是 NULL（client 退回 `profiles.morning_state`，與之前相同）。`ADD COLUMN IF NOT EXISTS`，可重複執行；不重寫表（CHECK 會掃描整張表驗證一次，每個帳號一列）。
   - RLS 與權限不變：沿用 002 的四個 owner-only policy，權限是整張表的。刻意不加 trigger（擋住較舊日期的 BUG-258 trigger 會把錯的未來日期固定住，提案第 6 節）、不限制 `morning_state_on` 的範圍、不要求兩欄同時有值（client 讀取時比對日期）。
