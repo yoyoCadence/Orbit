@@ -194,7 +194,7 @@
       - `tests/database/dry-run.sh <test.sql>` 印出擁有者貼到 SQL Editor 的乾跑。CI 在只套用之前 migration 的資料庫上實際跑過這段，確認不留下變更。說明在 `tests/database/README.md`。
     - PRO-014E3：移除 `leaderboard_view`（migration 022，待擁有者套用）。INFRA-119／120：開發用套件的 audit 與更新。
     - TEST-207（#417）：已確認的刪除，拉取不再送的測試。
-    - 2026-12-20 時，Next 只剩擁有者的項目（§5）；Backlog 其餘項目需要擁有者核准或決定（各項目內有寫）。agent 能獨立做的，只剩 review 找到的缺口與測試。
+    - 2026-12-20 時，Next 只剩擁有者的項目（§5）。Backlog 其餘項目多半在等擁有者的步驟（production 套用、Dashboard 設定、真機、測試帳號、API key），或擁有者已同意暫緩（例如 PS-211D，2026-10-20）；只寫「需核准」或「等擁有者決定」而有建議做法的（例如 HW-112D：「刪除所有佐證照片」後其他裝置的副本，agent 建議 (a)），照 §2「需要核准的項目」提案、自我檢視後實作。（DOC-204 更正，#420 獨立 review 的 P2：原本寫「agent 能獨立做的，只剩 review 找到的缺口與測試」，與 §2 的做法不一致。）
 
 其他：
 
@@ -347,7 +347,7 @@
 - **PS-243**：真機、installed PWA、雙帳號、螢幕閱讀器等 human gate。
 - ~~尚未回答：高風險項目（如 entitlement）連變更說明都要不要先問再排程（PRO-014Q 變更說明 §7）。在得到答案前，維持「寫變更說明可以，實作前一定要核准」。~~
   - DOC-203 更新：2026-12-09 起，agent 把使用者「核准項目先做建議的做法、在 PR 說明風險、production 由擁有者執行」（§2）當作這一題的答案，高風險項目也照這樣做；CLAUDE.md 要求的「先說明」由提案或 PR 說明做到，「再問」視為 12-09 的指示已事先回答。這是 agent 的解讀：擁有者沒有針對 entitlement／auth 另外回答 PRO-014Q §7。擁有者若要這兩類仍先核准才實作，改這一行、§2 的「需要核准的項目」，以及 §2 前面標了「2026-12 起見下方」的三句。
-  - DOC-204 更新（2026-12-20）：擁有者已回答。agent 問「entitlement／auth 類的變更，要先經你核准才實作嗎？」，擁有者選「維持照建議做」。所以上一行不再只是 agent 的解讀：entitlement、auth 也照 §2「需要核准的項目」做，照提案或 PR 的建議實作、在 PR 說明風險。這個回答只免去「實作前再問一次」，不改已核准提案裡的順序（例如 PRO-017 的 INFRA-101 → 確認 email → R2 上線）；production 寫入與 Supabase Dashboard 的設定仍由擁有者執行。
+  - DOC-204 更新（2026-12-20）：擁有者已回答。agent 問「entitlement／auth 類的變更，要先經你核准才實作嗎？」，擁有者選「維持照建議做」。所以就 entitlement／auth 而言，上一行不再只是 agent 的解讀：這兩類也照 §2「需要核准的項目」做，AGENTS.md §3 要求的提案照寫，照提案或 PR 的建議實作、在 PR 說明風險。其他高風險類別（CI/CD、部署、tokens／`.env`、修改既有設定）擁有者沒有另外回答，仍是 agent 對 12-09 通則的解讀。這個回答只免去「實作前再問一次」，不改已核准提案與 `tasks.md` 記下的先後條件（例如 PRO-017RA-Auth 的 INFRA-101 → 確認 email → R2 上線；push 到 main 就部署，所以「確認 email」開啟前 R2 的 PR 不合併；PRO-014HB 等 PRO-014HA 通過）；production 寫入與 Supabase Dashboard 的設定仍由擁有者執行。
 
 ### 可直接做（已核准）
 
