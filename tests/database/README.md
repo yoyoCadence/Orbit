@@ -17,6 +17,8 @@ tests/database/run.sh tests/database/pro017.test.sql   # 指定幾份
 
 測 migration 可以重複執行時（例如 023），測試檔裡單獨一行寫 `-- run.sh: apply 023 twice`：那個 migration 套用後立刻再套用一次，第二次失敗時這份測試失敗（`FAIL bug262 (023_energy_morning_state.sql (second run))`）；沒有那個編號的 migration（或被 `migrations before` 擋掉）時也失敗。
 
+這些標記（以及下面的 `-- dry-run:`）必須一字不差：看起來像標記的行（`--` 之後是 `run.sh`、`run sh`、`dry-run`、`dryrun` 之類，不分大小寫）不完全符合其中一種，或同一種出現兩次以上時，這份測試以 `FAIL <名稱> (run.sh marker)` 失敗，並列出那幾行。否則多一個空白、少一位數字、CRLF 換行或縮排的標記會被默默略過，測試照樣通過（#414 review）。整行刪掉擋不住，只能靠 review。
+
 只能對本機、可以丟棄的叢集執行，**不要指向 Supabase**：`PGHOST` 不是本機時直接拒絕（`ORBIT_DB_TEST_ALLOW_REMOTE=1` 才放行）。
 
 ### Claude Code 的雲端容器

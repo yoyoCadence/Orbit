@@ -344,6 +344,7 @@
   - `run.sh`：有 `-- dry-run:` 的測試，在一般的測試之後，另建只套用編號小於 NNN 的 migration 的資料庫（production 套用之前的樣子），執行 `dry-run.sh` 的輸出：要成功、前後 `pg_dump` 相同（過濾 pg_dump 16.10 起每次隨機的 `\restrict` 行）；之後正式套用 NNN，`pg_dump` 要有變化（證明乾跑時 NNN 還不在）。
   - `bug128`（020）、`bug207`（021）、`pro014e3`（022）、`bug262`（023）加上標記，檔頭改寫成用 `dry-run.sh`；tasks.md 的 BUG-128A、BUG-207A、PRO-014E3A、BUG-262A 改成「把 `dry-run.sh` 印出的 SQL 整段貼到 SQL Editor」。已套用的 migration 的測試不加（沒有待辦的乾跑）。
   - 變異（本機 PG16，`bug128`）：輸出改成 `commit;` 結尾 → 失敗（留下變更，diff 是 020 的欄位與註解）；輸出漏掉 migration → 失敗；標記指向不存在的檔案 → 失敗；`run.sh` 先套用 NNN 再乾跑 → 失敗（NNN 已經在）；migration 末尾加 `COMMIT;` → 失敗（`dry-run.sh` 拒絕）；第 0 節前多一個敘述、少了 `begin;`、`rollback;` 之後多一個敘述 → `dry-run.sh` 拒絕。拿掉標記時不做這項檢查（照常通過）。
+  - #414 review P3（BUG-265 的標記）：`run.sh` 的標記只要差一個空白、少一位數字、CRLF、縮排，就被當成沒有標記，測試照樣通過；同一種寫兩行時只有第一行有效。現在看起來像標記的行（`--` 之後是 `run.sh`／`dry-run` 之類，不分大小寫）不完全符合 `-- run.sh: migrations before NNN`、`-- run.sh: apply NNN twice`、`-- dry-run: pwa/db/NNN_name.sql` 之一，或同一種超過一行時，以 `FAIL <名稱> (run.sh marker)` 失敗並列出那幾行。上面 9 種偏差（含 `dry-run` 標記的空白、拼法、重複，以及大寫）都失敗。整行刪掉擋不住，只能靠 review。
   - 資料庫測試全部 13 PASS、1 SKIP（pgTAP 沒有安裝）。
 - [x] **BUG-265** #413 review 的 P3（2026-12-19；只改 migration 的寫法、資料庫測試與文件，不升版）
   - P3-1：`bug262` 第 7 節的「可重複執行」測的是測試檔自己複製的兩行，不是 023；拿掉 023 的 `IF NOT EXISTS`、或把 CHECK 改成另一行 `ADD CONSTRAINT`，測試照樣通過（run.sh 只套用 023 一次）。

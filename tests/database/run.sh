@@ -79,6 +79,23 @@ for test in "${tests[@]}"; do
     fi
     continue
   fi
+  # A line that looks like one of the markers below must be one of them exactly, and each
+  # kind may appear once: a marker that is off by a space, a digit or a line ending (CRLF)
+  # would otherwise be skipped without a word, and the test pass without what it asks for
+  # (#414 review).
+  like=$(grep -niE '^[[:space:]]*--[[:space:]]*(run\.?sh|dry[- _]?run)' "$test" || true)
+  bad=$(printf '%s\n' "$like" | grep -vE '^[0-9]+:(-- run\.sh: migrations before [0-9]{3}|-- run\.sh: apply [0-9]{3} twice|-- dry-run: pwa/db/[0-9]{3}_[A-Za-z0-9_]+\.sql)$' | grep -v '^$' || true)
+  for kind in '-- run\.sh: migrations before ' '-- run\.sh: apply ' '-- dry-run: '; do
+    if [ "$(printf '%s\n' "$like" | grep -cE "^[0-9]+:$kind")" -gt 1 ]; then
+      bad="${bad:+$bad$nl}$(printf '%s\n' "$like" | grep -E "^[0-9]+:$kind" | sed 's/$/  (more than one)/')"
+    fi
+  done
+  if [ -n "$bad" ]; then
+    echo "FAIL $name (run.sh marker)"
+    printf '%s\n' "$bad" | sed 's/^/  line /'
+    echo "  a marker is exactly '-- run.sh: migrations before NNN', '-- run.sh: apply NNN twice' or '-- dry-run: pwa/db/NNN_name.sql', each at most once"
+    failed=$((failed + 1)); continue
+  fi
   db="orbit_test_$(echo "$name" | tr -c 'a-z0-9\n' '_')_$$"
   if ! createdb "$db" 2>"$log"; then
     echo "FAIL $name (createdb)"; cat "$log"; failed=$((failed + 1)); db=""; continue
