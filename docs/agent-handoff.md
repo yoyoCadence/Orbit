@@ -194,7 +194,7 @@
       - `tests/database/dry-run.sh <test.sql>` 印出擁有者貼到 SQL Editor 的乾跑。CI 在只套用之前 migration 的資料庫上實際跑過這段，確認不留下變更。說明在 `tests/database/README.md`。
     - PRO-014E3：移除 `leaderboard_view`（migration 022，待擁有者套用）。INFRA-119／120：開發用套件的 audit 與更新。
     - TEST-207（#417）：已確認的刪除，拉取不再送的測試。
-    - 2026-12-20 時，Next 只剩擁有者的項目（§5）。Backlog 其餘項目多半在等擁有者的步驟（production 套用、Dashboard 設定、真機、測試帳號、API key），或擁有者已同意暫緩（例如 PS-211D，2026-10-20）；只寫「需核准」或「等擁有者決定」而有建議做法的（例如 HW-112D：「刪除所有佐證照片」後其他裝置的副本，agent 建議 (a)），照 §2「需要核准的項目」提案、自我檢視後實作。（DOC-204 更正，#420 獨立 review 的 P2：原本寫「agent 能獨立做的，只剩 review 找到的缺口與測試」，與 §2 的做法不一致。）
+    - 2026-12-20 時，Next 除了擁有者的項目（§5），還有 HW-112E（HW-112D 留下的「刪除所有佐證照片」後其他裝置的照片，提案 [`hw-112e-delete-all-other-devices.md`](hw-112e-delete-all-other-devices.md)，agent 照 §2 做）。Backlog 其餘項目多半在等擁有者的步驟（production 套用、Dashboard 設定、真機、測試帳號、API key），或擁有者已同意暫緩（例如 PS-211D，2026-10-20）；只寫「需核准」或「等擁有者決定」而有建議做法的，照 §2「需要核准的項目」提案、自我檢視後實作。（DOC-204 更正，#420 獨立 review 的 P2：原本寫「agent 能獨立做的，只剩 review 找到的缺口與測試」，與 §2 的做法不一致。#420 第二輪的 P3：HW-112D 在 Next，不在 Backlog，HW-112E 的提案 PR 一併改。）
 
 其他：
 
