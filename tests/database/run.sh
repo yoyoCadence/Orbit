@@ -82,8 +82,12 @@ for test in "${tests[@]}"; do
   # A line that looks like one of the markers below must be one of them exactly, and each
   # kind may appear once: a marker that is off by a space, a digit or a line ending (CRLF)
   # would otherwise be skipped without a word, and the test pass without what it asks for
-  # (#414 review).
-  like=$(grep -niE '^[[:space:]]*--[[:space:]]*(run[._ ]?sh|dry[- _]?run)' "$test" || true)
+  # (#414 review). The word must end there (or take an s and a colon, as in a misspelled
+  # `-- dry-runs:`), or the line go on to what a marker says (`pwa/db/`, `migrations
+  # before`, `apply N`), as in `-- dry-runpwa/db/…`: an English comment such as
+  # `-- run should …` or `-- dry runs on …` is not a marker (TEST-208, #423 review).
+  # tests/unit/databaseRunShMarkers.test.js runs this match and the one below on samples.
+  like=$(grep -niE '^[[:space:]]*--[[:space:]]*(run[._ ]?sh|dry[- _]?run)(s?[[:space:]]*:|[^a-z0-9]|$|.*(pwa/db/|migrations[[:space:]]*before|apply[[:space:]]*[0-9]))' "$test" || true)
   bad=$(printf '%s\n' "$like" | grep -vE '^[0-9]+:(-- run\.sh: migrations before [0-9]{3}|-- run\.sh: apply [0-9]{3} twice|-- dry-run: pwa/db/[0-9]{3}_[A-Za-z0-9_]+\.sql)$' | grep -v '^$' || true)
   for kind in '-- run\.sh: migrations before ' '-- run\.sh: apply ' '-- dry-run: '; do
     if [ "$(printf '%s\n' "$like" | grep -cE "^[0-9]+:$kind")" -gt 1 ]; then

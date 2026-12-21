@@ -41,7 +41,8 @@ async function makeJpeg(browser) {
 
 /**
  * The account's `proofs` bucket, shared by every device: list (with limit,
- * offset and sortBy, as storage-api answers), upload, download and remove.
+ * offset, sortBy and search, as storage-api answers), upload, download and
+ * remove.
  */
 function storageStub() {
   const objects = new Map();   // "user/session.jpg" → { body, created_at }
@@ -63,11 +64,13 @@ function storageStub() {
     const request = route.request();
     const path = decodeURIComponent(new URL(request.url()).pathname);
     if (path === '/storage/v1/object/list/proofs' && request.method() === 'POST') {
-      const { prefix, limit = 100, offset = 0, sortBy = { column: 'name', order: 'asc' } } = request.postDataJSON();
+      const { prefix, limit = 100, offset = 0, sortBy = { column: 'name', order: 'asc' }, search = '' } = request.postDataJSON();
       const column = sortBy.column === 'created_at' ? 'created_at' : 'name';
       const sign = sortBy.order === 'desc' ? -1 : 1;
       const rows = [...objects]
         .filter(([key]) => key.startsWith(`${prefix}/`))
+        // storage-api: names that start with `search`, ignoring case
+        .filter(([key]) => key.slice(prefix.length + 1).toLowerCase().startsWith(String(search).toLowerCase()))
         .map(([key, object]) => entry(key, object))
         .sort((a, b) => sign * String(a[column]).localeCompare(String(b[column])));
       return json(route, 200, rows.slice(offset, offset + limit));

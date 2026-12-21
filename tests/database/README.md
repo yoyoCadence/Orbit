@@ -17,7 +17,7 @@ tests/database/run.sh tests/database/pro017.test.sql   # 指定幾份
 
 測 migration 可以重複執行時（例如 023），測試檔裡單獨一行寫 `-- run.sh: apply 023 twice`：那個 migration 套用後立刻再套用一次，第二次失敗時這份測試失敗（`FAIL bug262 (023_energy_morning_state.sql (second run))`）；沒有那個編號的 migration（或被 `migrations before` 擋掉）時也失敗。
 
-這些標記（以及下面的 `-- dry-run:`）必須一字不差：看起來像標記的行（`--` 之後是 `run.sh`、`run sh`、`run_sh`、`runsh`、`dry-run`、`dry run`、`dry_run`、`dryrun`，不分大小寫）不完全符合其中一種，或同一種出現兩次以上時，這份測試以 `FAIL <名稱> (run.sh marker)` 失敗，並列出那幾行。否則多一個空白、少一位數字、CRLF 換行或縮排的標記會被默默略過，測試照樣通過（#414 review）。整行刪掉擋不住，只能靠 review。
+這些標記（以及下面的 `-- dry-run:`）必須一字不差：看起來像標記的行（`--` 之後是 `run.sh`、`run sh`、`run_sh`、`runsh`、`dry-run`、`dry run`、`dry_run`、`dryrun`，不分大小寫，而且這個字到此結束：後面是冒號、空白、其他符號或行尾，或是 `s` 加冒號，例如拼錯的 `-- dry-runs:`；或者同一行接著寫了標記的內容：`pwa/db/`、`migrations before`、`apply` 加數字，例如 `-- dry-runpwa/db/…`）不完全符合其中一種，或同一種出現兩次以上時，這份測試以 `FAIL <名稱> (run.sh marker)` 失敗，並列出那幾行。否則多一個空白、少一位數字、CRLF 換行或縮排的標記會被默默略過，測試照樣通過（#414 review）。字沒有結束、也沒有標記內容的英文註解，例如 `-- run should …`、`-- Run shell-free: …`、`-- dry runs on …`，不算標記（TEST-208）。這兩個比對式由 `tests/unit/databaseRunShMarkers.test.js` 以範例行測試（不需要 PostgreSQL）。整行刪掉擋不住，只能靠 review。
 
 只能對本機、可以丟棄的叢集執行，**不要指向 Supabase**：`PGHOST` 不是本機時直接拒絕（`ORBIT_DB_TEST_ALLOW_REMOTE=1` 才放行）。
 
