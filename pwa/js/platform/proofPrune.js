@@ -39,6 +39,7 @@ const OLDEST_PREFIX = 'orbit_proofprune_oldest:';
 const CLEARED_PREFIX = 'orbit_proofprune_cleared:';
 const EMPTY = 'empty';
 const OBJECT_NAME = /^([0-9a-f-]{36})\.jpg$/i;
+const SESSION_ID = /^[0-9a-f-]{36}$/i;
 
 const running = new Map();
 // Only a record that could not be stored (storage full): it still stops this
@@ -148,6 +149,26 @@ async function cloudProofIds(ownerId) {
 }
 
 /**
+ * Whether the folder holds this one session's photo, by a search on its name
+ * (storage-api lists the names that start with it, ignoring case). Throws on
+ * any error.
+ */
+async function cloudHasProof(ownerId, sessionId) {
+  const id = String(sessionId).toLowerCase();
+  if (!SESSION_ID.test(id)) return false; // never the name of a photo this app uploads
+  const { data, error } = await supabase.storage
+    .from(PROOF_BUCKET)
+    .list(ownerId, { limit: LIST_PAGE, offset: 0, search: id });
+  if (error || !Array.isArray(data)) throw error || new Error('list failed');
+  // The last part only: before its migration 0063, storage-api could answer a
+  // search with names that were not relative to the folder.
+  return data.some(entry => {
+    const match = OBJECT_NAME.exec(String(entry?.name ?? '').split('/').pop());
+    return match?.[1].toLowerCase() === id;
+  });
+}
+
+/**
  * Whether this client reads as `ownerId` now: its own profile row comes back
  * (profiles' key is user_id; RLS shows a user only their own row), and the
  * signed-in account is still the same.
@@ -195,9 +216,17 @@ async function prune(ownerId, sessions) {
   }
 
   const inCloud = oldest ? await cloudProofIds(ownerId) : new Set();
-  const gone = new Set(candidates.filter(id => !inCloud.has(id.toLowerCase())));
-
   const selected = getAchievementPhotoSelection(ownerId);
+  // BUG-266: a folder read page by page misses a photo when another device
+  // deletes one from an earlier page in between. Before the listing's word
+  // takes the selection away (its photo is not on this device, or is about to
+  // go from it), that one photo is looked for: one small request, only then.
+  if (oldest && selected && !inCloud.has(selected.toLowerCase())
+    && (!getProof(selected) || candidates.includes(selected))
+    && await cloudHasProof(ownerId, selected)) {
+    inCloud.add(selected.toLowerCase());
+  }
+  const gone = new Set(candidates.filter(id => !inCloud.has(id.toLowerCase())));
   const selectionWasGone = selectionMissing(ownerId, selected, inCloud);
 
   if ((gone.size > 0 || selectionWasGone) && !await readsAsOwner(ownerId)) return null;

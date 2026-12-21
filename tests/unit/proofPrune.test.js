@@ -22,6 +22,7 @@ const cloud = vi.hoisted(() => ({
   clock: 0,
   listCalls: [],
   listAnswer: null,     // answered as is (an error, no list)
+  searchAnswer: null,   // answered as is to a search for one photo
   afterRead: null,      // runs after a listing read the folder, before it answers
   profileReads: [],
   profileAnswer: null,  // answered as is instead of the own row
@@ -50,11 +51,16 @@ vi.mock('../../pwa/js/supabase.js', () => ({
         remove: vi.fn(async () => ({ data: [], error: null })),
         list: vi.fn(async (folder, options) => {
           cloud.listCalls.push({ folder, ...options });
+          if (options.search && cloud.searchAnswer) return cloud.searchAnswer;
           if (cloud.listAnswer) return cloud.listAnswer;
-          const byName = options.sortBy?.column === 'name';
+          const byName = options.sortBy?.column === 'name' || options.search;
+          // storage-api's search: the names that start with it, ignoring case
+          const found = options.search
+            ? cloud.objects.filter(object => object.name.toLowerCase().startsWith(options.search.toLowerCase()))
+            : cloud.objects;
           const sorted = byName
-            ? [...cloud.objects].sort((a, b) => a.name.localeCompare(b.name))
-            : [...cloud.objects].sort((a, b) => a.created_at.localeCompare(b.created_at));
+            ? [...found].sort((a, b) => a.name.localeCompare(b.name))
+            : [...found].sort((a, b) => a.created_at.localeCompare(b.created_at));
           const answer = { data: sorted.slice(options.offset, options.offset + options.limit), error: null };
           const after = cloud.afterRead;
           cloud.afterRead = null;
@@ -102,7 +108,8 @@ const has = sessionId => getProof(sessionId) !== null;
 const pendingKey = `yoyo_sessionSyncPending:${encodeURIComponent(OWNER)}`;
 const oldestKey = `orbit_proofprune_oldest:${encodeURIComponent(OWNER)}`;
 const clearedKey = `orbit_proofprune_cleared:${encodeURIComponent(OWNER)}`;
-const fullLists = () => cloud.listCalls.filter(call => call.sortBy?.column === 'name');
+const fullLists = () => cloud.listCalls.filter(call => call.sortBy?.column === 'name' && !call.search);
+const searches = () => cloud.listCalls.filter(call => call.search).map(call => call.search);
 const prune = () => pruneDeletedCloudProofs(OWNER, { sessions: local.sessions });
 
 function signIn(...ids) {
@@ -139,6 +146,7 @@ beforeEach(() => {
   cloud.clock = 0;
   cloud.listCalls = [];
   cloud.listAnswer = null;
+  cloud.searchAnswer = null;
   cloud.afterRead = null;
   cloud.profileReads = [];
   cloud.profileAnswer = null;
@@ -548,6 +556,7 @@ describe('the achievement photo selection', () => {
     expect(await prune()).toEqual({ repaint: true, dropped: 0 });
     expect(getAchievementPhotoSelection(OWNER)).toBeNull();
     expect(cloud.profileReads).toHaveLength(1);
+    expect(searches()).toEqual([]); // an empty folder was not read page by page (BUG-266)
   });
 
   it('kept while this device still has the photo (waiting to upload)', async () => {
@@ -580,6 +589,7 @@ describe('the achievement photo selection', () => {
     expect(getAchievementPhotoSelection(OWNER)).toBeNull();
     expect(await prune()).toEqual({ repaint: false, dropped: 0 });
     expect(fullLists()).toHaveLength(2);
+    expect(searches()).toEqual([sid(1)]); // looked for once before it went (BUG-266)
   });
 
   it('kept when its photo was to go but this device keeps it (queued again meanwhile)', async () => {
@@ -603,6 +613,106 @@ describe('the achievement photo selection', () => {
     await prune();
     expect(cloud.profileReads).toHaveLength(1);
     expect(getAchievementPhotoSelection(OWNER)).toBe(sid(2));
+  });
+});
+
+describe('BUG-266: a photo the page-by-page listing missed', () => {
+  // 150 photos in the folder: a page holds 100, so sid(101) opens the second
+  // page. Another device deletes sid(1) while the first page is read, and the
+  // second page (offset 100) then starts at sid(102).
+  function deleteOneWhileTheFirstPageIsRead() {
+    cloud.afterRead = () => {
+      // not the detection request: the full listing's first page
+      cloud.afterRead = () => {
+        cloud.objects = cloud.objects.filter(object => object.name !== `${sid(1)}.jpg`);
+      };
+    };
+  }
+  const listedIds = () => fullLists().map(call => call.offset);
+
+  it('the selection whose photo is only in the cloud is looked for and kept', async () => {
+    const ids = Array.from({ length: 150 }, (_, i) => sid(i + 1));
+    signIn(...ids);
+    for (const id of ids) uploadedElsewhere(id);
+    setAchievementPhotoSelection(OWNER, sid(101));
+    deleteOneWhileTheFirstPageIsRead();
+    await prune();
+    expect(listedIds()).toEqual([0, 100]);
+    expect(searches()).toEqual([sid(101)]);
+    expect(getAchievementPhotoSelection(OWNER)).toBe(sid(101));
+    expect(cloud.profileReads).toEqual([]); // nothing goes: no proof
+  });
+
+  it('a selected photo of this device that the listing missed stays on this device too', async () => {
+    const ids = Array.from({ length: 150 }, (_, i) => sid(i + 1));
+    signIn(...ids);
+    await uploaded(sid(101));
+    for (const id of ids) if (id !== sid(101)) uploadedElsewhere(id);
+    setAchievementPhotoSelection(OWNER, sid(101));
+    deleteOneWhileTheFirstPageIsRead();
+    expect(await prune()).toEqual({ repaint: false, dropped: 0 });
+    expect(has(sid(101))).toBe(true);
+    expect(getAchievementPhotoSelection(OWNER)).toBe(sid(101));
+  });
+
+  it('looked for only when the selection would go: not when listed, waiting to upload, or the folder is empty', async () => {
+    signIn(sid(1), sid(2));
+    uploadedElsewhere(sid(1));
+    setAchievementPhotoSelection(OWNER, sid(1)); // listed
+    await prune();
+    saveProof(sid(2), jpeg());
+    queueProofUpload(OWNER, sid(2));
+    setAchievementPhotoSelection(OWNER, sid(2)); // waiting to upload: kept anyway
+    uploadedElsewhere(sid(9));
+    cloud.objects = cloud.objects.filter(object => object.name !== `${sid(1)}.jpg`);
+    await prune();
+    deleteAllElsewhere(); // empty: nothing was read page by page
+    await prune();
+    expect(fullLists()).toHaveLength(2);
+    expect(searches()).toEqual([]);
+    expect(getAchievementPhotoSelection(OWNER)).toBe(sid(2));
+  });
+
+  it('a selection that is not a session id is never looked for (no photo of this app has its name)', async () => {
+    signIn(sid(1));
+    uploadedElsewhere(sid(1));
+    setAchievementPhotoSelection(OWNER, 'not-a-session');
+    await prune();
+    expect(searches()).toEqual([]);
+    expect(getAchievementPhotoSelection(OWNER)).toBeNull();
+  });
+
+  it('only that photo\'s own name counts', async () => {
+    signIn(sid(1), sid(2));
+    uploadedElsewhere(sid(1));
+    cloud.objects.push({ name: `${sid(2)}.jpg.bak`, created_at: '2026-12-02T00:00:00.000Z' });
+    setAchievementPhotoSelection(OWNER, sid(2));
+    await prune();
+    expect(searches()).toEqual([sid(2)]);
+    expect(getAchievementPhotoSelection(OWNER)).toBeNull();
+  });
+
+  it('a name answered with its folder in front still counts', async () => {
+    signIn(sid(1), sid(2));
+    uploadedElsewhere(sid(1));
+    setAchievementPhotoSelection(OWNER, sid(2));
+    cloud.searchAnswer = { data: [{ name: `${OWNER}/${sid(2).toUpperCase()}.jpg` }], error: null };
+    await prune();
+    expect(getAchievementPhotoSelection(OWNER)).toBe(sid(2));
+  });
+
+  it('the search fails: nothing removed, nothing recorded', async () => {
+    signIn(sid(1), sid(2));
+    await uploaded(sid(2));
+    uploadedElsewhere(sid(1));
+    setAchievementPhotoSelection(OWNER, sid(2));
+    cloud.objects = cloud.objects.filter(object => object.name !== `${sid(2)}.jpg`);
+    cloud.searchAnswer = { data: null, error: new Error('search failed') };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await prune()).toBeNull();
+    expect(has(sid(2))).toBe(true);
+    expect(getAchievementPhotoSelection(OWNER)).toBe(sid(2));
+    expect(localStorage.getItem(oldestKey)).toBeNull();
   });
 });
 

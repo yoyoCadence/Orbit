@@ -14,11 +14,6 @@
 
 ## Backlog
 
-- [ ] **BUG-266** HW-112E 列出整個雲端資料夾時，翻頁之間另一台裝置刪掉照片會跳過一張（P3，#422 獨立 review 的 P3-3；只有程式追蹤，沒有重現）
-  - 位置：`pwa/js/platform/proofPrune.js` 的 `cloudProofIds()` 依名稱、用 offset 每頁 100 張翻頁。資料夾超過 100 張、翻頁之間另一台裝置刪掉排在前 100 的照片時，原本第 101 張會變成第 100 張，下一頁就跳過它。
-  - 影響：跳過的若是本機候選，只是多刪本機那份（雲端還在，之後再下載，不會遺失）；若是成就照片的選擇、本機又沒有那張，選擇會被誤清，而且記錄記下之後不會再比對。
-  - 可能的做法：清除選擇之前，用 `list(ownerId, { search: <session id> })` 單獨確認一次；或翻完之後再列一次最舊的一張，變了就這次不刪、不記錄。發生機率很低，不排入。
-
 - [ ] **BUG-262R** 移除 BUG-259～261 對早晨回答的推斷（[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 5 節）
   - 條件：023 已在 production 套用（BUG-262A），且擁有者確認所有裝置都已更新到 BUG-262C 之後的版本。之前不能做：1.42.92～1.42.95 以個人資料的 `morning_state` 為基準。
   - 範圍：不再讀、也不再上傳個人資料的 `morning_state`；刪掉 `holdsTodaysMorningState`、`_resetDateSavedHere`、回答紀錄（`markMorningAnswerSavedHere`、`morningAnswerSince`）、`saveUser` 的 `morningAnswer` 選項與只測它們的測試。
@@ -32,12 +27,12 @@
   - 結果：那台（或拉到它的）再問一次早晨視窗，與 BUG-257 之前相同；精力本身由 session 推算，不受影響。
   - 可能的做法：上傳改成條件更新（`update … where last_reset_date is null or last_reset_date <= 這台的`），不改 schema；舊版 client 仍會寫回。
   - 不論在 client 或 server 擋（BUG-262 提案第 6 節，#411 review 更正）：「日期只能往前」會把錯的未來日期（時鐘快、往西旅行的裝置寫的）固定住到那一天過去為止，這段期間 client 判斷新的一天用 `!==`（`app.js` 開啟時、`dayCycle.js` 換日時），所有裝置每次開啟都再問早晨視窗。要先改成「存著的日期不早於今天就算已重置」。
+  - 2026-12-21 再評估（使用者要求做延後的 P3，和 BUG-266、TEST-208 一起看）：仍不做。前提的「不早於今天就算已重置」會改變所有裝置判斷新的一天的方式，和還在過渡期的早晨回答（023 未套用，BUG-262C／R 在等）是同一段程式；舊版 client 照樣會寫回；後果只是多問一次早晨視窗。等 BUG-262R 之後再評估。
 
-- [ ] **TEST-208** #416（TEST-206）獨立 review 的 P3，依 TEST-206 的停止規則記下、不另開 PR（2026-12-20；P3）
-  - `run.sh` 判斷「像標記的行」的比對式結尾沒有字邊界：開頭是英文的說明註解，例如 `-- run should …`、`-- Run shell-free: …`、`-- dry runs on production …`，會被當成標記而 `FAIL (run.sh marker)`（列出那一行，不會默默通過）。現有測試檔都是中文註解，沒有這種行。要修的話在後面加邊界，例如 `(run[._ ]?sh|dry[- _]?run)([^a-z0-9]|$)`。
 - [ ] **BUG-256** #404（BUG-255）獨立 review 的 P3，依停止規則記下、不另開 PR（2026-12-19；P3）
   - P3-1：重複刪除的時間窗變長。拉取不再等刪除（BUG-255），所以設定頁的手動同步（它不等 `backfilled`），或拉取失敗後的下一次同步，可能在前一次的刪除還在等鎖時再送一次。無害：session id 是 UUID 不會重用，第二個刪除刪到 0 列照樣確認（review 的 probe：送出順序 `insert s1`、`delete s1`、`delete s1`，那一列不在，同步結果 0）。要收掉的話，拉取也併入這個頁面在路上的刪除（`sessionDeletesOf()`，目前只在這個頁面也在上傳那一筆時才用）。
   - ~~P3-2（測試）：`bug211-pull-races` 的 `holdDelete` 已沒有測試使用（死碼）。「已確認的刪除，拉取不再送」沒有測試~~ 已於 TEST-207 完成（見 Done）。
+  - 2026-12-21 再評估（同上）：P3-1 不修。重複的刪除無害（刪到 0 列照樣確認），要收掉得改拉取（`loadFromRemote` 的 session 路徑），這是改過最多次、review 最多輪的地方，風險大於收益。保留記錄。
   - 不用處理的說明：proofSweep 在 `load` 之後就跑、不等 `backfilled`，刪除還在路上時，那張照片這次不算孤兒（保守的方向，下一次 sweep 再算）；`backfilled` 裡有未確認的刪除時，多跑一次 `flushProofSync()`（有重入保護）。
 
 - [ ] **BUG-207** 個人資料（XP、連勝、精力）在兩台裝置之間以整列覆寫：一台離線或開著沒重新整理時得到的 XP，會蓋掉另一台同時得到的（BUG-206 時從程式碼看到，2026-12-05；需要提案與核准）
@@ -66,7 +61,7 @@
   - Note: requires Supabase Storage RLS policy and a bucket — propose SQL migration before implementation.
   - 提案（2026-11-11，使用者要求寫提案）：[`docs/hw-112-proof-photo-sync-proposal.md`](docs/hw-112-proof-photo-sync-proposal.md)。建議私有 bucket `proofs`、路徑 `{user_id}/{session_id}.jpg`、四個 policy；拆成 HW-112A（migration 016＋測試）→ HW-112B（擁有者套用）→ HW-112C（client）。等擁有者決定 §9（9 點；Codex 與獨立審查後修訂：下載不用 list、不放 localStorage）。
   - **核准（2026-11-11）**：§9 全部照建議。HW-112A 完成（見 Done）；HW-112B 已於 2026-11-13 套用（見 Done）；HW-112C1（上傳）完成（#254，見 Done）；HW-112C2a（其他裝置顯示）與 HW-112C2b（設定頁、登出）完成（見 Done）；剩下擁有者驗收（HW-112D，Next）。
-  - HW-112C 上線後，`pwa/js/statusBarNotice.js`（BUG-118）的「佐證照片只存在這台裝置」要改成只提醒還沒上傳的照片。
+  - ~~HW-112C 上線後，`pwa/js/statusBarNotice.js`（BUG-118）的「佐證照片只存在這台裝置」要改成只提醒還沒上傳的照片。~~ 已於 HW-112C2b 完成（v1.41.24，見 Done；2026-12-21 發現這行沒劃掉）。
   - HW-112C 的驗收（從 HW-112B 移過來）：以兩個測試帳號經 Storage API 實測——本人可以上傳、讀、刪自己的檔案；不能碰別人的資料夾；上傳超過 200 KB 或不是 JPEG 被拒（大小與類型由 API 在上傳時檢查，資料庫測不到）。下載時不能相信大小與類型（只當 JPEG 顯示在 `<img>`，過大的不處理；移動與複製不會再檢查，016 開頭有說明）。
 
 - [ ] **INFRA-101** 設定 Custom SMTP（Resend）並自訂 email 寄件人名稱與模板
@@ -345,6 +340,17 @@
 ---
 
 ## Done
+
+- [x] **BUG-266 + TEST-208** 延後的 P3（2026-12-21；使用者：「做延後的 P3」；v1.42.98）
+  - BUG-266（#422 獨立 review 的 P3-3）：HW-112E 一頁一頁列出雲端資料夾（依名稱、offset 每頁 100 張），列到一半時另一台裝置刪掉排在前面的照片，下一頁就跳過一張。漏掉的若是成就照片的選擇，選擇會被誤清，而且記錄記下之後不會再比對；本機也有那張時，本機那份也被刪（雲端還在）。
+    - 修法：資料夾不是空的、選的照片不在列出結果裡、而且選擇本來要被清掉（這台裝置沒有那張，或那張就要被刪）時，先用 `list(ownerId, { search: <紀錄 id> })` 單獨查一次；還在就當作在雲端（選擇保留，本機那份也不刪）。查詢失敗就停止，不刪、不記錄。只在那種情況多一個請求。
+    - storage-api 的 `search`：對照原始碼（`listObjects.ts` 把 `search` 傳給 `searchObjects`；`storage.search()` 在 migration 0063 以 `prefix || search` 做 `ILIKE … || '%'`，名稱以它開頭、不分大小寫）。0063 修了「有 search 時名稱不是相對於資料夾」，所以比對時只看名稱的最後一段。vendored supabase-js 的 `list()` 會把 `search` 放進 request body。
+    - 其他本機照片被漏掉時只是多刪本機那份（雲端還在），不為它們一張一張查。根本的修法是改用游標分頁（supabase-js 的 `listV2`），要先確認 production 的 Storage 支援，不在這次。
+    - 測試與改壞確認記在提案 §8（8 種改壞各自都有測試失敗）。e2e 的 Storage 替身也照 storage-api 處理 `search`。
+  - TEST-208（#416 獨立 review 的 P3）：`run.sh` 判斷「像標記的行」時，字後面要結束（冒號、空白、其他符號或行尾，或 `s` 加冒號，例如拼錯的 `-- dry-runs:`）。`-- run should …`、`-- Run shell-free: …`、`-- dry runs on …` 這類英文註解不再被當成標記。
+    - 驗證：19 種不合格的標記（少一位數字、多空白、縮排、大寫、`run sh`／`run_sh`／`runsh`、少冒號、`--run.sh`、行尾多句點、`dry run`／`dry_run`／`dryrun`、`dry-runs:`、CRLF…）新舊比對式都抓到；6 行英文與中文註解舊的全部誤判、新的都不算；repo 裡 7 行合法標記照常通過。README 同步。
+  - 一起看過、仍不做的：BUG-258（和還在過渡期的早晨回答同一段程式，等 BUG-262R 之後）、BUG-256 的 P3-1（無害，要改拉取，風險大於收益）。理由寫在各自的 Backlog 項目。
+  - 順便：HW-112 的 Backlog 裡「statusBarNotice 要改成只提醒還沒上傳的照片」早已在 HW-112C2b 完成，劃掉。
 
 - [x] **HW-112E** 「刪除所有佐證照片」之後，其他裝置也清掉已同步過的照片與下載的副本（HW-112D 的 #257 Codex P2；2026-12-20 提案 #421，同日實作，v1.42.97）
   - 提案：[`docs/hw-112e-delete-all-other-devices.md`](docs/hw-112e-delete-all-other-devices.md)（(c)：不改 schema，每次同步列出雲端最舊的一張，資料夾是空的就直接處理、和記錄不同才比對整個資料夾；要刪本機照片時先證明讀得到自己那一列 profile（`user_id`）；只刪「確定已上傳、雲端已沒有」的本機照片，下載的副本全部清掉；還沒上傳的照片照舊上傳）。依 2026-12-09 的做法提案、自我檢視後實作，不需要擁有者套用任何東西。
