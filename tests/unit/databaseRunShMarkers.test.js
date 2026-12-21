@@ -59,6 +59,8 @@ describe('run.sh marker lines', () => {
     '-- dry_run: pwa/db/023_energy_morning_state.sql',
     '-- dryrun: pwa/db/023_energy_morning_state.sql',
     '-- DRY-RUN: pwa/db/023_energy_morning_state.sql',
+    '-- dry-run: pwa/db/23_energy_morning_state.sql',
+    '-- dry-run: pwa/db/023_energy_morning_state.sql.',
     '-- dry-runs: pwa/db/023_energy_morning_state.sql',
     // two things off at once (#423 review): the word runs on into what a marker says
     '-- dry-runs pwa/db/021_xp_events.sql',
@@ -87,6 +89,8 @@ describe('run.sh marker lines', () => {
     '-- 本檔用 run.sh 跑',
     '-- 本檔測試 pwa/db/023_energy_morning_state.sql 的 migration',
     '-- see pwa/db/011_leaderboard_pro.sql, apply 011 twice in run order',
+    // as written in bug128.test.sql and bug262.test.sql
+    '-- 前置：已套用 001～020（本機 run.sh：support/supabase-standin.sql → pwa/db/0*.sql）。',
   ])('a comment is not a marker (TEST-208): %s', line => {
     expect(verdict(line)).toBe('not a marker');
   });

@@ -349,8 +349,8 @@
     - 測試與改壞確認記在提案 §8（8 種改壞各自都有測試失敗）。e2e 的 Storage 替身也照 storage-api 處理 `search`。
   - TEST-208（#416 獨立 review 的 P3）：`run.sh` 判斷「像標記的行」時，字後面要結束（冒號、空白、其他符號或行尾，或 `s` 加冒號，例如拼錯的 `-- dry-runs:`）。`-- run should …`、`-- Run shell-free: …`、`-- dry runs on …` 這類英文註解不再被當成標記。
     - 驗證：19 種不合格的標記（少一位數字、多空白、縮排、大寫、`run sh`／`run_sh`／`runsh`、少冒號、`--run.sh`、行尾多句點、`dry run`／`dry_run`／`dryrun`、`dry-runs:`、CRLF…）新舊比對式都抓到；6 行英文與中文註解，舊的誤判 5 行、新的都不算；repo 裡 7 行合法標記照常通過。README 同步。
-    - #423 獨立 review 的 P3（本 PR 自己造成的退步，所以在本 PR 修）：第一版只要求字到此結束，同時錯兩處的標記（`-- dry-runs pwa/db/…`、`-- dry-runpwa/db/…`、`-- run.shmigrations before 022`，以及 `-- dry-run2:`、`-- run.sh2:`、`-- dry-running:`、`-- dry-runs=`）從「失敗並列出」變成默默略過。改成：字到此結束，**或**同一行接著寫了標記的內容（`pwa/db/`、`migrations before`、`apply` 加數字）。review 建議「`--` 之後出現這些內容就算」，但測試檔的中文說明註解可能寫到 `pwa/db/NNN`（`pro014d.rollback.sql` 就有一行），所以只在行首是標記的字時才看內容。
-    - 自我測試 `tests/unit/databaseRunShMarkers.test.js`（39 個，不需要 PostgreSQL）：從 `run.sh` 讀出兩個比對式，用 grep 對範例行跑：3 行合法標記通過、26 種不合格的（含 CRLF）失敗、9 行英文與中文註解不算標記。改壞確認：換回本 PR 之前的比對式 6 個失敗、換回第一版（只要求字結束）8 個失敗。
+    - #423 獨立 review 的 P3（本 PR 自己造成的退步，所以在本 PR 修）：第一版只要求字到此結束，同時錯兩處的標記（`-- dry-runs pwa/db/…`、`-- dry-runpwa/db/…`、`-- run.shmigrations before 022`，以及 `-- dry-run2:`、`-- run.sh2:`、`-- dry-running:`、`-- dry-runs=`）從「失敗並列出」變成默默略過。改成：字到此結束，**或**同一行接著寫了標記的內容（`pwa/db/`、`migrations before`、`apply` 加數字）。review 建議「`--` 之後出現這些內容就算」，但測試檔的中文說明註解會寫到 `run.sh` 和 `pwa/db/`（`bug128.test.sql`、`bug262.test.sql` 第 3 行：「本機 run.sh：… → pwa/db/0*.sql」），所以只在行首是標記的字時才看內容。
+    - 自我測試 `tests/unit/databaseRunShMarkers.test.js`（42 個，不需要 PostgreSQL）：從 `run.sh` 讀出兩個比對式，用 grep 對範例行跑：3 行合法標記通過、28 種不合格的（含 CRLF；dry-run 路徑少一位數字、行尾多句點）失敗、10 行英文與中文註解（含上面那行實際的註解）不算標記。改壞確認：換回本 PR 之前的比對式 6 個失敗、換回第一版（只要求字結束）8 個失敗、改成「`--` 之後任何位置」3 個失敗、精確比對的 dry-run 路徑放寬成 `.*` 2 個失敗（後兩項是 #423 複審的 P3 補上的範例）。
   - 一起看過、仍不做的：BUG-258（和還在過渡期的早晨回答同一段程式，等 BUG-262R 之後）、BUG-256 的 P3-1（無害，要改拉取，風險大於收益）。理由寫在各自的 Backlog 項目。
   - 順便：HW-112 的 Backlog 裡「statusBarNotice 要改成只提醒還沒上傳的照片」早已在 HW-112C2b 完成，劃掉。
 
