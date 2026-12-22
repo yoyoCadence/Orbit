@@ -352,7 +352,7 @@
     - `NNN-3-check.sql`：手寫，只讀，一個 DO 區塊，不對就以 `NNN：` 開頭的訊息報錯。
       - 020：`tasks.s_since` 是可為 NULL、沒有預設值的 `date`。
       - 021：
-        - `xp_events` 的欄位、主鍵、外鍵（ON DELETE CASCADE）與兩個 CHECK 的內容；
+        - `xp_events` 的欄位、主鍵與外鍵（ON DELETE CASCADE）的完整定義、兩個 CHECK 的內容，只有主鍵的索引、沒有 trigger；
         - RLS 開著，只有 `xp_events_select_own`（SELECT，authenticated，條件是本人）；
         - anon 沒有任何權限，authenticated 只有 SELECT；
         - `apply_xp_events(uuid, jsonb)` 只有一個，是 SECURITY DEFINER，`search_path=""`；
@@ -411,6 +411,14 @@
         - event_key 加了 `() `；
         - 023 的 `'good '` 與 `'(tired)'`。
       - 正確的套用在 `search_path = auth, public` 下，021 與 023 的檢查都通過。
+    - **#424 Codex review（P2）：** 主鍵只確認存在。所以 `PRIMARY KEY (user_id, event_key)` 送成 `(user_id)`，021 的檢查照樣通過。之後 `apply_xp_events` 的 `ON CONFLICT ON CONSTRAINT xp_events_pkey DO NOTHING` 會把同一人第一筆之後的事件都當成重複，XP 會悄悄消失。
+      - **修法：** 主鍵與外鍵改成比對名稱與完整定義，另外確認 `xp_events` 只有主鍵的索引、沒有自訂 trigger。
+      - **探測：** 下列 4 種都失敗——
+        - 主鍵少 `event_key`；
+        - 外鍵少 `ON DELETE CASCADE`；
+        - 多一個 unique index；
+        - 多一個改 delta 的 trigger。
+      - **極限：** 送出時多出來、動到別的表的敘述看不到，已寫進 README 的極限。
     - **改壞確認（unit 測試）：** 下列 6 種都失敗——
       - migration 改了沒有重新產生；
       - 測試改了沒有重新產生；

@@ -100,5 +100,6 @@ Supabase Dashboard → Orbit 的專案 → SQL Editor → New query，把檔案�
     - 套用檔送兩次都成功；
     - 檢查檔通過。
 - **檢查檔的極限：**
-  - 它只查這個 migration 該有的東西：欄位、CHECK 的內容、policy 的條件、權限，以及 021 的函式內容。CHECK 和 policy 是去掉空白與括號後比對文字（CHECK 的字串常數另外比對原文），函式是比 md5。
+  - 它只查這個 migration 該有的東西：欄位、CHECK 的內容、主鍵與外鍵的定義、policy 的條件、權限，以及 021 的函式內容；021 另外確認 `xp_events` 只有主鍵的索引、沒有 trigger。CHECK 和 policy 是去掉空白與括號後比對文字（CHECK 的字串常數另外比對原文），函式是比 md5。
   - 檢查條件被放寬時，例如拿掉一個 `if`，CI 不一定抓得到。這只能靠 review。
+  - 送出時**多出來**的敘述如果動到別的表或函式，檢查看不到。所以套用檔要整份逐字送出，不要讓 agent 改寫或拆開。

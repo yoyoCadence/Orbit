@@ -17,7 +17,7 @@ begin
     raise exception '021：public.xp_events 不存在';
   end if;
 
-  -- 帳本的欄位、主鍵、外鍵與兩個 CHECK。CHECK 與 policy 的條件以 pg_get_constraintdef／pg_policies
+  -- 帳本的欄位、主鍵、外鍵、兩個 CHECK、索引與 trigger。CHECK 與 policy 的條件以 pg_get_constraintdef／pg_policies
   -- 的文字去掉空白與括號再比（各版本加括號的方式可能不同）；內容被改過就會不同（#424 review）。
   select string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
            || case when a.attnotnull then ' not null' else '' end, ', ' order by a.attnum)
@@ -32,12 +32,22 @@ begin
   if v is distinct from 'ccfp' then
     raise exception '021：xp_events 應有兩個 CHECK、一個外鍵、一個主鍵，實際是 %', v;
   end if;
-  if not exists (
-    select 1 from pg_constraint c
-    where c.conrelid = t and c.contype = 'f'
-      and c.confrelid = 'public.profiles'::regclass and c.confdeltype = 'c'
-  ) then
-    raise exception '021：xp_events 的外鍵應指向 profiles，且 ON DELETE CASCADE';
+  -- 主鍵與外鍵：名稱與完整定義（#424 Codex review）。主鍵少一欄時 apply_xp_events 的
+  -- ON CONFLICT ON CONSTRAINT xp_events_pkey 會把同一人之後的事件都當成重複而丟掉。
+  select string_agg(c.conname || ' ' || translate(pg_get_constraintdef(c.oid), ' ()', ''), '; ' order by c.conname)
+    into v
+  from pg_constraint c where c.conrelid = t and c.contype in ('p', 'f');
+  if v is distinct from 'xp_events_pkey PRIMARYKEYuser_id,event_key; xp_events_user_id_fkey FOREIGNKEYuser_idREFERENCESpublic.profilesuser_idONDELETECASCADE' then
+    raise exception '021：xp_events 的主鍵或外鍵與 repo 不同（去掉空白與括號後是 %）', v;
+  end if;
+  -- 只有主鍵的索引、沒有自訂 trigger（外鍵的內部 trigger 不算）
+  select count(*) into n from pg_index i where i.indrelid = t;
+  if n <> 1 then
+    raise exception '021：xp_events 應只有主鍵的索引，實際有 % 個', n;
+  end if;
+  select count(*) into n from pg_trigger g where g.tgrelid = t and not g.tgisinternal;
+  if n <> 0 then
+    raise exception '021：xp_events 不應有 trigger，實際有 % 個', n;
   end if;
   -- 字串常數裡的空白與括號也會被拿掉，所以另外要求原文裡有完全相同的常數。
   select pg_get_constraintdef(c.oid) into d
