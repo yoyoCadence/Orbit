@@ -1,0 +1,87 @@
+-- production 套用 021 之後的檢查（只讀，不改任何東西）。整份原文送出。
+-- 沒有錯誤＝通過；失敗時錯誤訊息以「021：」開頭，說明哪裡不對。
+-- 套用之前送出一定失敗（「021：public.xp_events 不存在」），可以用來確認還沒套用。
+-- 用法與規則見 tests/database/production/README.md；CI 的 tests/database/production.test.sql
+-- 確認它在套用前失敗、套用後通過。
+do $$
+declare
+  t regclass := to_regclass('public.xp_events');
+  f regprocedure := to_regprocedure('public.apply_xp_events(uuid, jsonb)');
+  v text;
+  n integer;
+begin
+  if t is null then
+    raise exception '021：public.xp_events 不存在';
+  end if;
+
+  -- 帳本的欄位、主鍵、外鍵與兩個 CHECK
+  select string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+           || case when a.attnotnull then ' not null' else '' end, ', ' order by a.attnum)
+    into v
+  from pg_attribute a
+  where a.attrelid = t and a.attnum > 0 and not a.attisdropped;
+  if v is distinct from 'user_id uuid not null, event_key text not null, delta integer not null, created_at timestamp with time zone not null' then
+    raise exception '021：xp_events 的欄位不對：%', v;
+  end if;
+  select string_agg(c.contype::text, '' order by c.contype) into v
+  from pg_constraint c where c.conrelid = t;
+  if v is distinct from 'ccfp' then
+    raise exception '021：xp_events 應有兩個 CHECK、一個外鍵、一個主鍵，實際是 %', v;
+  end if;
+  if not exists (
+    select 1 from pg_constraint c
+    where c.conrelid = t and c.contype = 'f'
+      and c.confrelid = 'public.profiles'::regclass and c.confdeltype = 'c'
+  ) then
+    raise exception '021：xp_events 的外鍵應指向 profiles，且 ON DELETE CASCADE';
+  end if;
+
+  -- RLS 開著，只有本人讀自己的 SELECT policy（刻意沒有 INSERT／UPDATE／DELETE policy）
+  if not (select c.relrowsecurity from pg_class c where c.oid = t) then
+    raise exception '021：xp_events 沒有開 RLS';
+  end if;
+  select string_agg(p.policyname || ' ' || p.cmd || ' ' || p.roles::text, '; ') into v
+  from pg_policies p where p.schemaname = 'public' and p.tablename = 'xp_events';
+  if v is distinct from 'xp_events_select_own SELECT {authenticated}' then
+    raise exception '021：xp_events 的 policy 應只有 xp_events_select_own（SELECT，authenticated），實際是 %', v;
+  end if;
+
+  -- 權限：anon 什麼都不行；authenticated 只能 SELECT
+  if has_table_privilege('anon', t, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') then
+    raise exception '021：anon 不應該有 xp_events 的任何權限';
+  end if;
+  if not has_table_privilege('authenticated', t, 'SELECT')
+     or has_table_privilege('authenticated', t, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') then
+    raise exception '021：authenticated 對 xp_events 應只有 SELECT';
+  end if;
+
+  -- RPC：SECURITY DEFINER、search_path 空白、只有 authenticated 能呼叫，內容與 repo 的檔案相同
+  if f is null then
+    raise exception '021：public.apply_xp_events(uuid, jsonb) 不存在';
+  end if;
+  select count(*) into n
+  from pg_proc p join pg_namespace s on s.oid = p.pronamespace
+  where s.nspname = 'public' and p.proname = 'apply_xp_events';
+  if n <> 1 then
+    raise exception '021：public.apply_xp_events 應只有一個，實際有 % 個', n;
+  end if;
+  if not (select p.prosecdef from pg_proc p where p.oid = f) then
+    raise exception '021：apply_xp_events 應是 SECURITY DEFINER';
+  end if;
+  select array_to_string(p.proconfig, ',') into v from pg_proc p where p.oid = f;
+  if v is distinct from 'search_path=""' then
+    raise exception '021：apply_xp_events 的設定應是 search_path=""，實際是 %', v;
+  end if;
+  if has_function_privilege('public', f, 'EXECUTE') or has_function_privilege('anon', f, 'EXECUTE') then
+    raise exception '021：PUBLIC 與 anon 不應該能呼叫 apply_xp_events';
+  end if;
+  if not has_function_privilege('authenticated', f, 'EXECUTE') then
+    raise exception '021：authenticated 應能呼叫 apply_xp_events';
+  end if;
+  -- 函式本文（prosrc，含註解）的 md5：與本機以 pwa/db/021_xp_events.sql 套用的相同。
+  -- 不同就是送出時被改過（例如工具改了字元）。
+  select md5(p.prosrc) into v from pg_proc p where p.oid = f;
+  if v <> '618122bdfa2523685c31c6cd328bb415' then
+    raise exception '021：apply_xp_events 的內容與 repo 的檔案不同（md5 %）', v;
+  end if;
+end $$;
