@@ -14,7 +14,8 @@ begin
     raise exception '021：public.xp_events 不存在';
   end if;
 
-  -- 帳本的欄位、主鍵、外鍵與兩個 CHECK
+  -- 帳本的欄位、主鍵、外鍵與兩個 CHECK。CHECK 與 policy 的條件以 pg_get_constraintdef／pg_policies
+  -- 的文字去掉空白與括號再比（各版本加括號的方式可能不同）；內容被改過就會不同（#424 review）。
   select string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
            || case when a.attnotnull then ' not null' else '' end, ', ' order by a.attnum)
     into v
@@ -24,7 +25,7 @@ begin
     raise exception '021：xp_events 的欄位不對：%', v;
   end if;
   select string_agg(c.contype::text, '' order by c.contype) into v
-  from pg_constraint c where c.conrelid = t;
+  from pg_constraint c where c.conrelid = t and c.contype <> 'n'; -- PG18 起 NOT NULL 也記在這裡
   if v is distinct from 'ccfp' then
     raise exception '021：xp_events 應有兩個 CHECK、一個外鍵、一個主鍵，實際是 %', v;
   end if;
@@ -35,15 +36,27 @@ begin
   ) then
     raise exception '021：xp_events 的外鍵應指向 profiles，且 ON DELETE CASCADE';
   end if;
+  select translate(pg_get_constraintdef(c.oid), ' ()', '') into v
+  from pg_constraint c where c.conrelid = t and c.conname = 'xp_events_event_key_check';
+  if v is distinct from 'CHECKevent_key~''^[a-z]{1,20}:[A-Za-z0-9_.:-]{1,100}$''::text' then
+    raise exception '021：xp_events_event_key_check 與 repo 不同（去掉空白與括號後是 %）', v;
+  end if;
+  select translate(pg_get_constraintdef(c.oid), ' ()', '') into v
+  from pg_constraint c where c.conrelid = t and c.conname = 'xp_events_delta_check';
+  if v is distinct from 'CHECKdelta>=''-100000''::integerANDdelta<=100000' then
+    raise exception '021：xp_events_delta_check 與 repo 不同（去掉空白與括號後是 %）', v;
+  end if;
 
   -- RLS 開著，只有本人讀自己的 SELECT policy（刻意沒有 INSERT／UPDATE／DELETE policy）
   if not (select c.relrowsecurity from pg_class c where c.oid = t) then
     raise exception '021：xp_events 沒有開 RLS';
   end if;
-  select string_agg(p.policyname || ' ' || p.cmd || ' ' || p.roles::text, '; ') into v
+  select string_agg(p.policyname || ' ' || p.cmd || ' ' || p.permissive || ' ' || p.roles::text
+           || ' using ' || coalesce(translate(p.qual, ' ()', ''), '-')
+           || ' check ' || coalesce(p.with_check, '-'), '; ') into v
   from pg_policies p where p.schemaname = 'public' and p.tablename = 'xp_events';
-  if v is distinct from 'xp_events_select_own SELECT {authenticated}' then
-    raise exception '021：xp_events 的 policy 應只有 xp_events_select_own（SELECT，authenticated），實際是 %', v;
+  if v is distinct from 'xp_events_select_own SELECT PERMISSIVE {authenticated} using SELECTauth.uidASuid=user_id check -' then
+    raise exception '021：xp_events 的 policy 應只有 xp_events_select_own（SELECT，authenticated，USING (select auth.uid()) = user_id），實際是 %', v;
   end if;
 
   -- 權限：anon 什麼都不行；authenticated 只能 SELECT
@@ -79,8 +92,8 @@ begin
     raise exception '021：authenticated 應能呼叫 apply_xp_events';
   end if;
   -- 函式本文（prosrc，含註解）的 md5：與本機以 pwa/db/021_xp_events.sql 套用的相同。
-  -- 不同就是送出時被改過（例如工具改了字元）。
-  select md5(p.prosrc) into v from pg_proc p where p.oid = f;
+  -- 不同就是送出時被改過（例如工具改了字元）；只差在 CRLF 換行不算（先拿掉 CR）。
+  select md5(replace(p.prosrc, chr(13), '')) into v from pg_proc p where p.oid = f;
   if v <> '618122bdfa2523685c31c6cd328bb415' then
     raise exception '021：apply_xp_events 的內容與 repo 的檔案不同（md5 %）', v;
   end if;

@@ -29,7 +29,8 @@ begin
   if d is null then
     raise exception '023：energy 沒有 CHECK energy_morning_state_check';
   end if;
-  if d !~ 'morning_state' or d !~ '''good''' or d !~ '''normal''' or d !~ '''tired''' then
+  -- 去掉空白與括號再比（各版本加括號的方式可能不同）；內容被改過就會不同（#424 review）。
+  if translate(d, ' ()', '') <> 'CHECKmorning_state=ANYARRAY[''good''::text,''normal''::text,''tired''::text]' then
     raise exception '023：energy_morning_state_check 應只允許 good、normal、tired，實際是 %', d;
   end if;
 end $$;

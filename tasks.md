@@ -352,13 +352,14 @@
     - `NNN-3-check.sql`：手寫，只讀，一個 DO 區塊，不對就以 `NNN：` 開頭的訊息報錯。
       - 020：`tasks.s_since` 是可為 NULL、沒有預設值的 `date`。
       - 021：
-        - `xp_events` 的欄位、主鍵、外鍵（ON DELETE CASCADE）與兩個 CHECK；
-        - RLS 開著，只有 `xp_events_select_own`（SELECT，authenticated）；
+        - `xp_events` 的欄位、主鍵、外鍵（ON DELETE CASCADE）與兩個 CHECK 的內容；
+        - RLS 開著，只有 `xp_events_select_own`（SELECT，authenticated，條件是本人）；
         - anon 沒有任何權限，authenticated 只有 SELECT；
         - `apply_xp_events(uuid, jsonb)` 只有一個，是 SECURITY DEFINER，`search_path=""`；
         - PUBLIC 與 anon 不能呼叫，authenticated 可以；
-        - 函式本文（`prosrc`，含註解）的 md5 與本機以檔案套用的相同，可以抓出送出時被工具改過的字元。
-      - 023：兩個欄位的型別、可為 NULL、沒有預設值，以及 `energy_morning_state_check` 只允許 good／normal／tired。
+        - 函式本文（`prosrc`，含註解）的 md5 與本機以檔案套用的相同，可以抓出送出時被工具改過的字元；只差 CRLF 換行不算。
+        - CHECK 與 policy 的條件是把 `pg_get_constraintdef`／`pg_policies` 的文字去掉空白與括號再比，不受各版本加括號的方式影響。
+      - 023：兩個欄位的型別、可為 NULL、沒有預設值，以及 `energy_morning_state_check` 的內容（只允許 good／normal／tired）。
     - `README.md`：
       - 建議順序 021 → 020 → 023。
       - 步驟表：套用前檢查應失敗 → 乾跑 → 檢查仍失敗 → 套用 → 檢查通過，每一步寫明不對的時候怎麼做。
@@ -391,6 +392,18 @@
       - 023 的乾跑改成 commit；
       - 020 套用拿掉 `IF NOT EXISTS`（送第二次失敗）。
     - **抓不到的一種：** 把 023 檢查放寬成不查 CHECK，migration 本身正確時照樣通過。檢查條件被放寬只能靠 review，README 有寫。
+    - **#424 獨立 review：**
+      - **P2：** 第一版只查 CHECK 的種類與 policy 的名稱、角色。所以 policy 改成 `USING (true)`、CHECK 放寬之後，021 的檢查照樣通過，可是這些檔案要經 agent 轉送。改成比對 CHECK 與 policy 條件的文字，023 的 CHECK 也一樣。
+      - **探測：** 用改過的套用檔，在只套用到 019 的資料庫套用後跑檢查。下列 4 種都失敗——
+        - policy 改成 `true`；
+        - delta 的上下限放寬；
+        - event_key 的規則放寬；
+        - 函式註解改了一個字。
+      - CRLF 換行的版本通過，因為 md5 先拿掉 CR。023 的 CHECK 多一個值也會失敗。
+      - **P3：**
+        - README 補了「步驟 3 失敗時」：套用已經生效，以及哪些情況重送能修。
+        - MCP 確認的說法改成「如果你的 app 會詢問」。
+        - `'ccfp'` 排除 `n`：PG18 起 NOT NULL 也記在 `pg_constraint`，production 現在是 17.6。
     - **改壞確認（unit 測試）：** 下列 6 種都失敗——
       - migration 改了沒有重新產生；
       - 測試改了沒有重新產生；
