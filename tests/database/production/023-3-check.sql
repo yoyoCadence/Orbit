@@ -9,6 +9,8 @@ declare
   v record;
   d text;
 begin
+  -- 印出的定義會依 search_path 省略 schema；清空它，印法才不受連線的設定影響（只到這次結束）。
+  perform set_config('search_path', '', true);
   for v in
     select c.name, c.want, a.attname, format_type(a.atttypid, a.atttypmod) as type, a.attnotnull, a.atthasdef
     from (values ('morning_state', 'text'), ('morning_state_on', 'date')) as c(name, want)
@@ -30,7 +32,11 @@ begin
     raise exception '023：energy 沒有 CHECK energy_morning_state_check';
   end if;
   -- 去掉空白與括號再比（各版本加括號的方式可能不同）；內容被改過就會不同（#424 review）。
-  if translate(d, ' ()', '') <> 'CHECKmorning_state=ANYARRAY[''good''::text,''normal''::text,''tired''::text]' then
+  -- 字串常數裡的空白與括號也會被拿掉，所以另外要求原文裡有完全相同的三個常數。
+  if translate(d, ' ()', '') <> 'CHECKmorning_state=ANYARRAY[''good''::text,''normal''::text,''tired''::text]'
+     or position('''good''::text' in d) = 0
+     or position('''normal''::text' in d) = 0
+     or position('''tired''::text' in d) = 0 then
     raise exception '023：energy_morning_state_check 應只允許 good、normal、tired，實際是 %', d;
   end if;
 end $$;

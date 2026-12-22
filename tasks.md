@@ -358,7 +358,7 @@
         - `apply_xp_events(uuid, jsonb)` 只有一個，是 SECURITY DEFINER，`search_path=""`；
         - PUBLIC 與 anon 不能呼叫，authenticated 可以；
         - 函式本文（`prosrc`，含註解）的 md5 與本機以檔案套用的相同，可以抓出送出時被工具改過的字元；只差 CRLF 換行不算。
-        - CHECK 與 policy 的條件是把 `pg_get_constraintdef`／`pg_policies` 的文字去掉空白與括號再比，不受各版本加括號的方式影響。
+        - CHECK 與 policy 的條件是把 `pg_get_constraintdef`／`pg_policies` 的文字去掉空白與括號再比，不受各版本加括號的方式影響。CHECK 的字串常數另外要求原文完全相同。檢查開頭清空 `search_path`，印法不受連線設定影響。
       - 023：兩個欄位的型別、可為 NULL、沒有預設值，以及 `energy_morning_state_check` 的內容（只允許 good／normal／tired）。
     - `README.md`：
       - 建議順序 021 → 020 → 023。
@@ -404,6 +404,13 @@
         - README 補了「步驟 3 失敗時」：套用已經生效，以及哪些情況重送能修。
         - MCP 確認的說法改成「如果你的 app 會詢問」。
         - `'ccfp'` 排除 `n`：PG18 起 NOT NULL 也記在 `pg_constraint`，production 現在是 17.6。
+    - **#424 複審的 P3：** 去掉空白與括號時，字串常數裡的也會一起被拿掉。所以 event_key 的規則改成 `{1, 20}`，021 的檢查照樣通過，可是這個規則本身無效，之後每一次寫入都會失敗。023 的 `'good '`、`'(tired)'` 也一樣。
+      - **修法：** 另外要求原文裡有完全相同的字串常數。檢查開頭以 `set_config('search_path', '', true)` 清空 search_path：review 用 `auth, public` 探測時，policy 會印成 `uid()`，造成誤報。
+      - **探測：** 下列 3 種都失敗——
+        - `{1, 20}`；
+        - event_key 加了 `() `；
+        - 023 的 `'good '` 與 `'(tired)'`。
+      - 正確的套用在 `search_path = auth, public` 下，021 與 023 的檢查都通過。
     - **改壞確認（unit 測試）：** 下列 6 種都失敗——
       - migration 改了沒有重新產生；
       - 測試改了沒有重新產生；

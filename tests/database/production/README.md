@@ -43,7 +43,7 @@
 | CHECK 或欄位不同（021 的兩個 CHECK、023 的 CHECK） | 送出時被改過 | 重送**不會**改：表或欄位已經存在就略過。回報後再決定怎麼修，可能要先回滾 |
 | 其他 | | 回報錯誤原文 |
 
-- CHECK 與 policy 是去掉空白與括號之後比對文字。
+- CHECK 與 policy 是去掉空白與括號之後比對文字。CHECK 裡的字串常數另外比對原文，所以字串裡多了空白或括號也抓得到。檢查開頭會清空 `search_path`，印出來的寫法不受連線設定影響。
 - production 是 PostgreSQL 17，CI 是 16。如果兩個版本印出運算式的方式還有別的差異，也會在這裡報錯，但內容其實相同，只是誤報。回報時附上錯誤原文就能判斷。
 
 ### 用 SQL Editor
@@ -100,5 +100,5 @@ Supabase Dashboard → Orbit 的專案 → SQL Editor → New query，把檔案�
     - 套用檔送兩次都成功；
     - 檢查檔通過。
 - **檢查檔的極限：**
-  - 它只查這個 migration 該有的東西：欄位、CHECK 的內容、policy 的條件、權限，以及 021 的函式內容。CHECK 和 policy 是去掉空白與括號後比對文字，函式是比 md5。
+  - 它只查這個 migration 該有的東西：欄位、CHECK 的內容、policy 的條件、權限，以及 021 的函式內容。CHECK 和 policy 是去掉空白與括號後比對文字（CHECK 的字串常數另外比對原文），函式是比 md5。
   - 檢查條件被放寬時，例如拿掉一個 `if`，CI 不一定抓得到。這只能靠 review。

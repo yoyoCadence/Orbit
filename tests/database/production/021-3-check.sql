@@ -8,8 +8,11 @@ declare
   t regclass := to_regclass('public.xp_events');
   f regprocedure := to_regprocedure('public.apply_xp_events(uuid, jsonb)');
   v text;
+  d text;
   n integer;
 begin
+  -- 印出的定義會依 search_path 省略 schema；清空它，印法才不受連線的設定影響（只到這次結束）。
+  perform set_config('search_path', '', true);
   if t is null then
     raise exception '021：public.xp_events 不存在';
   end if;
@@ -36,15 +39,18 @@ begin
   ) then
     raise exception '021：xp_events 的外鍵應指向 profiles，且 ON DELETE CASCADE';
   end if;
-  select translate(pg_get_constraintdef(c.oid), ' ()', '') into v
+  -- 字串常數裡的空白與括號也會被拿掉，所以另外要求原文裡有完全相同的常數。
+  select pg_get_constraintdef(c.oid) into d
   from pg_constraint c where c.conrelid = t and c.conname = 'xp_events_event_key_check';
-  if v is distinct from 'CHECKevent_key~''^[a-z]{1,20}:[A-Za-z0-9_.:-]{1,100}$''::text' then
-    raise exception '021：xp_events_event_key_check 與 repo 不同（去掉空白與括號後是 %）', v;
+  if translate(d, ' ()', '') is distinct from 'CHECKevent_key~''^[a-z]{1,20}:[A-Za-z0-9_.:-]{1,100}$''::text'
+     or position('''^[a-z]{1,20}:[A-Za-z0-9_.:-]{1,100}$''::text' in d) = 0 then
+    raise exception '021：xp_events_event_key_check 與 repo 不同：%', d;
   end if;
-  select translate(pg_get_constraintdef(c.oid), ' ()', '') into v
+  select pg_get_constraintdef(c.oid) into d
   from pg_constraint c where c.conrelid = t and c.conname = 'xp_events_delta_check';
-  if v is distinct from 'CHECKdelta>=''-100000''::integerANDdelta<=100000' then
-    raise exception '021：xp_events_delta_check 與 repo 不同（去掉空白與括號後是 %）', v;
+  if translate(d, ' ()', '') is distinct from 'CHECKdelta>=''-100000''::integerANDdelta<=100000'
+     or position('''-100000''::integer' in d) = 0 then
+    raise exception '021：xp_events_delta_check 與 repo 不同：%', d;
   end if;
 
   -- RLS 開著，只有本人讀自己的 SELECT policy（刻意沒有 INSERT／UPDATE／DELETE policy）
