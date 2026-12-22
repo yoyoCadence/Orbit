@@ -11,7 +11,7 @@ declare
   d text;
   n integer;
 begin
-  -- 印出的定義會依 search_path 省略 schema；清空它，印法才不受連線的設定影響（只到這次結束）。
+  -- 印出的定義會依 search_path 省略 schema；清空它，印法才不受連線的設定影響（只到這個 transaction 結束；每份檔案單獨送出時就是這一份）。
   perform set_config('search_path', '', true);
   if t is null then
     raise exception '021：public.xp_events 不存在';
