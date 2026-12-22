@@ -1,6 +1,6 @@
 # 資料庫測試（tests/database）
 
-`pwa/db/` 的 migration 都有對應的資料庫測試。測試是純 SQL（`ASSERT`，失敗即中止）或 pgTAP（`pro014d`），每份都在單一 transaction 裡、結尾 rollback。CI 的 `database` job 會在每個 PR 跑全部測試（INFRA-116：PostgreSQL 16 官方容器、裝上 pgTAP、`REQUIRE_PGTAP=1`）；改 migration 或測試時也請先在本機跑。
+`pwa/db/` 的 migration 都有對應的資料庫測試。測試是純 SQL（`ASSERT`，失敗即中止）或 pgTAP（`pro014d`），每份都在單一 transaction 裡、結尾 rollback（例外：`production.test.sql` 重演正式套用，見下面的「production 套用檔」）。CI 的 `database` job 會在每個 PR 跑全部測試（INFRA-116：PostgreSQL 16 官方容器、裝上 pgTAP、`REQUIRE_PGTAP=1`）；改 migration 或測試時也請先在本機跑。
 
 ## 在本機跑全部
 
@@ -63,5 +63,20 @@ tests/database/dry-run.sh tests/database/bug128.test.sql > dry-run.sql
 印出整段乾跑：`begin; set local lock_timeout = '5s';` ＋ 那個 migration ＋ 測試從第一行以 `do $$` 開頭的（第 0 節）到最後一行 `rollback;` 之前 ＋ `rollback;`。整段貼到 SQL Editor 執行，成功的樣子是沒有錯誤，結尾 rollback，不留下任何變更。不必再手動剪貼（以前的寫法「從第一個 `do $$`」照字面會從檔頭註解開始）。
 
 `dry-run.sh` 在這些情況拒絕、什麼都不印（結束碼 2）：測試沒有寫 `-- dry-run:`、檔案不存在、migration 自己有 `begin;`／`commit;` 之類的交易敘述（會提早結束乾跑的交易，之前的變更就留下了）、測試在第 0 節之前除了 `begin;` 還有別的敘述（會被漏掉）、最後的 `rollback;` 之後還有東西。
+
+### production 套用檔（DOC-205）
+
+還沒套用到 production 的 migration（020、021、023）的套用檔放在 [`production/`](production/README.md)：每個 migration 有三份，乾跑（`NNN-1-dry-run.sql`）、套用（`NNN-2-apply.sql`）、檢查（`NNN-3-check.sql`）。擁有者用 SQL Editor，或交給有 Supabase MCP 的 agent，整份原文送出。
+
+- **產生：** 前兩份由 `production.sh NNN` 產生，不要手改；檢查檔是手寫的。
+- **CI：**
+  - `tests/unit/databaseProductionFiles.test.js` 確認前兩份和 `production.sh` 現在寫出的一字不差。
+  - `production.test.sql` 從只套用 001～019 的資料庫（production 現在的樣子）開始，照 021 → 020 → 023 的順序重演：
+    - 檢查檔在套用前失敗；
+    - 乾跑之後檢查檔仍然失敗；
+    - 套用檔送兩次都成功；
+    - 檢查檔通過。
+  - 因為套用檔自己會 commit，這份測試不包在單一 transaction 裡；`run.sh` 每份測試都用新的資料庫，測完就刪掉。
+- **步驟、給 agent 的指示、套用之後要做的事：** 見 [`production/README.md`](production/README.md)。
 
 `run.sh` 對寫了 `-- dry-run:` 的測試，在一般的測試之後再做一次：新的資料庫只套用編號小於 NNN 的 migration（production 套用之前的樣子），執行 `dry-run.sh` 印出的 SQL，要成功、而且前後 `pg_dump` 相同；之後正式套用 NNN 一次，`pg_dump` 要有變化（證明乾跑時 NNN 還不在）。失敗時是 `FAIL <名稱> (dry-run …)`。

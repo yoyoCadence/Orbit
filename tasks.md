@@ -184,10 +184,12 @@
 
 - [ ] **BUG-128A**（擁有者）在 production 套用 `pwa/db/020_task_s_since.sql`（BUG-128，2026-12-04）
   - 只新增 `tasks.s_since`（date，可為 NULL），可重複執行。先乾跑：把 `tests/database/dry-run.sh tests/database/bug128.test.sql` 印出的 SQL 整段貼到 SQL Editor 執行（＝`begin; set local lock_timeout = '5s';` ＋ 020 ＋ 該測試第 0 節到最後一行 `rollback;` 之前 ＋ `rollback;`；CI 每次都在只套用 020 之前的 migration 的資料庫上跑這段，確認成功、不留下變更，TEST-205），成功的樣子是沒有錯誤。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的長查詢，等待期間會擋住任務的讀寫；逾時就失敗，稍後再試）。
+    - **套用檔（DOC-205）**：`tests/database/production/020-1-dry-run.sql`、`020-2-apply.sql`、`020-3-check.sql`，步驟與給有 Supabase MCP 的 agent 的指示見該資料夾的 `README.md`。上面的乾跑寫法仍然成立，這三份就是照它產生的。
   - 套用前 client（1.42.29 起）照樣同步任務（寫入被拒時不帶 `s_since` 重送），只是那一天只記在本機；套用後各裝置的 S 級上限才一致。
 
 - [ ] **BUG-207A**（擁有者）在 production 套用 `pwa/db/021_xp_events.sql`（BUG-207S，2026-12-09）
   - 只新增 `xp_events` 與 `apply_xp_events()`，不改既有欄位與權限，可重複執行。先乾跑：把 `tests/database/dry-run.sh tests/database/bug207.test.sql` 印出的 SQL 整段貼到 SQL Editor 執行（＝`begin; set local lock_timeout = '5s';` ＋ 021 ＋ 該測試第 0 節到最後一行 `rollback;` 之前 ＋ `rollback;`；CI 每次都在只套用 021 之前的 migration 的資料庫上跑這段，確認成功、不留下變更，TEST-205），成功的樣子是沒有錯誤。通過後正式套用時也先 `set lock_timeout = '5s'`（外鍵建立時短暫鎖住 `profiles` 的寫入；逾時就失敗，稍後再試）。
+    - **套用檔（DOC-205）**：`tests/database/production/021-1-dry-run.sql`、`021-2-apply.sql`、`021-3-check.sql`，步驟與給有 Supabase MCP 的 agent 的指示見該資料夾的 `README.md`。上面的乾跑寫法仍然成立，這三份就是照它產生的。
   - 套用前後 client 都照常同步；BUG-207C 上線且 021 已套用後，兩台裝置各自的 XP 才不再互相覆寫。回滾：`tests/database/bug207.rollback.sql`（需另行核准）。
 
 - [ ] **PRO-014E3A**（擁有者）在 production 套用 `pwa/db/022_drop_leaderboard_view.sql`（PRO-014E3，2026-12-13；另行核准）
@@ -197,6 +199,7 @@
 
 - [ ] **BUG-262A**（擁有者）在 production 套用 `pwa/db/023_energy_morning_state.sql`（BUG-262S，2026-12-19）
   - 只在 `energy` 新增兩個可為 NULL、沒有預設值的欄位（`morning_state` 有 CHECK），不加 trigger、不改 policy 與權限，可重複執行；與 020～022 沒有依賴，誰先套都可以。先乾跑：把 `tests/database/dry-run.sh tests/database/bug262.test.sql` 印出的 SQL 整段貼到 SQL Editor 執行（＝`begin; set local lock_timeout = '5s';` ＋ 023 ＋ 該測試第 0 節到最後一行 `rollback;` 之前 ＋ `rollback;`；CI 每次都在只套用 023 之前的 migration 的資料庫上跑這段，確認成功、不留下變更，TEST-205），成功的樣子是沒有錯誤。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的查詢，等待期間擋住精力的讀寫；逾時就失敗，稍後再試）。
+    - **套用檔（DOC-205）**：`tests/database/production/023-1-dry-run.sql`、`023-2-apply.sql`、`023-3-check.sql`，步驟與給有 Supabase MCP 的 agent 的指示見該資料夾的 `README.md`。上面的乾跑寫法仍然成立，這三份就是照它產生的。
   - 套用後檢查：`select column_name from information_schema.columns where table_schema = 'public' and table_name = 'energy' and column_name like 'morning_state%';` 有兩列。回滾：`tests/database/bug262.rollback.sql`（需另行核准；client 會回到 PGRST204 的退路）。
   - 不套用的話：BUG-262C 與 BUG-262R 都不做，提案第 2 節的 1～4 留著（窄、只影響顯示）。現在已停止為這一類補推斷（BUG-263，提案第 7 節第 11 點）。
 
@@ -340,6 +343,104 @@
 ---
 
 ## Done
+
+- [x] **DOC-205** production 套用檔放進 repo（2026-12-22；使用者要交給有 Supabase MCP 的 agent 套用：「放進 repo」）
+  - **起因：** 擁有者要請有 Supabase MCP 的 agent 套用 021，但 repo 裡只有 migration、測試與 `dry-run.sh`。只有 MCP、不能跑 bash 的 agent，得自己從兩個檔案拼出 526 行的乾跑；套用的包裝（`lock_timeout`、`commit`）與套用後檢查也只寫在 `tasks.md` 的文字裡。
+  - **`tests/database/production/`：** 020、021、023 各三份，022 另行核准所以沒有。
+    - `NNN-1-dry-run.sql`：`dry-run.sh` 的輸出。
+    - `NNN-2-apply.sql`：`begin; set local lock_timeout = '5s';`，加上 migration，最後 `commit;`。
+    - `NNN-3-check.sql`：手寫，只讀，一個 DO 區塊，不對就以 `NNN：` 開頭的訊息報錯。
+      - 020：`tasks.s_since` 是可為 NULL、沒有預設值的 `date`。
+      - 021：
+        - `xp_events` 的欄位與預設值、主鍵與外鍵（ON DELETE CASCADE）的完整定義、兩個 CHECK 的內容，只有主鍵的索引、沒有 trigger 或 rule；
+        - `apply_xp_events` 的參數名稱、回傳欄位、語言（plpgsql）、VOLATILE、不是 STRICT；
+        - RLS 開著，只有 `xp_events_select_own`（SELECT，authenticated，條件是本人）；
+        - anon 沒有任何權限，authenticated 只有 SELECT；
+        - `apply_xp_events(uuid, jsonb)` 只有一個，是 SECURITY DEFINER，`search_path=""`；
+        - PUBLIC 與 anon 不能呼叫，authenticated 可以；
+        - 函式本文（`prosrc`，含註解）的 md5 與本機以檔案套用的相同，可以抓出送出時被工具改過的字元；只差 CRLF 換行不算。
+        - CHECK 與 policy 的條件是把 `pg_get_constraintdef`／`pg_policies` 的文字去掉空白與括號再比，不受各版本加括號的方式影響。CHECK 的字串常數另外要求原文完全相同。檢查開頭清空 `search_path`，印法不受連線設定影響。
+      - 023：兩個欄位的型別、可為 NULL、沒有預設值，以及 `energy_morning_state_check` 的內容（只允許 good／normal／tired）。
+    - `README.md`：
+      - 建議順序 021 → 020 → 023。
+      - 步驟表：套用前檢查應失敗 → 乾跑 → 檢查仍失敗 → 套用 → 檢查通過，每一步寫明不對的時候怎麼做。
+      - SQL Editor 的用法；給 MCP agent 的指示：用 `execute_sql` 整份送出、不用 `apply_migration`、結果不同就停。
+      - 套用之後要更新 repo 的哪些地方；回滾檔。
+  - **`tests/database/production.sh NNN`：** 產生前兩份。內容有反斜線時拒絕：MCP 會把逸出轉成字元，見「2026-11-13 production 套用」。
+  - **測試：**
+    - `tests/unit/databaseProductionFiles.test.js`（18 個，不需要 PostgreSQL）：
+      - 前兩份和 `production.sh` 現在寫出的一字不差；
+      - 套用檔把 migration 包在交易裡；
+      - 沒有反斜線；
+      - 檢查檔是一個 DO 區塊，訊息都以編號開頭；
+      - `production.test.sql` 三份都有跑到；
+      - `production.sh` 拒絕沒有乾跑測試的編號。
+    - `tests/database/production.test.sql`（CI 的 database job）：從只套用 001～019 的資料庫開始，照 021 → 020 → 023 的順序，每個都確認：
+      - 檢查檔在套用前失敗，而且是它自己的錯誤（SQLSTATE P0001，不是語法錯誤）；
+      - 乾跑之後檢查檔仍然失敗；
+      - 套用檔送兩次都成功；
+      - 檢查檔通過。
+      - 最後三份檢查再跑一次。
+      - 例外：套用檔自己 commit，這份不包在單一 transaction 裡。
+  - **驗證（本機 PostgreSQL 16，UTF8）：**
+    - `run.sh` 全部 14 份通過；pgTAP 那份跳過，CI 會跑。
+    - 寫的過程中，套用前失敗的確認就抓到一個真的錯：021 檢查檔的註解裡寫了 `$$`，提早結束了 DO 區塊。
+    - **改壞確認（database 測試）：** 下列 6 種都失敗——
+      - 021 檢查在套用前就通過；
+      - md5 不對；
+      - 021 的乾跑改成 commit；
+      - 020 檢查要求 text；
+      - 023 的乾跑改成 commit；
+      - 020 套用拿掉 `IF NOT EXISTS`（送第二次失敗）。
+    - **抓不到的一種：** 把 023 檢查放寬成不查 CHECK，migration 本身正確時照樣通過。檢查條件被放寬只能靠 review，README 有寫。
+    - **#424 獨立 review：**
+      - **P2：** 第一版只查 CHECK 的種類與 policy 的名稱、角色。所以 policy 改成 `USING (true)`、CHECK 放寬之後，021 的檢查照樣通過，可是這些檔案要經 agent 轉送。改成比對 CHECK 與 policy 條件的文字，023 的 CHECK 也一樣。
+      - **探測：** 用改過的套用檔，在只套用到 019 的資料庫套用後跑檢查。下列 4 種都失敗——
+        - policy 改成 `true`；
+        - delta 的上下限放寬；
+        - event_key 的規則放寬；
+        - 函式註解改了一個字。
+      - CRLF 換行的版本通過，因為 md5 先拿掉 CR。023 的 CHECK 多一個值也會失敗。
+      - **P3：**
+        - README 補了「步驟 3 失敗時」：套用已經生效，以及哪些情況重送能修。
+        - MCP 確認的說法改成「如果你的 app 會詢問」。
+        - `'ccfp'` 排除 `n`：PG18 起 NOT NULL 也記在 `pg_constraint`，production 現在是 17.6。
+    - **#424 複審的 P3：** 去掉空白與括號時，字串常數裡的也會一起被拿掉。所以 event_key 的規則改成 `{1, 20}`，021 的檢查照樣通過，可是這個規則本身無效，之後每一次寫入都會失敗。023 的 `'good '`、`'(tired)'` 也一樣。
+      - **修法：** 另外要求原文裡有完全相同的字串常數。檢查開頭以 `set_config('search_path', '', true)` 清空 search_path：review 用 `auth, public` 探測時，policy 會印成 `uid()`，造成誤報。
+      - **探測：** 下列 3 種都失敗——
+        - `{1, 20}`；
+        - event_key 加了 `() `；
+        - 023 的 `'good '` 與 `'(tired)'`。
+      - 正確的套用在 `search_path = auth, public` 下，021 與 023 的檢查都通過。
+    - **#424 Codex review（P2）：** 主鍵只確認存在。所以 `PRIMARY KEY (user_id, event_key)` 送成 `(user_id)`，021 的檢查照樣通過。之後 `apply_xp_events` 的 `ON CONFLICT ON CONSTRAINT xp_events_pkey DO NOTHING` 會把同一人第一筆之後的事件都當成重複，XP 會悄悄消失。
+      - **修法：** 主鍵與外鍵改成比對名稱與完整定義，另外確認 `xp_events` 只有主鍵的索引、沒有自訂 trigger。
+      - **探測：** 下列 4 種都失敗——
+        - 主鍵少 `event_key`；
+        - 外鍵少 `ON DELETE CASCADE`；
+        - 多一個 unique index；
+        - 多一個改 delta 的 trigger。
+      - **極限：** 送出時多出來、動到別的表的敘述看不到，已寫進 README 的極限。
+    - **#424 第四輪 review（P3 2）與自查：** 下列三類改動，檢查都照樣通過，但會讓 XP 悄悄消失或 RPC 失敗。現在都會失敗。
+      - **rule：** `xp_events` 上的 `ON INSERT DO INSTEAD NOTHING` rule 會讓 `ON CONFLICT … DO NOTHING` 不報錯也不寫入。現在要求沒有 rule。
+      - **參數名稱與回傳欄位：** md5 只涵蓋函式本文，所以改了也照樣通過。
+        - 參數改名時，PostgREST 回 `PGRST202`，client 會悄悄退回 021 以前的做法；
+        - 回傳欄位改名時，`result.applied` 讀到 undefined。
+        - 現在比對 `pg_get_function_arguments` 與 `pg_get_function_result`，以及語言、VOLATILE、不是 STRICT。
+      - **`created_at` 的預設值（自查）：** `apply_xp_events` 寫入時不帶 `created_at`，預設值沒了每次寫入都會失敗。欄位比對加上預設值。
+      - **探測：** 下列 5 種都失敗——
+        - 多一個 rule；
+        - 沒有預設值；
+        - 參數改名；
+        - 回傳欄位改名；
+        - 加上 STRICT。
+      - **不查擁有者：** 由執行套用的角色決定，不會因為轉送改字而變，不對時也會直接報錯。
+    - **改壞確認（unit 測試）：** 下列 6 種都失敗——
+      - migration 改了沒有重新產生；
+      - 測試改了沒有重新產生；
+      - 套用檔結尾改成 rollback；
+      - 檢查的訊息沒有編號；
+      - 檢查檔有反斜線；
+      - `production.test.sql` 少跑一份。
 
 - [x] **BUG-266 + TEST-208** 延後的 P3（2026-12-21；使用者：「做延後的 P3」；v1.42.98）
   - BUG-266（#422 獨立 review 的 P3-3）：HW-112E 一頁一頁列出雲端資料夾（依名稱、offset 每頁 100 張），列到一半時另一台裝置刪掉排在前面的照片，下一頁就跳過一張。漏掉的若是成就照片的選擇，選擇會被誤清，而且記錄記下之後不會再比對；本機也有那張時，本機那份也被刪（雲端還在）。
