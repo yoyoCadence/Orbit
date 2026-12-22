@@ -352,7 +352,8 @@
     - `NNN-3-check.sql`：手寫，只讀，一個 DO 區塊，不對就以 `NNN：` 開頭的訊息報錯。
       - 020：`tasks.s_since` 是可為 NULL、沒有預設值的 `date`。
       - 021：
-        - `xp_events` 的欄位、主鍵與外鍵（ON DELETE CASCADE）的完整定義、兩個 CHECK 的內容，只有主鍵的索引、沒有 trigger；
+        - `xp_events` 的欄位與預設值、主鍵與外鍵（ON DELETE CASCADE）的完整定義、兩個 CHECK 的內容，只有主鍵的索引、沒有 trigger 或 rule；
+        - `apply_xp_events` 的參數名稱、回傳欄位、語言（plpgsql）、VOLATILE、不是 STRICT；
         - RLS 開著，只有 `xp_events_select_own`（SELECT，authenticated，條件是本人）；
         - anon 沒有任何權限，authenticated 只有 SELECT；
         - `apply_xp_events(uuid, jsonb)` 只有一個，是 SECURITY DEFINER，`search_path=""`；
@@ -419,6 +420,20 @@
         - 多一個 unique index；
         - 多一個改 delta 的 trigger。
       - **極限：** 送出時多出來、動到別的表的敘述看不到，已寫進 README 的極限。
+    - **#424 第四輪 review（P3 2）與自查：** 下列三類改動，檢查都照樣通過，但會讓 XP 悄悄消失或 RPC 失敗。現在都會失敗。
+      - **rule：** `xp_events` 上的 `ON INSERT DO INSTEAD NOTHING` rule 會讓 `ON CONFLICT … DO NOTHING` 不報錯也不寫入。現在要求沒有 rule。
+      - **參數名稱與回傳欄位：** md5 只涵蓋函式本文，所以改了也照樣通過。
+        - 參數改名時，PostgREST 回 `PGRST202`，client 會悄悄退回 021 以前的做法；
+        - 回傳欄位改名時，`result.applied` 讀到 undefined。
+        - 現在比對 `pg_get_function_arguments` 與 `pg_get_function_result`，以及語言、VOLATILE、不是 STRICT。
+      - **`created_at` 的預設值（自查）：** `apply_xp_events` 寫入時不帶 `created_at`，預設值沒了每次寫入都會失敗。欄位比對加上預設值。
+      - **探測：** 下列 5 種都失敗——
+        - 多一個 rule；
+        - 沒有預設值；
+        - 參數改名；
+        - 回傳欄位改名；
+        - 加上 STRICT。
+      - **不查擁有者：** 由執行套用的角色決定，不會因為轉送改字而變，不對時也會直接報錯。
     - **改壞確認（unit 測試）：** 下列 6 種都失敗——
       - migration 改了沒有重新產生；
       - 測試改了沒有重新產生；

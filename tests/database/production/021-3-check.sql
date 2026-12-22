@@ -17,14 +17,17 @@ begin
     raise exception '021：public.xp_events 不存在';
   end if;
 
-  -- 帳本的欄位、主鍵、外鍵、兩個 CHECK、索引與 trigger。CHECK 與 policy 的條件以 pg_get_constraintdef／pg_policies
+  -- 帳本的欄位與預設值、主鍵、外鍵、兩個 CHECK、索引、trigger 與 rule。CHECK 與 policy 的條件以 pg_get_constraintdef／pg_policies
   -- 的文字去掉空白與括號再比（各版本加括號的方式可能不同）；內容被改過就會不同（#424 review）。
+  -- apply_xp_events 寫入時不帶 created_at，靠它的預設值（#424 review）
   select string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
-           || case when a.attnotnull then ' not null' else '' end, ', ' order by a.attnum)
+           || case when a.attnotnull then ' not null' else '' end
+           || coalesce(' default ' || pg_get_expr(d.adbin, d.adrelid), ''), ', ' order by a.attnum)
     into v
   from pg_attribute a
+  left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
   where a.attrelid = t and a.attnum > 0 and not a.attisdropped;
-  if v is distinct from 'user_id uuid not null, event_key text not null, delta integer not null, created_at timestamp with time zone not null' then
+  if v is distinct from 'user_id uuid not null, event_key text not null, delta integer not null, created_at timestamp with time zone not null default now()' then
     raise exception '021：xp_events 的欄位不對：%', v;
   end if;
   select string_agg(c.contype::text, '' order by c.contype) into v
@@ -48,6 +51,11 @@ begin
   select count(*) into n from pg_trigger g where g.tgrelid = t and not g.tgisinternal;
   if n <> 0 then
     raise exception '021：xp_events 不應有 trigger，實際有 % 個', n;
+  end if;
+  -- rule 也一樣：ON INSERT DO INSTEAD NOTHING 會讓 ON CONFLICT 的寫入不報錯也不寫（#424 review）
+  select count(*) into n from pg_rewrite r where r.ev_class = t;
+  if n <> 0 then
+    raise exception '021：xp_events 不應有 rule，實際有 % 個', n;
   end if;
   -- 字串常數裡的空白與括號也會被拿掉，所以另外要求原文裡有完全相同的常數。
   select pg_get_constraintdef(c.oid) into d
@@ -96,6 +104,17 @@ begin
   end if;
   if not (select p.prosecdef from pg_proc p where p.oid = f) then
     raise exception '021：apply_xp_events 應是 SECURITY DEFINER';
+  end if;
+  -- 參數名稱與回傳欄位：client 以名稱呼叫、以名稱讀結果，md5 只涵蓋本文（#424 review）。
+  -- 參數改名時 PostgREST 找不到函式，client 會悄悄退回舊做法；回傳欄位改名時讀到 undefined。
+  v := pg_get_function_arguments(f) || ' | ' || translate(pg_get_function_result(f), ' ()', '');
+  if v is distinct from 'expected_owner uuid, events jsonb | TABLEtotal_xpinteger,appliedinteger,duplicatesinteger,rejectedinteger' then
+    raise exception '021：apply_xp_events 的參數或回傳欄位與 repo 不同：%', v;
+  end if;
+  select l.lanname || ' ' || p.provolatile::text || ' ' || p.proisstrict::text into v
+  from pg_proc p join pg_language l on l.oid = p.prolang where p.oid = f;
+  if v is distinct from 'plpgsql v false' then
+    raise exception '021：apply_xp_events 應是 plpgsql、VOLATILE、不是 STRICT，實際是 %', v;
   end if;
   select array_to_string(p.proconfig, ',') into v from pg_proc p where p.oid = f;
   if v is distinct from 'search_path=""' then
