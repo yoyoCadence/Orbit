@@ -5,7 +5,7 @@
 import { state }   from './state.js';
 import { storage, db } from './storage.js';
 import { calcDailyStats, processStreakForDate } from './engine.js';
-import { deriveCurrentEnergy, morningBaseEnergy } from './energyFromSessions.js';
+import { deriveCurrentEnergy, morningBaseEnergy, morningStateOf } from './energyFromSessions.js';
 import { effectiveToday, escHtml } from './utils.js';
 import { renderPage, currentHash } from './router.js';
 import { showToast, showXPFloat } from './ui/feedback.js';
@@ -58,19 +58,33 @@ export function clearDayCycleModals() {
 
 // ─── Energy reset ────────────────────────────────────────────────────────────
 
-/** Reset energy if we're on a new day. If morningState provided, set energy accordingly. */
+/**
+ * Reset energy if we're on a new day. If morningState provided, set energy accordingly.
+ *
+ * BUG-262C: the answer goes into the energy with the day it answers
+ * (`morningStateOn`), so the row carries today's reset and its answer in one
+ * write. The morning modal's answer is the only caller; a new reset path must
+ * set them too, or `morningStateOf` falls back to the profile's answer.
+ *
+ * @returns {boolean} whether it reset (and stored) the energy
+ */
 export function resetEnergyIfNewDay(morningState) {
   const todayStr = eToday();
-  if (state.energy.lastResetDate === todayStr) return;
+  if (state.energy.lastResetDate === todayStr) return false;
 
-  const ms = morningState || state.user?.morningState || 'normal';
+  const ms = morningState || morningStateOf(state.energy, state.user) || 'normal';
   state.energy.currentEnergy = morningBaseEnergy(ms);
   state.energy.maxEnergy = 100;
   state.energy.lastResetDate = todayStr;
+  if (morningState) {
+    state.energy.morningState = morningState;
+    state.energy.morningStateOn = todayStr;
+  }
   // BUG-257: today's sessions so far count too (another device may have
   // done some before this one is asked).
   state.energy.currentEnergy = deriveCurrentEnergy(state.energy, storage.getSessions(), ms);
   storage.saveEnergy(state.energy, state.user?.id ?? null);
+  return true;
 }
 
 /**
@@ -78,11 +92,16 @@ export function resetEnergyIfNewDay(morningState) {
  * reset above did nothing, because a pull brought another device's reset for
  * today while the modal was open. Without this the energy stayed on the base
  * the other device's (or an older) `morning_state` gave until the next session.
+ *
+ * BUG-262C: the answer goes into today's energy, which is stored whether its
+ * number changed or not: the answer reaches the server (and the other
+ * devices) only with the row.
  */
-function rebaseEnergyOnMorningAnswer(morningState) {
+function answerOnTodaysEnergy(morningState) {
+  state.energy.morningState = morningState;
+  state.energy.morningStateOn = state.energy.lastResetDate;
   const derived = deriveCurrentEnergy(state.energy, storage.getSessions(), morningState);
-  if (derived === null || derived === state.energy.currentEnergy) return;
-  state.energy.currentEnergy = derived;
+  if (derived !== null) state.energy.currentEnergy = derived;
   storage.saveEnergy(state.energy, state.user?.id ?? null);
 }
 
@@ -417,8 +436,7 @@ export function showMorningModal() {
         state.user.morningState = ms;
         // BUG-261: marked as the answer, so a pull running now keeps it.
         savedUser = storage.saveUser(state.user, state.user?.id ?? null, { morningAnswer: true });
-        resetEnergyIfNewDay(ms);
-        rebaseEnergyOnMorningAnswer(ms);
+        if (!resetEnergyIfNewDay(ms)) answerOnTodaysEnergy(ms);
       } catch (err) {
         console.error('Morning state could not be applied:', err);
         // BUG-259 (#407 review): no setting changes it; asked again on the next

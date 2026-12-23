@@ -18,11 +18,6 @@
   - 條件：023 已在 production 套用（BUG-262A），且擁有者確認所有裝置都已更新到 BUG-262C 之後的版本。之前不能做：1.42.92～1.42.95 以個人資料的 `morning_state` 為基準。
   - 範圍：不再讀、也不再上傳個人資料的 `morning_state`；刪掉 `holdsTodaysMorningState`、`_resetDateSavedHere`、回答紀錄（`markMorningAnswerSavedHere`、`morningAnswerSince`）、`saveUser` 的 `morningAnswer` 選項與只測它們的測試。
 
-- [ ] **BUG-262C** 早晨的回答隨精力那一列上傳，基準從精力那一列讀（[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.2～4.4、8 節；**BUG-262A 之後才做**，#411 review）
-  - 回答時精力帶回答與今天的日期、一定存；上傳時沒有日期就兩欄都不送（不送 NULL）；023 還沒套用時（PGRST204）不帶它們重送一次、該次開啟不再送；`morningStateOf()` 在日期等於 `last_reset_date` 時取精力的，否則退回個人資料（現在的行為）。個人資料照舊上傳 `morning_state`、閘門照舊（過渡期）。
-  - 升版、CHANGELOG；兩台裝置的 e2e。
-  - 不在 023 套用之前上線：只會讓每次開啟多一次 PGRST204 的退路，沒有收益。實作時要確認的三件事見提案第 9 節（單一物件的 upsert、單一物件帶不存在的欄位時 PostgREST 的錯誤、`morningStateOn` 是合法日期）。
-
 - [ ] **BUG-258** `energy.last_reset_date` 仍以整列上傳，較舊的裝置會把它寫回昨天（BUG-257 提案第 6 節；P3，另案評估、不排入）
   - 結果：那台（或拉到它的）再問一次早晨視窗，與 BUG-257 之前相同；精力本身由 session 推算，不受影響。
   - 可能的做法：上傳改成條件更新（`update … where last_reset_date is null or last_reset_date <= 這台的`），不改 schema；舊版 client 仍會寫回。
@@ -201,7 +196,7 @@
   - 只在 `energy` 新增兩個可為 NULL、沒有預設值的欄位（`morning_state` 有 CHECK），不加 trigger、不改 policy 與權限，可重複執行；與 020～022 沒有依賴，誰先套都可以。先乾跑：把 `tests/database/dry-run.sh tests/database/bug262.test.sql` 印出的 SQL 整段貼到 SQL Editor 執行（＝`begin; set local lock_timeout = '5s';` ＋ 023 ＋ 該測試第 0 節到最後一行 `rollback;` 之前 ＋ `rollback;`；CI 每次都在只套用 023 之前的 migration 的資料庫上跑這段，確認成功、不留下變更，TEST-205），成功的樣子是沒有錯誤。通過後正式套用時也先 `set lock_timeout = '5s'`（`ALTER TABLE` 要等排在前面的查詢，等待期間擋住精力的讀寫；逾時就失敗，稍後再試）。
     - **套用檔（DOC-205）**：`tests/database/production/023-1-dry-run.sql`、`023-2-apply.sql`、`023-3-check.sql`，步驟與給有 Supabase MCP 的 agent 的指示見該資料夾的 `README.md`。上面的乾跑寫法仍然成立，這三份就是照它產生的。
   - 套用後檢查：`select column_name from information_schema.columns where table_schema = 'public' and table_name = 'energy' and column_name like 'morning_state%';` 有兩列。回滾：`tests/database/bug262.rollback.sql`（需另行核准；client 會回到 PGRST204 的退路）。
-  - 不套用的話：BUG-262C 與 BUG-262R 都不做，提案第 2 節的 1～4 留著（窄、只影響顯示）。現在已停止為這一類補推斷（BUG-263，提案第 7 節第 11 點）。
+  - 不套用的話：BUG-262C（已實作在 #425，見 In Progress）不合併、BUG-262R 不做，提案第 2 節的 1～4 留著（窄、只影響顯示）。現在已停止為這一類補推斷（BUG-263，提案第 7 節第 11 點）。
 
 - [ ] **HW-112D** 佐證照片：擁有者驗收與後續評估（HW-112C1／C2a／C2b 已完成，見 Done）
   - 留下的 P3（#257 審查，不急）：(1) ~~永遠上傳不了的照片會讓「檢查同步」一直說還有照片沒上傳~~ 已於 #261 完成（v1.41.26，擁有者 2026-11-19 同意，見 Done 的 HW-112D (a)）；(2) ~~`storage.saveSessions()` 不檢查擁有者~~ 已於 #262 完成（v1.41.27，見 Done 的 HW-112D (b)）。
@@ -336,6 +331,12 @@
 ---
 
 ## In Progress
+
+- [ ] **BUG-262C** 早晨的回答隨精力那一列上傳，基準從精力那一列讀（[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.2～4.4、8 節）
+  - **實作在 [#425](https://github.com/yoyoCadence/Orbit/pull/425)（v1.42.99），等 BUG-262A 才合併：** 023 套用之前不合併（合併就部署；之前上線只會讓每次開啟多一次 PGRST204 的退路，沒有收益，#411 review）。2026-12-23 擁有者暫不套用，使用者要 agent 先做別的，照 PRO-014C 的前例先實作、審完、不合併。
+  - 合併的步驟：擁有者套用 023 並跑過 `tests/database/production/023-3-check.sql` 之後，把 main merge 進 #425 的分支（衝突照常解；版本號要改成當時的下一號，CHANGELOG 跟著移），CI 通過再合併。之後做 BUG-262R 的條件之一（所有裝置更新到 1.42.99 之後）從合併那天開始算。
+  - 內容：回答時精力帶回答與今天的日期、一定存；上傳兩欄一起送或都不送（不送 NULL），只送回答這一列重置日、CHECK 接受的狀態與存在的日期（和讀取同一個條件，#425 review：不把舊版重置過的列留下的較早一天的回答送回去）；023 還沒套用時（PGRST204，訊息含 `'morning_state`）不帶它們重送一次、該次開啟不再送；`morningStateOf()` 在日期等於 `last_reset_date` 時取精力的，否則退回個人資料。個人資料照舊上傳 `morning_state`、閘門照舊（過渡期）。
+  - 提案第 9 節要確認的三件事已在本機 PostgREST 12.2.8、13.0.0 確認（結果記在提案第 9 節）。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance
   - In progress: establish a reproducible browser acceptance baseline and evidence matrix for responsive viewports, 200% zoom, keyboard flow, reduced motion, route/runtime lifecycle, privacy-safe local telemetry, and simulated performance. Real iOS／Android／standalone PWA measurements and two-account verification remain explicit human-device gates.

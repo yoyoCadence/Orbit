@@ -126,7 +126,12 @@ describe('showMorningModal', () => {
     showMorningModal();
     clickState('tired');
 
-    expect(state.energy).toEqual({ currentEnergy: 60, maxEnergy: 100, lastResetDate: TODAY });
+    expect(state.energy).toEqual({
+      currentEnergy: 60, maxEnergy: 100, lastResetDate: TODAY,
+      // BUG-262C: the answer, with the day it answers, rides the energy row.
+      morningState: 'tired', morningStateOn: TODAY,
+    });
+    expect(storageMock.saveEnergy).toHaveBeenCalledTimes(1);
     expect(storageMock.saveEnergy).toHaveBeenCalledWith(state.energy, 'u1');
   });
 
@@ -144,13 +149,17 @@ describe('showMorningModal', () => {
     clickState('tired');
 
     expect(state.user.morningState).toBe('tired');
-    expect(state.energy).toEqual({ currentEnergy: 60, maxEnergy: 100, lastResetDate: TODAY });
+    expect(state.energy).toEqual({
+      currentEnergy: 60, maxEnergy: 100, lastResetDate: TODAY, morningState: 'tired', morningStateOn: TODAY,
+    });
     expect(storageMock.saveEnergy).toHaveBeenCalledTimes(1);
     expect(storageMock.saveEnergy).toHaveBeenCalledWith(state.energy, 'u1');
     expect(updateHeaderMock).toHaveBeenCalled();
   });
 
-  it('BUG-257: an answer that leaves today\'s energy as it is stores nothing more', () => {
+  it('BUG-262C: an answer that leaves today\'s number as it is still stores the energy, which carries the answer', () => {
+    // Before BUG-262C nothing was stored here (BUG-257): the answer went up
+    // with the profile only. Now it reaches the server with the energy row.
     state.user.morningState = 'good';
     state.energy = { currentEnergy: 85, maxEnergy: 100, lastResetDate: TODAY };
     storageMock.getSessions.mockReturnValue([
@@ -159,13 +168,31 @@ describe('showMorningModal', () => {
     showMorningModal();
     clickState('good');
 
-    expect(state.energy.currentEnergy).toBe(85);
-    expect(storageMock.saveEnergy).not.toHaveBeenCalled();
-    // A new day here: the reset stores it once, the rebase finds nothing to change.
-    state.energy = { currentEnergy: 40, maxEnergy: 100, lastResetDate: YESTERDAY };
+    expect(state.energy).toEqual({
+      currentEnergy: 85, maxEnergy: 100, lastResetDate: TODAY, morningState: 'good', morningStateOn: TODAY,
+    });
+    expect(storageMock.saveEnergy).toHaveBeenCalledTimes(1);
+    expect(storageMock.saveEnergy).toHaveBeenCalledWith(state.energy, 'u1');
+    // A new day here: the reset stores it, once, with the answer.
+    storageMock.saveEnergy.mockClear();
+    state.energy = { currentEnergy: 40, maxEnergy: 100, lastResetDate: YESTERDAY, morningState: 'tired', morningStateOn: YESTERDAY };
     showMorningModal();
     clickState('good');
-    expect(state.energy).toEqual({ currentEnergy: 85, maxEnergy: 100, lastResetDate: TODAY });
+    expect(state.energy).toEqual({
+      currentEnergy: 85, maxEnergy: 100, lastResetDate: TODAY, morningState: 'good', morningStateOn: TODAY,
+    });
+    expect(storageMock.saveEnergy).toHaveBeenCalledTimes(1);
+  });
+
+  it('BUG-262C: answered over a row another device reset and answered today, this answer replaces both on the row', () => {
+    state.user.morningState = 'normal';
+    state.energy = { currentEnergy: 100, maxEnergy: 100, lastResetDate: TODAY, morningState: 'good', morningStateOn: TODAY };
+    showMorningModal();
+    clickState('tired');
+
+    expect(state.energy).toEqual({
+      currentEnergy: 75, maxEnergy: 100, lastResetDate: TODAY, morningState: 'tired', morningStateOn: TODAY,
+    });
     expect(storageMock.saveEnergy).toHaveBeenCalledTimes(1);
   });
 

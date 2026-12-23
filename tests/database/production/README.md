@@ -76,6 +76,7 @@ Supabase Dashboard → Orbit 的專案 → SQL Editor → New query，把檔案�
   - 在 `tests/database/production.test.sql` 拿掉它的那一段。
   - 在 `tests/unit/databaseProductionFiles.test.js` 的清單拿掉它的編號。
   - 這些可以交給 repo 的 agent 做。
+- **023 之後還要合併 [#425](https://github.com/yoyoCadence/Orbit/pull/425)（BUG-262C）：** 用到 023 的 client。它刻意等 023 套用後才合併，步驟在 `tasks.md` In Progress 的 BUG-262C（把 main merge 進它的分支、改成當時的下一個版本號、CI 通過再合併）。
 - **回滾需要另行核准：**
   - 021：`tests/database/bug207.rollback.sql`。
   - 023：`tests/database/bug262.rollback.sql`（client 會回到 PGRST204 的退路）。

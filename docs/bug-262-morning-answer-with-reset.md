@@ -74,8 +74,8 @@ ALTER TABLE energy ADD COLUMN IF NOT EXISTS morning_state_on date;
 - **早晨視窗回答時**：重置之後設 `state.energy.morningState = 回答`、`morningStateOn = state.energy.lastResetDate`（今天），並且**一定**存精力。現在的 `rebaseEnergyOnMorningAnswer` 只在數字不同時才存。
   - `resetEnergyIfNewDay` 只有早晨視窗呼叫，所以每一次今天的重置都帶著回答。
 - **上傳**：
-  - 這台的精力有 `morningStateOn` 時，兩欄一起送。
-  - 沒有時（更新之前存的，或從還沒有這兩欄的 server 拉到的），兩欄都不送，server 保留原本的。不送 NULL：送了會清掉另一台今天的回答。
+  - 這台的精力帶著回答它自己重置日的回答時（`morningStateOn` 等於 `lastResetDate`，值是 server 接受的），兩欄一起送。條件和 4.3 讀取用的是同一個（`morningAnswerOf`）：只送這台自己採用的回答。
+  - 沒有時（更新之前存的、從還沒有這兩欄的 server 拉到的，或回答的是較早的一天：舊版 client 今天重置過的列，留著昨天的回答），兩欄都不送，server 保留原本的。不送 NULL：送了會清掉另一台今天的回答。較早一天的回答也不送：送了會蓋掉另一台今天的回答（#425 review）。
 - **個人資料**：照舊上傳 `morning_state`，BUG-259～261 的閘門照舊。過渡期的舊版 client 以它為基準。
 - **023 還沒套用時**：PostgREST 拒絕寫入不存在的欄位（PGRST204，訊息含 `'morning_state`）。照 BUG-128 的做法，不帶這兩欄重送一次，這次開啟之後不再送。
 
@@ -178,7 +178,7 @@ morningStateOf(energy, user) →
   - 023 可重複執行。
 - **C**（單元與整合）：
   - `morningStateOf`：一致時取精力的；日期不同、沒有日期、不合法的值時退回 user。
-  - 上傳：有 `morningStateOn` 時兩欄都送；沒有時都不送（不送 NULL）；PGRST204 時不帶這兩欄重送一次，該次開啟不再送；其他錯誤照舊丟出。
+  - 上傳：精力帶著回答它自己重置日的回答（`morningStateOn` 等於 `lastResetDate`）時兩欄都送；沒有、或回答的是較早一天時都不送（不送 NULL，#425 review）；PGRST204 時不帶這兩欄重送一次，該次開啟不再送；其他錯誤照舊丟出。
   - 早晨視窗：重置之後精力帶回答與今天的日期，並且一定存（重置已做過、數字相同時也存）。
   - 拉取：
     - 拉到一致的回答時，三個讀取都用它，即使個人資料是別的值。
@@ -195,5 +195,9 @@ morningStateOf(energy, user) →
 - **BUG-262S**：`pwa/db/023_energy_morning_state.sql` 與 `tests/database/bug262.test.sql`。migration 屬高風險變更，PR 說明風險，production 由擁有者套用。不升版（沒有 app 改變）。
 - **BUG-262C**：BUG-262A 之後才做。第 4.2～4.4 節與第 8 節的 client 測試；升版、CHANGELOG。
   - 實作時要確認（#411 review）：精力的 upsert 維持單一物件（supabase-js 只對陣列加 `columns=`，「不送」要靠欄位真的不在 payload 裡）；單一物件帶不存在的欄位時 PostgREST 回的錯誤碼與訊息，BUG-128 驗證的是 `columns=` 的路徑，要另外確認，否則 023 套用前的精力上傳可能一直失敗；上傳條件檢查 `morningStateOn` 是合法日期，不只是有沒有值。
+  - 2026-12-23 確認的結果（BUG-262C PR）：本機 PostgreSQL 套用 001～022，PostgREST 12.2.8 與 13.0.0，用 app 內附的 `pwa/vendor/supabase.js` 照 `upsertEnergy` 的寫法送單一物件：
+    - 請求是 `POST /energy?on_conflict=user_id`，沒有 `columns=`。
+    - 023 之前，帶 `morning_state`（只帶它，或兩欄都帶）：`PGRST204`，訊息 `Could not find the 'morning_state' column of 'energy' in the schema cache`，整列沒有寫入；不帶時照常寫入。所以退路以 `PGRST204` 加上訊息含 `'morning_state` 判斷（兩欄的名稱都以它開頭），和 BUG-128 相同的做法在這個路徑一樣成立。
+    - 套用 023 之後：兩欄寫入；之後不帶它們的 upsert（舊版 client）不動它們；`morning_state` 不是三個值之一時 `23514`，整列被拒絕（所以上傳前先檢查值與日期，不合法就兩欄都不送）。
 - **BUG-262A**（擁有者）：在 production 套用 023；乾跑是 `tests/database/dry-run.sh tests/database/bug262.test.sql` 印出的 SQL（TEST-205）。
 - **BUG-262R**：第 5 節的條件成立之後，移除 BUG-259～261 的推斷與個人資料 `morning_state` 的上傳。

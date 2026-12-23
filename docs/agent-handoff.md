@@ -335,7 +335,7 @@
   - `022_drop_leaderboard_view.sql`（PRO-014E3A，另行核准）
   - `023_energy_morning_state.sql`（BUG-262A）
 
-  020、021 的 client（BUG-128、BUG-207C）在 migration 不存在時退回舊的寫法，套用前後都能同步，套用後才生效。022 只移除 v1.41.18 之前的舊版 app 才讀的 view。023 目前沒有 client 使用，BUG-262C 等它套用後才做。每一個的乾跑都是一個指令：`tests/database/dry-run.sh tests/database/<測試檔>.sql` 印出的 SQL 整段貼到 SQL Editor（TEST-205）。步驟、套用後檢查與回滾在 `tasks.md` 的同名項目。這是目前最大的瓶頸：BUG-128、BUG-207、PRO-014E3 與早晨回答的結構解法（BUG-262 的方案 D）都要等這一步才生效。
+  020、021 的 client（BUG-128、BUG-207C）在 migration 不存在時退回舊的寫法，套用前後都能同步，套用後才生效。022 只移除 v1.41.18 之前的舊版 app 才讀的 view。023 的 client（BUG-262C）已實作在 [#425](https://github.com/yoyoCadence/Orbit/pull/425)，**刻意不合併**，等 023 套用後才合併（合併的步驟在 `tasks.md` In Progress 的 BUG-262C）；接手的 agent 不要因為 CI 與 review 都過了就合併它。每一個的乾跑都是一個指令：`tests/database/dry-run.sh tests/database/<測試檔>.sql` 印出的 SQL 整段貼到 SQL Editor（TEST-205）。步驟、套用後檢查與回滾在 `tasks.md` 的同名項目。這是目前最大的瓶頸：BUG-128、BUG-207、PRO-014E3 與早晨回答的結構解法（BUG-262 的方案 D）都要等這一步才生效。
 - **PRO-014P＋BUG-115：完成**（#221，v1.41.5）。換日的 Pro 效果在狀態不明時記成待補做（`pwa/js/proRollover.js`），refresh 後補做；暫時性失敗不刪 snapshot；保護卡 offer 屬於寫入它的帳號。下一個 PRO-014 項目是 `PRO-014L`。
   - 查證過的事，之後不要再假設：`pwa/vendor/supabase.js` 的 `rpc()` 遇到網路失敗或逾時**不會 throw**，回傳 `{ error, status: 0 }`；cached-user 啟動時換日先於 refresh，漏一天時 snapshot 幾乎一定超過 24 小時。
   - 新的 named export 一律放在新模組（INFRA-105）；`proRollover.js` 已在 SHELL。

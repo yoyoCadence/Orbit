@@ -13,7 +13,7 @@ import {
 } from './engine.js';
 import { getLevelInfo, getDisplayTitle } from './leveling.js';
 import { uid } from './utils.js';
-import { deriveCurrentEnergy } from './energyFromSessions.js';
+import { deriveCurrentEnergy, morningStateOf } from './energyFromSessions.js';
 import { eToday } from './dayCycle.js';
 import { renderPage, currentHash } from './router.js';
 import { showToast, showXPFloat, showLevelUp } from './ui/feedback.js';
@@ -206,7 +206,7 @@ function sessionsForEnergy({ added = null, removedId = null } = {}) {
   return sessions;
 }
 
-const energyOf = sessions => deriveCurrentEnergy(state.energy, sessions, state.user?.morningState);
+const energyOf = sessions => deriveCurrentEnergy(state.energy, sessions, morningStateOf(state.energy, state.user));   // BUG-262C
 
 export function commitSession(session) {
   if (!session?.id || state.sessions.some(existing => existing.id === session.id)) {
