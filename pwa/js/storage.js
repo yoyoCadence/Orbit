@@ -2123,7 +2123,8 @@ const SESSION_FIELDS = [
 
 // BUG-262C: the morning answer and the day it answers (migration 023). Read
 // as null where the server has no answer, or no such column yet. Written as a
-// pair or not at all (`morningAnswerOf`); `upsertEnergy` leaves both out then.
+// pair, only when it answers this energy's reset, or not at all
+// (`morningAnswerOf`); `upsertEnergy` leaves both out then.
 const ENERGY_FIELDS = [
   ['currentEnergy',  'current_energy',   e => e.current_energy,          en => en.currentEnergy],
   ['maxEnergy',      'max_energy',       e => e.max_energy,              en => en.maxEnergy],
@@ -3222,8 +3223,9 @@ export const db = {
     if (!session) return false;
     if (expectedOwnerId && session.user.id !== expectedOwnerId) return false;
     const row = { user_id: expectedOwnerId || session.user.id, ...toRow(ENERGY_FIELDS, energy) };
-    // BUG-262C: the answer goes as a pair, or not at all; never NULL, which
-    // would clear the answer another device stored with today's reset.
+    // BUG-262C: the answer goes as a pair, or not at all (`morningAnswerOf`):
+    // never NULL, which would clear the answer another device stored with
+    // today's reset, nor an earlier day's over it (#425 review).
     // Whether it goes is decided when sent, as in `upsertTasks` (#332 review).
     const withAnswer = _energyHasMorningState && Boolean(row.morning_state && row.morning_state_on);
     let { error } = await supabase.from('energy').upsert(withAnswer ? row : withoutMorningState(row), { onConflict: 'user_id' });

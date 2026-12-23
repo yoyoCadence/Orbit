@@ -27,11 +27,17 @@ const isCalendarDate = value => {
 };
 
 /**
- * BUG-262C: the morning answer this energy carries (`morningState`, and the
- * day it answers, `morningStateOn`), when both are values the server takes:
- * one of the three states (023's CHECK) and a day that exists. Otherwise
- * null; then the row is sent without them, and the server keeps its own
- * (BUG-262 proposal §4.2: never NULL, which would clear another device's).
+ * BUG-262C: the morning answer this energy carries for its own reset: the
+ * state (`morningState`) and the day it answers (`morningStateOn`), when that
+ * day is the energy's `lastResetDate` and both are values the server takes
+ * (one of the three states, 023's CHECK; a day that exists). Otherwise null.
+ *
+ * The one rule for both sides: the base read here (`morningStateOf`) and what
+ * the energy row carries up. Without it the row goes without them and the
+ * server keeps its own (BUG-262 proposal §4.2): never NULL, which would clear
+ * another device's answer; nor an earlier day's answer, pulled from a row an
+ * older client reset today, over the answer another device gave for today
+ * (#425 review). This device does not read that one either.
  *
  * @returns {{ morningState: string, morningStateOn: string }|null}
  */
@@ -39,22 +45,20 @@ export function morningAnswerOf(energy) {
   const morningState = energy?.morningState;
   const morningStateOn = energy?.morningStateOn;
   if (typeof morningState !== 'string' || !Object.hasOwn(ENERGY_BY_MORNING_STATE, morningState)) return null;
-  if (!isCalendarDate(morningStateOn)) return null;
+  if (!isCalendarDate(morningStateOn) || morningStateOn !== energy.lastResetDate) return null;
   return { morningState, morningStateOn };
 }
 
 /**
  * BUG-262C: today's base (the morning answer) for this energy. The energy
- * row's answer when it answers that row's reset (`morningStateOn` is its
- * `lastResetDate`): both came in one write, so they agree whichever device
- * uploaded last. Otherwise the profile's (`user.morningState`), as before:
- * a row from before this version, one an older client reset (it leaves the
- * answer of an earlier day), or a server without 023.
- * See docs/bug-262-morning-answer-with-reset.md §4.3.
+ * row's answer for its own reset (`morningAnswerOf`): both came in one write,
+ * so they agree whichever device uploaded last. Otherwise the profile's
+ * (`user.morningState`), as before: a row from before this version, one an
+ * older client reset (it leaves the answer of an earlier day), or a server
+ * without 023. See docs/bug-262-morning-answer-with-reset.md §4.3.
  */
 export function morningStateOf(energy, user) {
-  const answer = morningAnswerOf(energy);
-  return answer && answer.morningStateOn === energy.lastResetDate ? answer.morningState : user?.morningState;
+  return morningAnswerOf(energy)?.morningState ?? user?.morningState;
 }
 
 // Completion order, the same on every device: a session read back from the

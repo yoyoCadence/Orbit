@@ -335,7 +335,7 @@
 - [ ] **BUG-262C** 早晨的回答隨精力那一列上傳，基準從精力那一列讀（[`docs/bug-262-morning-answer-with-reset.md`](docs/bug-262-morning-answer-with-reset.md) 第 4.2～4.4、8 節）
   - **實作在 [#425](https://github.com/yoyoCadence/Orbit/pull/425)（v1.42.99），等 BUG-262A 才合併：** 023 套用之前不合併（合併就部署；之前上線只會讓每次開啟多一次 PGRST204 的退路，沒有收益，#411 review）。2026-12-23 擁有者暫不套用，使用者要 agent 先做別的，照 PRO-014C 的前例先實作、審完、不合併。
   - 合併的步驟：擁有者套用 023 並跑過 `tests/database/production/023-3-check.sql` 之後，把 main merge 進 #425 的分支（衝突照常解；版本號要改成當時的下一號，CHANGELOG 跟著移），CI 通過再合併。之後做 BUG-262R 的條件之一（所有裝置更新到 1.42.99 之後）從合併那天開始算。
-  - 內容：回答時精力帶回答與今天的日期、一定存；上傳兩欄一起送或都不送（不送 NULL），只送 CHECK 接受的狀態與存在的日期；023 還沒套用時（PGRST204，訊息含 `'morning_state`）不帶它們重送一次、該次開啟不再送；`morningStateOf()` 在日期等於 `last_reset_date` 時取精力的，否則退回個人資料。個人資料照舊上傳 `morning_state`、閘門照舊（過渡期）。
+  - 內容：回答時精力帶回答與今天的日期、一定存；上傳兩欄一起送或都不送（不送 NULL），只送回答這一列重置日、CHECK 接受的狀態與存在的日期（和讀取同一個條件，#425 review：不把舊版重置過的列留下的較早一天的回答送回去）；023 還沒套用時（PGRST204，訊息含 `'morning_state`）不帶它們重送一次、該次開啟不再送；`morningStateOf()` 在日期等於 `last_reset_date` 時取精力的，否則退回個人資料。個人資料照舊上傳 `morning_state`、閘門照舊（過渡期）。
   - 提案第 9 節要確認的三件事已在本機 PostgREST 12.2.8、13.0.0 確認（結果記在提案第 9 節）。
 
 - [ ] **PS-243** Complete device performance, accessibility, and telemetry acceptance

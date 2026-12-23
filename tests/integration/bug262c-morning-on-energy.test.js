@@ -28,6 +28,7 @@ let db;
 const PREFIX = 'yoyo_';
 const OWNER = 'user-262c';
 const DAY = '2026-12-23';
+const YESTERDAY = '2026-12-22';
 const ENERGY_PENDING = `energySyncPending:${OWNER}`;
 const lsGet = key => { try { return JSON.parse(localStorage.getItem(PREFIX + key)); } catch { return null; } };
 const lsSet = (key, val) => localStorage.setItem(PREFIX + key, JSON.stringify(val));
@@ -145,6 +146,27 @@ describe('BUG-262C: the pull and the answer on the energy row', () => {
     expect(server.energy).toMatchObject({ current_energy: 75, morning_state: 'tired', morning_state_on: DAY });
     expect(lsGet('energy')).toEqual(answered('tired', 75));
     expect(lsGet(ENERGY_PENDING)).toBeNull();
+  });
+});
+
+describe('BUG-262C: an earlier day\'s answer on the row (#425 review)', () => {
+  it('pulled from a row an older client reset today, it is not sent back over another device\'s answer for today', async () => {
+    // An older client (no answer columns) reset today: the row keeps yesterday's answer.
+    server.energy = { ...server.energy, last_reset_date: DAY, morning_state: 'tired', morning_state_on: YESTERDAY };
+    await db.loadFromRemote(OWNER);
+    const cached = lsGet('energy');
+    expect(cached).toMatchObject({ lastResetDate: DAY, morningState: 'tired', morningStateOn: YESTERDAY });
+    // Another device on this version answers today.
+    server.energy = { ...server.energy, current_energy: 100, morning_state: 'good', morning_state_on: DAY };
+    // This device completes a session: its energy goes up whole.
+    server.energyWrites = [];
+    storage.saveEnergy({ ...cached, currentEnergy: 80 }, OWNER);
+    await flush();
+
+    expect(server.energyWrites).toHaveLength(1);
+    expect(server.energyWrites[0].row).not.toHaveProperty('morning_state');
+    expect(server.energyWrites[0].row).not.toHaveProperty('morning_state_on');
+    expect(server.energy).toMatchObject({ current_energy: 80, morning_state: 'good', morning_state_on: DAY });
   });
 });
 

@@ -27,34 +27,45 @@ const TODAY = '2026-12-23';
 const YESTERDAY = '2026-12-22';
 
 describe('morningAnswerOf: the answer the energy row may carry', () => {
-  it('both values, when the server takes them', () => {
-    expect(morningAnswerOf({ morningState: 'tired', morningStateOn: TODAY }))
-      .toEqual({ morningState: 'tired', morningStateOn: TODAY });
+  const on = (morningState, morningStateOn, lastResetDate = TODAY) => ({ lastResetDate, morningState, morningStateOn });
+
+  it('both values, when they answer the energy\'s own reset and the server takes them', () => {
+    expect(morningAnswerOf(on('tired', TODAY))).toEqual({ morningState: 'tired', morningStateOn: TODAY });
     for (const state of ['good', 'normal', 'tired']) {
-      expect(morningAnswerOf({ morningState: state, morningStateOn: TODAY })?.morningState).toBe(state);
+      expect(morningAnswerOf(on(state, TODAY))?.morningState).toBe(state);
     }
+    // An earlier day's reset with its own answer (the row an older device writes back, BUG-258).
+    expect(morningAnswerOf(on('good', YESTERDAY, YESTERDAY))).toEqual({ morningState: 'good', morningStateOn: YESTERDAY });
+  });
+
+  it('none when it answers another day than the energy\'s reset (#425 review: not sent over today\'s answer)', () => {
+    // An older client reset today and left yesterday's answer on the row.
+    expect(morningAnswerOf(on('tired', YESTERDAY))).toBeNull();
+    expect(morningAnswerOf(on('tired', TODAY, YESTERDAY))).toBeNull();
+    expect(morningAnswerOf(on('tired', TODAY, ''))).toBeNull();
+    expect(morningAnswerOf({ morningState: 'tired', morningStateOn: TODAY })).toBeNull();
   });
 
   it('none when either is missing (an energy stored before this version, or pulled from a server without 023)', () => {
-    expect(morningAnswerOf({ morningState: 'tired' })).toBeNull();
-    expect(morningAnswerOf({ morningStateOn: TODAY })).toBeNull();
-    expect(morningAnswerOf({ morningState: null, morningStateOn: null })).toBeNull();
-    expect(morningAnswerOf({})).toBeNull();
+    expect(morningAnswerOf({ lastResetDate: TODAY, morningState: 'tired' })).toBeNull();
+    expect(morningAnswerOf({ lastResetDate: TODAY, morningStateOn: TODAY })).toBeNull();
+    expect(morningAnswerOf(on(null, null))).toBeNull();
+    expect(morningAnswerOf({ lastResetDate: TODAY })).toBeNull();
     expect(morningAnswerOf(null)).toBeNull();
     expect(morningAnswerOf(undefined)).toBeNull();
   });
 
   it('none for a state 023\'s CHECK refuses: the whole row would be refused', () => {
     for (const state of ['great', '', 'Tired', 'toString', '__proto__', 42]) {
-      expect(morningAnswerOf({ morningState: state, morningStateOn: TODAY })).toBeNull();
+      expect(morningAnswerOf(on(state, TODAY))).toBeNull();
     }
   });
 
   it('none for a day that is not one (`date` refuses it, and the whole row with it)', () => {
     for (const day of ['2026-02-30', '2026-13-01', '2026-12-32', '2026-12-3', '20261223', '2026-12-23T00:00', '', 20261223]) {
-      expect(morningAnswerOf({ morningState: 'good', morningStateOn: day })).toBeNull();
+      expect(morningAnswerOf(on('good', day, day))).toBeNull();
     }
-    expect(morningAnswerOf({ morningState: 'good', morningStateOn: '2028-02-29' })).not.toBeNull();
+    expect(morningAnswerOf(on('good', '2028-02-29', '2028-02-29'))).not.toBeNull();
   });
 });
 
@@ -158,6 +169,8 @@ describe('upsertEnergy: the answer goes with the row', () => {
       { ...ENERGY, morningStateOn: undefined },
       { ...ENERGY, morningState: 'great' },
       { ...ENERGY, morningStateOn: '2026-02-30' },
+      // #425 review: an earlier day's answer, pulled from a row an older client reset today.
+      { ...ENERGY, morningStateOn: YESTERDAY },
     ];
     for (const energy of without) await db.upsertEnergy(energy, 'uid-1');
     expect(answers()).toEqual(without.map(() => '(none)'));

@@ -74,8 +74,8 @@ ALTER TABLE energy ADD COLUMN IF NOT EXISTS morning_state_on date;
 - **早晨視窗回答時**：重置之後設 `state.energy.morningState = 回答`、`morningStateOn = state.energy.lastResetDate`（今天），並且**一定**存精力。現在的 `rebaseEnergyOnMorningAnswer` 只在數字不同時才存。
   - `resetEnergyIfNewDay` 只有早晨視窗呼叫，所以每一次今天的重置都帶著回答。
 - **上傳**：
-  - 這台的精力有 `morningStateOn` 時，兩欄一起送。
-  - 沒有時（更新之前存的，或從還沒有這兩欄的 server 拉到的），兩欄都不送，server 保留原本的。不送 NULL：送了會清掉另一台今天的回答。
+  - 這台的精力帶著回答它自己重置日的回答時（`morningStateOn` 等於 `lastResetDate`，值是 server 接受的），兩欄一起送。條件和 4.3 讀取用的是同一個（`morningAnswerOf`）：只送這台自己採用的回答。
+  - 沒有時（更新之前存的、從還沒有這兩欄的 server 拉到的，或回答的是較早的一天：舊版 client 今天重置過的列，留著昨天的回答），兩欄都不送，server 保留原本的。不送 NULL：送了會清掉另一台今天的回答。較早一天的回答也不送：送了會蓋掉另一台今天的回答（#425 review）。
 - **個人資料**：照舊上傳 `morning_state`，BUG-259～261 的閘門照舊。過渡期的舊版 client 以它為基準。
 - **023 還沒套用時**：PostgREST 拒絕寫入不存在的欄位（PGRST204，訊息含 `'morning_state`）。照 BUG-128 的做法，不帶這兩欄重送一次，這次開啟之後不再送。
 
