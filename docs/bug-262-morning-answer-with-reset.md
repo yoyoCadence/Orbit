@@ -195,5 +195,9 @@ morningStateOf(energy, user) →
 - **BUG-262S**：`pwa/db/023_energy_morning_state.sql` 與 `tests/database/bug262.test.sql`。migration 屬高風險變更，PR 說明風險，production 由擁有者套用。不升版（沒有 app 改變）。
 - **BUG-262C**：BUG-262A 之後才做。第 4.2～4.4 節與第 8 節的 client 測試；升版、CHANGELOG。
   - 實作時要確認（#411 review）：精力的 upsert 維持單一物件（supabase-js 只對陣列加 `columns=`，「不送」要靠欄位真的不在 payload 裡）；單一物件帶不存在的欄位時 PostgREST 回的錯誤碼與訊息，BUG-128 驗證的是 `columns=` 的路徑，要另外確認，否則 023 套用前的精力上傳可能一直失敗；上傳條件檢查 `morningStateOn` 是合法日期，不只是有沒有值。
+  - 2026-12-23 確認的結果（BUG-262C PR）：本機 PostgreSQL 套用 001～022，PostgREST 12.2.8 與 13.0.0，用 app 內附的 `pwa/vendor/supabase.js` 照 `upsertEnergy` 的寫法送單一物件：
+    - 請求是 `POST /energy?on_conflict=user_id`，沒有 `columns=`。
+    - 023 之前，帶 `morning_state`（只帶它，或兩欄都帶）：`PGRST204`，訊息 `Could not find the 'morning_state' column of 'energy' in the schema cache`，整列沒有寫入；不帶時照常寫入。所以退路以 `PGRST204` 加上訊息含 `'morning_state` 判斷（兩欄的名稱都以它開頭），和 BUG-128 相同的做法在這個路徑一樣成立。
+    - 套用 023 之後：兩欄寫入；之後不帶它們的 upsert（舊版 client）不動它們；`morning_state` 不是三個值之一時 `23514`，整列被拒絕（所以上傳前先檢查值與日期，不合法就兩欄都不送）。
 - **BUG-262A**（擁有者）：在 production 套用 023；乾跑是 `tests/database/dry-run.sh tests/database/bug262.test.sql` 印出的 SQL（TEST-205）。
 - **BUG-262R**：第 5 節的條件成立之後，移除 BUG-259～261 的推斷與個人資料 `morning_state` 的上傳。

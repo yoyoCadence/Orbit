@@ -4,6 +4,7 @@
 
 import { supabase }  from './supabase.js';
 import { effectiveToday, mergeSessionsById, uid } from './utils.js';
+import { morningAnswerOf } from './energyFromSessions.js';
 import { FLAG_DEV_BACKUP, FLAG_SHIELD_PENDING } from './flags.js';
 import {
   applyProStatusResponse,
@@ -1007,6 +1008,17 @@ let _tasksHaveSSince = true;
 const isMissingSSinceColumn = error => error?.code === 'PGRST204' && String(error?.message ?? '').includes("'s_since'");
 const withoutSSince = row => {
   const { s_since: _dropped, ...rest } = row;
+  return rest;
+};
+
+// BUG-262C: the same for `energy.morning_state` and `morning_state_on` (023):
+// a client that ships before the owner applies 023 sends the energy row again
+// without them, and leaves them out until the app is opened next.
+let _energyHasMorningState = true;
+const isMissingMorningStateColumn = error =>
+  error?.code === 'PGRST204' && String(error?.message ?? '').includes("'morning_state");
+const withoutMorningState = row => {
+  const { morning_state: _state, morning_state_on: _on, ...rest } = row;
   return rest;
 };
 
@@ -2109,10 +2121,15 @@ const SESSION_FIELDS = [
   ['taskIconImg',     'task_icon_img',    s => s.task_icon_img || null,  null], // 本機圖示不上雲
 ];
 
+// BUG-262C: the morning answer and the day it answers (migration 023). Read
+// as null where the server has no answer, or no such column yet. Written as a
+// pair or not at all (`morningAnswerOf`); `upsertEnergy` leaves both out then.
 const ENERGY_FIELDS = [
-  ['currentEnergy', 'current_energy',  e => e.current_energy,        en => en.currentEnergy],
-  ['maxEnergy',     'max_energy',      e => e.max_energy,            en => en.maxEnergy],
-  ['lastResetDate', 'last_reset_date', e => e.last_reset_date || '', en => en.lastResetDate || null],
+  ['currentEnergy',  'current_energy',   e => e.current_energy,          en => en.currentEnergy],
+  ['maxEnergy',      'max_energy',       e => e.max_energy,              en => en.maxEnergy],
+  ['lastResetDate',  'last_reset_date',  e => e.last_reset_date || '',   en => en.lastResetDate || null],
+  ['morningState',   'morning_state',    e => e.morning_state ?? null,   en => morningAnswerOf(en)?.morningState ?? null],
+  ['morningStateOn', 'morning_state_on', e => e.morning_state_on ?? null, en => morningAnswerOf(en)?.morningStateOn ?? null],
 ];
 
 /** DB row → JS object（依 fields 表）。 */
@@ -3204,10 +3221,16 @@ export const db = {
     const session = await this._session();
     if (!session) return false;
     if (expectedOwnerId && session.user.id !== expectedOwnerId) return false;
-    const { error } = await supabase.from('energy').upsert(
-      { user_id: expectedOwnerId || session.user.id, ...toRow(ENERGY_FIELDS, energy) },
-      { onConflict: 'user_id' }
-    );
+    const row = { user_id: expectedOwnerId || session.user.id, ...toRow(ENERGY_FIELDS, energy) };
+    // BUG-262C: the answer goes as a pair, or not at all; never NULL, which
+    // would clear the answer another device stored with today's reset.
+    // Whether it goes is decided when sent, as in `upsertTasks` (#332 review).
+    const withAnswer = _energyHasMorningState && Boolean(row.morning_state && row.morning_state_on);
+    let { error } = await supabase.from('energy').upsert(withAnswer ? row : withoutMorningState(row), { onConflict: 'user_id' });
+    if (error && withAnswer && isMissingMorningStateColumn(error)) {
+      _energyHasMorningState = false;
+      ({ error } = await supabase.from('energy').upsert(withoutMorningState(row), { onConflict: 'user_id' }));
+    }
     if (error) throw error;
     return true;
   },

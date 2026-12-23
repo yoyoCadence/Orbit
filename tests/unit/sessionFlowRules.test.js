@@ -581,6 +581,20 @@ describe('BUG-257: after a morning reset, energy is worked out from the sessions
     expect(s._energyDeltaApplied).toBe(-10);
   });
 
+  it('BUG-262C: the base is the energy row\'s answer for today\'s reset, not the profile\'s', () => {
+    // Another device answered today (tired) and its row was pulled; the
+    // profile here still holds an earlier answer (normal).
+    state.energy = { currentEnergy: 75, maxEnergy: 100, lastResetDate: TODAY, morningState: 'tired', morningStateOn: TODAY };
+    commitSession(saved({ id: 'mine', completedAt: at(9), energyCost: 10 }));
+    expect(state.energy.currentEnergy).toBe(65);
+    // An answer of an earlier day on the row (an older client reset it): the profile's.
+    state.sessions = [];
+    mocks.storedSessions = () => state.sessions;
+    state.energy = { currentEnergy: 90, maxEnergy: 100, lastResetDate: TODAY, morningState: 'tired', morningStateOn: '2000-01-01' };
+    commitSession(saved({ id: 'mine-2', completedAt: at(10), energyCost: 10 }));
+    expect(state.energy.currentEnergy).toBe(80);
+  });
+
   it('counts the session committed when storage could not keep it (storage full)', () => {
     const before = saved({ id: 'before', completedAt: at(8), energyCost: 20 });
     state.sessions = [before];

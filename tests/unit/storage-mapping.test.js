@@ -591,7 +591,21 @@ describe('loadFromRemote — tasks / sessions / energy rows', () => {
   it('energy row：last_reset_date null → \'\'', async () => {
     tableData.energy = { user_id: 'uid-1', current_energy: 80, max_energy: 100, last_reset_date: null };
     await db.loadFromRemote('uid-1');
-    expect(storage.getEnergy()).toEqual({ currentEnergy: 80, maxEnergy: 100, lastResetDate: '' });
+    // BUG-262C: a server without 023 has no answer columns: read as none.
+    expect(storage.getEnergy()).toEqual({
+      currentEnergy: 80, maxEnergy: 100, lastResetDate: '', morningState: null, morningStateOn: null,
+    });
+  });
+
+  it('BUG-262C energy row：morning_state / morning_state_on → morningState / morningStateOn', async () => {
+    tableData.energy = {
+      user_id: 'uid-1', current_energy: 60, max_energy: 100, last_reset_date: '2026-12-23',
+      morning_state: 'tired', morning_state_on: '2026-12-23',
+    };
+    await db.loadFromRemote('uid-1');
+    expect(storage.getEnergy()).toEqual({
+      currentEnergy: 60, maxEnergy: 100, lastResetDate: '2026-12-23', morningState: 'tired', morningStateOn: '2026-12-23',
+    });
   });
 });
 
